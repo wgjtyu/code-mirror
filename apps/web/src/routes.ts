@@ -25,6 +25,11 @@ export type WorkspaceRoute =
 export type AppRoute = WorkspaceRoute | InboxRoute | InboxInteractionRoute | SharesRoute | NotificationsRoute | AdminRoute;
 
 export const deviceListPath = "/";
+export const deviceListRecentPath = "/?view=recent";
+
+export function isDeviceListRecentSearch(search: string): boolean {
+  return new URLSearchParams(search).get("view") === "recent";
+}
 
 export function projectListPath(deviceId: string): string {
   return `/devices/${encodeURIComponent(deviceId)}/projects`;
@@ -225,7 +230,7 @@ export function mobileBackRoute(route: AppRoute, deviceCount?: number, returnTo?
       return { name: "devices" };
     case "recentSessions": {
         const origin = trustedReturnToForRecent(route.deviceId, returnTo);
-        if (origin) return parseRoute(origin);
+        if (origin) return parseRoute(origin.split(/[?#]/, 1)[0]);
         if (deviceCount === 1) return null;
         return { name: "devices" };
     }
@@ -305,7 +310,10 @@ export function trustedRecentReturnToForChat(route: ChatRoute, returnTo: unknown
 export function trustedReturnToForRecent(deviceId: string, returnTo: unknown): string | null {
     if (!isTrustedReturnTo(returnTo)) return null;
     const parsed = parseRoute(returnTo.split(/[?#]/, 1)[0]);
-    if (parsed?.name === "devices" || (parsed?.name === "projects" && parsed.deviceId === deviceId)) {
+    // The device list keeps its query so the Recent/Devices tab selection
+    // survives a round trip through chat.
+    if (parsed?.name === "devices") return returnTo;
+    if (parsed?.name === "projects" && parsed.deviceId === deviceId) {
         return routeToPath(parsed);
     }
     return null;

@@ -190,9 +190,9 @@ export function RecentDeviceSessionsPanel({
                   component={Link}
                   to={chatPath(sessionDeviceId, session.projectId, session.id)}
                   state={{
-                        returnTo: trustedReturnToForRecent(sessionDeviceId, location.pathname)
+                        returnTo: trustedReturnToForRecent(sessionDeviceId, location.pathname + location.search)
                             || recentSessionsPath(sessionDeviceId),
-                        recentReturnTo: trustedReturnToForRecent(sessionDeviceId, location.pathname)
+                        recentReturnTo: trustedReturnToForRecent(sessionDeviceId, location.pathname + location.search)
                             || trustedReturnToForRecent(sessionDeviceId, location.state?.returnTo),
                   }}
                   withBorder

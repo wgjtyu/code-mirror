@@ -43,14 +43,7 @@ export function ConsoleLayout({
     <AppShell.Main className="app-main">
       <Container fluid px={{ base: "md", sm: "xl" }} py={{ base: "md", sm: "xl" }}>
         {isMobileConsole ? (
-          <Box className="mobile-console-pane">
-            {desktopPane === "devices" ? (
-              <>
-                {children}
-                <RecentDeviceSessionsPanel {...recentDeviceSessionsProps} allDevices />
-              </>
-            ) : children}
-          </Box>
+          <Box className="mobile-console-pane">{children}</Box>
         ) : (
           <Box className="console-grid">
             <Box component="nav" aria-label="Workspace navigation" className="workspace-navigator">

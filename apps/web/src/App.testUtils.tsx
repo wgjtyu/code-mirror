@@ -33,10 +33,16 @@ export function renderApp(initialRoute: InitialEntry = "/") {
 
 export function renderAppWithHistory(initialEntries: InitialEntry[]) {
   const initialEntry = initialEntries[initialEntries.length - 1];
-  let pathname =
-    typeof initialEntry === "string"
-      ? initialEntry
-      : initialEntry?.pathname || "/";
+  let pathname = "/";
+  let search = "";
+  if (typeof initialEntry === "string") {
+    const parsed = new URL(initialEntry, "http://localhost");
+    pathname = parsed.pathname;
+    search = parsed.search;
+  } else if (initialEntry) {
+    pathname = initialEntry.pathname || "/";
+    search = initialEntry.search || "";
+  }
   const result = render(
     <MantineProvider>
       <Notifications />
@@ -45,8 +51,9 @@ export function renderAppWithHistory(initialEntries: InitialEntry[]) {
         initialIndex={initialEntries.length - 1}
       >
         <PathnameObserver
-          onChange={(value) => {
+          onChange={(value, nextSearch) => {
             pathname = value;
+            search = nextSearch;
           }}
         />
         <AuthProvider>
@@ -103,15 +110,16 @@ export function renderAppWithHistory(initialEntries: InitialEntry[]) {
       </MemoryRouter>
     </MantineProvider>,
   );
-  return { ...result, getPathname: () => pathname };
+  return { ...result, getPathname: () => pathname, getSearch: () => search };
 }
 
 function PathnameObserver({
   onChange,
 }: {
-  onChange: (pathname: string) => void;
+  onChange: (pathname: string, search: string) => void;
 }) {
-  onChange(useLocation().pathname);
+  const location = useLocation();
+  onChange(location.pathname, location.search);
   return null;
 }
 

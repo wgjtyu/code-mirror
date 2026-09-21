@@ -250,6 +250,41 @@ describe("Mobile unified header: root route", () => {
     expect(screen.getByRole("heading", { name: "Code Mirror", level: 1 })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
   });
+
+  it("shows Recent and Devices tabs on the mobile device list", async () => {
+    mockFetch(mobileMultiDeviceAuthenticatedMocks, { matchByPath: true });
+    const { getPathname, getSearch } = renderApp("/");
+
+    await screen.findByRole("heading", { name: "Devices" });
+    expect(screen.getByRole("link", { name: "Devices" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Recent" })).not.toHaveAttribute("aria-current");
+
+    await userEvent.click(screen.getByRole("link", { name: "Recent" }));
+
+    expect(await screen.findByRole("heading", { name: "Recent sessions" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Devices" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Recent" })).toHaveAttribute("aria-current", "page");
+    await waitFor(() => expect(getSearch()).toBe("?view=recent"));
+    expect(getPathname()).toBe("/");
+
+    await userEvent.click(screen.getByRole("link", { name: "Devices" }));
+
+    expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Recent sessions" })).not.toBeInTheDocument();
+    await waitFor(() => expect(getSearch()).toBe(""));
+  });
+
+  it("returns from a device Recent page to the device list Recent tab", async () => {
+    mockFetch(mobileMultiDeviceAuthenticatedMocks, { matchByPath: true });
+    const { getPathname, getSearch } = renderApp({ pathname: "/devices/dev_1/recent", state: { returnTo: "/?view=recent" } });
+
+    await screen.findByRole("heading", { name: "Recent sessions" });
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    await waitFor(() => expect(getSearch()).toBe("?view=recent"));
+    expect(getPathname()).toBe("/");
+    expect(screen.getByRole("link", { name: "Recent" })).toHaveAttribute("aria-current", "page");
+  });
 });
 
 describe("Mobile unified header: titles", () => {

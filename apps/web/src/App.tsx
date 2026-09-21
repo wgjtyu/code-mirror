@@ -1706,9 +1706,10 @@ export function App() {
     const recentChatReturnTo = currentRoute?.name === "chat"
         ? trustedRecentReturnToForChat(currentRoute, location.state?.returnTo)
         : null;
+    const recentChatReturnsToDeviceList = recentChatReturnTo?.split(/[?#]/, 1)[0] === "/";
     const onRecentChatBack = recentChatReturnTo && currentRoute?.name === "chat"
         ? () => navigate(recentChatReturnTo, {
-            state: recentChatReturnTo === "/"
+            state: recentChatReturnsToDeviceList
                 ? { showDeviceList: true }
                 : { returnTo: trustedReturnToForRecent(currentRoute.deviceId, location.state?.recentReturnTo) },
         })
@@ -2035,7 +2036,9 @@ export function App() {
   } else if (currentRoute?.name === "chat") {
     onMobileBackHandler = onRecentChatBack || (() => navigate(routeToPath(backRoute as AppRoute)));
   } else if (currentRoute?.name === "recentSessions" && backRoute?.name === "devices") {
-    onMobileBackHandler = () => navigate("/", { state: { showDeviceList: true } });
+    const returnTo = (location.state as { returnTo?: unknown } | null)?.returnTo;
+    const deviceListReturnTo = trustedReturnToForRecent(currentRoute.deviceId, returnTo) || "/";
+    onMobileBackHandler = () => navigate(deviceListReturnTo, { state: { showDeviceList: true } });
   } else if (backRoute) {
     onMobileBackHandler = () => navigate(routeToPath(backRoute as AppRoute));
   }
@@ -2182,7 +2185,7 @@ export function App() {
   return (
     <ConsoleProvider value={consoleContextValue}>
       <MobileOverlayProvider isMobile={Boolean(isMobileConsole)}>
-        <AppShell header={{ height: isMobileConsole && (currentRoute?.name === "recentSessions" || currentRoute?.name === "projects") ? 116 : 72 }} className="page-shell console-shell">
+        <AppShell header={{ height: isMobileConsole && (currentRoute?.name === "devices" || currentRoute?.name === "recentSessions" || currentRoute?.name === "projects") ? 116 : 72 }} className="page-shell console-shell">
           <ChangePasswordModal {...changePasswordModalProps} />
           <SettingsModal {...settingsModalProps} />
           <DeviceRegisterModal {...deviceRegisterModalProps} />

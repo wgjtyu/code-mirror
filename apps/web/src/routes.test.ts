@@ -15,6 +15,8 @@ import {
   toolDetailPath,
   subAgentPath,
   deviceListPath,
+  deviceListRecentPath,
+  isDeviceListRecentSearch,
   parseLegacySessionSuffix,
   canonicalPathFromLegacySession,
   isTrustedReturnTo,
@@ -25,6 +27,13 @@ import {
 describe("route codecs", () => {
   it("builds device list path", () => {
     expect(deviceListPath).toBe("/");
+    expect(deviceListRecentPath).toBe("/?view=recent");
+  });
+
+  it("detects the Recent view on the device list", () => {
+    expect(isDeviceListRecentSearch("?view=recent")).toBe(true);
+    expect(isDeviceListRecentSearch("?view=devices")).toBe(false);
+    expect(isDeviceListRecentSearch("")).toBe(false);
   });
 
   it("builds project list path", () => {
@@ -228,6 +237,12 @@ describe("route codecs", () => {
         for (const value of [undefined, null, {}, "//evil.test", "https://evil.test", "/devices/dev_2/projects", "/devices/dev_2/recent", "/inbox", "/devices/dev_1/projects/proj_1/sessions"]) {
             expect(trustedRecentReturnToForChat(route, value)).toBeNull();
         }
+    });
+
+    it("preserves the device list Recent view when returning from chat", () => {
+        expect(trustedReturnToForRecent("dev_1", "/?view=recent")).toBe("/?view=recent");
+        expect(trustedRecentReturnToForChat({ name: "chat", deviceId: "dev_1", projectId: "proj_1", sessionId: "ses_1" }, "/?view=recent")).toBe("/?view=recent");
+        expect(mobileBackRoute({ name: "recentSessions", deviceId: "dev_1" }, 2, "/?view=recent")).toEqual({ name: "devices" });
     });
 
     it.each([undefined, null, {}, "//evil.test", "https://evil.test", "/devices/dev_2/projects", "/devices/dev_1/recent", "/inbox"])("rejects an invalid Recent origin: %s", (origin) => {
