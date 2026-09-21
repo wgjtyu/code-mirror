@@ -25,10 +25,10 @@ export type WorkspaceRoute =
 export type AppRoute = WorkspaceRoute | InboxRoute | InboxInteractionRoute | SharesRoute | NotificationsRoute | AdminRoute;
 
 export const deviceListPath = "/";
-export const deviceListRecentPath = "/?view=recent";
+export const deviceListDevicesPath = "/?view=devices";
 
-export function isDeviceListRecentSearch(search: string): boolean {
-  return new URLSearchParams(search).get("view") === "recent";
+export function isDeviceListDevicesSearch(search: string): boolean {
+  return new URLSearchParams(search).get("view") === "devices";
 }
 
 export function projectListPath(deviceId: string): string {
@@ -311,7 +311,7 @@ export function trustedReturnToForRecent(deviceId: string, returnTo: unknown): s
     if (!isTrustedReturnTo(returnTo)) return null;
     const parsed = parseRoute(returnTo.split(/[?#]/, 1)[0]);
     // The device list keeps its query so the Recent/Devices tab selection
-    // survives a round trip through chat.
+    // survives a round trip through chat and detail pages.
     if (parsed?.name === "devices") return returnTo;
     if (parsed?.name === "projects" && parsed.deviceId === deviceId) {
         return routeToPath(parsed);

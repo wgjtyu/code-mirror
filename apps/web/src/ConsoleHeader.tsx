@@ -1,6 +1,7 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
-import { ActionIcon, AppShell, Box, Button, Group, Menu, Title } from "@mantine/core";
-import { deviceListPath, deviceListRecentPath, isDeviceListRecentSearch, recentSessionsPath, projectListPath, parseRoute } from "./routes";
+import { ActionIcon, AppShell, Box, Button, FloatingIndicator, Group, Menu, Title } from "@mantine/core";
+import { deviceListDevicesPath, deviceListPath, isDeviceListDevicesSearch, recentSessionsPath, projectListPath, parseRoute } from "./routes";
 import { useDisclosure } from "@mantine/hooks";
 import { IconArrowLeft, IconBell, IconLayoutDashboard, IconLock, IconLogout, IconMenu2, IconSettings } from "@tabler/icons-react";
 import { CurrentUser, OpencodeProject, ProjectResource, SessionResource, type PiApprovalDecision } from "./api";
@@ -104,7 +105,7 @@ export function ConsoleHeader({
   const headerTitle = mobile ? mobileTitle : "Code Mirror";
   const route = parseRoute(location.pathname);
   const workspaceTabsRoute = mobile && route && (route.name === "devices" || route.name === "recentSessions" || route.name === "projects") ? route : null;
-  const devicesRecentTab = route?.name === "devices" && isDeviceListRecentSearch(location.search);
+  const devicesTabActive = route?.name === "devices" && isDeviceListDevicesSearch(location.search);
 
   const inboxProps = {
     count: pendingInteractionCount,
@@ -156,19 +157,23 @@ export function ConsoleHeader({
           )}
           <Title order={1} className="navbar-title">{headerTitle}</Title>
         </Box>
-        {workspaceTabsRoute && <Box component="nav" aria-label="Workspace view" className="mobile-workspace-tabs">
-          {workspaceTabsRoute.name === "devices" ? (
-            <>
-              <Button component={Link} aria-current={devicesRecentTab ? "page" : undefined} variant={devicesRecentTab ? "filled" : "light"} to={deviceListRecentPath} state={{ showDeviceList: true }}>Recent</Button>
-              <Button component={Link} aria-current={devicesRecentTab ? undefined : "page"} variant={devicesRecentTab ? "light" : "filled"} to={deviceListPath} state={{ showDeviceList: true }}>Devices</Button>
-            </>
+        {workspaceTabsRoute && (
+          workspaceTabsRoute.name === "devices" ? (
+            <MobileWorkspaceTabs
+              tabs={[
+                { key: "recent", label: "Recent", to: deviceListPath, state: { showDeviceList: true }, active: !devicesTabActive },
+                { key: "devices", label: "Devices", to: deviceListDevicesPath, state: { showDeviceList: true }, active: devicesTabActive },
+              ]}
+            />
           ) : (
-            <>
-              <Button component={Link} aria-current={workspaceTabsRoute.name === "recentSessions" ? "page" : undefined} variant={workspaceTabsRoute.name === "recentSessions" ? "filled" : "light"} to={recentSessionsPath(workspaceTabsRoute.deviceId)} state={workspaceTabsRoute.name === "projects" ? { returnTo: location.pathname } : location.state}>Recent</Button>
-              <Button component={Link} aria-current={workspaceTabsRoute.name === "projects" ? "page" : undefined} variant={workspaceTabsRoute.name === "projects" ? "filled" : "light"} to={projectListPath(workspaceTabsRoute.deviceId)}>Projects</Button>
-            </>
-          )}
-        </Box>}
+            <MobileWorkspaceTabs
+              tabs={[
+                { key: "recent", label: "Recent", to: recentSessionsPath(workspaceTabsRoute.deviceId), state: workspaceTabsRoute.name === "projects" ? { returnTo: location.pathname } : location.state, active: workspaceTabsRoute.name === "recentSessions" },
+                { key: "projects", label: "Projects", to: projectListPath(workspaceTabsRoute.deviceId), active: workspaceTabsRoute.name === "projects" },
+              ]}
+            />
+          )
+        )}
         {mobile ? (
           <Group gap="xs" className="topbar-actions mobile-topbar-actions">
             <Menu position="bottom-end" shadow="xl" width={280} closeOnItemClick={false} withinPortal opened={menuOpened} onChange={(value) => (value ? menuHandlers.open() : menuHandlers.close())}>
@@ -262,5 +267,55 @@ export function ConsoleHeader({
         )}
       </Box>
     </AppShell.Header>
+  );
+}
+
+type WorkspaceTab = {
+  key: string;
+  label: string;
+  to: string;
+  state?: unknown;
+  active: boolean;
+};
+
+function MobileWorkspaceTabs({ tabs }: { tabs: WorkspaceTab[] }) {
+  const rootRef = useRef<HTMLElement | null>(null);
+  const controlRefs = useRef<Record<string, HTMLElement | null>>({});
+  // React Router recreates the merged ref of every Link on each render, so the
+  // refs are collected without state updates; the measurement effect re-renders
+  // once the elements of the current tab set are attached.
+  const tabKeys = tabs.map((tab) => tab.key).join("\u0000");
+  const [measuredKeys, setMeasuredKeys] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    setMeasuredKeys(tabKeys);
+  }, [tabKeys]);
+  const measured = measuredKeys === tabKeys;
+  const activeKey = tabs.find((tab) => tab.active)?.key || tabs[0]?.key || "";
+
+  return (
+    <Box component="nav" aria-label="Workspace view" className="mobile-workspace-tabs" ref={rootRef}>
+      {tabs.map((tab) => (
+        <Button
+          key={tab.key}
+          component={Link}
+          ref={(node: HTMLElement | null) => {
+            controlRefs.current[tab.key] = node;
+          }}
+          aria-current={tab.active ? "page" : undefined}
+          className="mobile-workspace-tab"
+          data-active={tab.active ? "" : undefined}
+          to={tab.to}
+          state={tab.state}
+          variant="subtle"
+        >
+          {tab.label}
+        </Button>
+      ))}
+      <FloatingIndicator
+        className="mobile-workspace-tab-indicator"
+        target={measured ? controlRefs.current[activeKey] || null : null}
+        parent={measured ? rootRef.current : null}
+      />
+    </Box>
   );
 }

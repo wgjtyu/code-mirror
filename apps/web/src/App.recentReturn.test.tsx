@@ -62,11 +62,6 @@ describe("Recent card return navigation", () => {
             state: origin === "/" ? { showDeviceList: true } : { returnTo: "/devices/dev_1/projects" },
         });
 
-        if (mobile && origin === "/") {
-            await userEvent.click(await screen.findByRole("link", { name: "Recent" }));
-            await screen.findByRole("heading", { name: "Recent sessions" });
-        }
-
         await userEvent.click(await screen.findByRole("link", { name: "Open Recent work" }));
         await waitFor(() => {
             expect(getPathname()).toBe(`/devices/${deviceId}/projects/${project.id}/sessions/${session.id}`);

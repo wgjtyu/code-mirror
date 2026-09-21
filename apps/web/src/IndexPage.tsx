@@ -2,14 +2,14 @@ import { useLocation } from "react-router";
 import { useConsoleContext } from "./ConsoleContext";
 import { MobileDeviceList } from "./MobileDeviceList";
 import { RecentDeviceSessionsPanel } from "./RecentDeviceSessionsPanel";
-import { isDeviceListRecentSearch } from "./routes";
+import { isDeviceListDevicesSearch } from "./routes";
 
 export function IndexPage() {
   const { consoleLayoutProps, isMobileConsole } = useConsoleContext();
   const location = useLocation();
   if (!isMobileConsole) return null;
-  if (isDeviceListRecentSearch(location.search)) {
-    return <RecentDeviceSessionsPanel {...consoleLayoutProps.recentDeviceSessionsProps} allDevices />;
+  if (isDeviceListDevicesSearch(location.search)) {
+    return <MobileDeviceList {...consoleLayoutProps.mobileDeviceListProps} />;
   }
-  return <MobileDeviceList {...consoleLayoutProps.mobileDeviceListProps} />;
+  return <RecentDeviceSessionsPanel {...consoleLayoutProps.recentDeviceSessionsProps} allDevices />;
 }

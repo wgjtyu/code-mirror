@@ -15,8 +15,8 @@ import {
   toolDetailPath,
   subAgentPath,
   deviceListPath,
-  deviceListRecentPath,
-  isDeviceListRecentSearch,
+  deviceListDevicesPath,
+  isDeviceListDevicesSearch,
   parseLegacySessionSuffix,
   canonicalPathFromLegacySession,
   isTrustedReturnTo,
@@ -27,13 +27,13 @@ import {
 describe("route codecs", () => {
   it("builds device list path", () => {
     expect(deviceListPath).toBe("/");
-    expect(deviceListRecentPath).toBe("/?view=recent");
+    expect(deviceListDevicesPath).toBe("/?view=devices");
   });
 
-  it("detects the Recent view on the device list", () => {
-    expect(isDeviceListRecentSearch("?view=recent")).toBe(true);
-    expect(isDeviceListRecentSearch("?view=devices")).toBe(false);
-    expect(isDeviceListRecentSearch("")).toBe(false);
+  it("detects the Devices view on the device list", () => {
+    expect(isDeviceListDevicesSearch("?view=devices")).toBe(true);
+    expect(isDeviceListDevicesSearch("?view=recent")).toBe(false);
+    expect(isDeviceListDevicesSearch("")).toBe(false);
   });
 
   it("builds project list path", () => {
@@ -239,10 +239,11 @@ describe("route codecs", () => {
         }
     });
 
-    it("preserves the device list Recent view when returning from chat", () => {
-        expect(trustedReturnToForRecent("dev_1", "/?view=recent")).toBe("/?view=recent");
-        expect(trustedRecentReturnToForChat({ name: "chat", deviceId: "dev_1", projectId: "proj_1", sessionId: "ses_1" }, "/?view=recent")).toBe("/?view=recent");
-        expect(mobileBackRoute({ name: "recentSessions", deviceId: "dev_1" }, 2, "/?view=recent")).toEqual({ name: "devices" });
+    it("preserves the device list tab view when returning from chat", () => {
+        expect(trustedReturnToForRecent("dev_1", "/")).toBe("/");
+        expect(trustedReturnToForRecent("dev_1", "/?view=devices")).toBe("/?view=devices");
+        expect(trustedRecentReturnToForChat({ name: "chat", deviceId: "dev_1", projectId: "proj_1", sessionId: "ses_1" }, "/?view=devices")).toBe("/?view=devices");
+        expect(mobileBackRoute({ name: "recentSessions", deviceId: "dev_1" }, 2, "/?view=devices")).toEqual({ name: "devices" });
     });
 
     it.each([undefined, null, {}, "//evil.test", "https://evil.test", "/devices/dev_2/projects", "/devices/dev_1/recent", "/inbox"])("rejects an invalid Recent origin: %s", (origin) => {
