@@ -2072,7 +2072,11 @@ body {
   border: 1px solid rgb(var(--cm-rgb-blue-border) / 0.78);
   border-radius: 18px;
   background: rgb(var(--cm-rgb-surface) / 0.72);
-  box-shadow: inset 0 1px 0 rgb(var(--cm-rgb-surface) / 0.78);
+}
+
+.composer:focus-within {
+  border-color: rgb(var(--cm-rgb-blue) / 0.55);
+  box-shadow: 0 0 0 3px rgb(var(--cm-rgb-blue) / 0.1);
 }
 
 .composer-main {
@@ -2135,8 +2139,9 @@ body {
 .composer .mantine-Textarea-input {
   padding: 6px 10px;
   line-height: 1.35;
-  border-color: rgb(var(--cm-rgb-blue-border) / 0.72) !important;
-  background: rgb(var(--cm-rgb-surface-alt) / 0.88) !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
   resize: none;
 }
 
