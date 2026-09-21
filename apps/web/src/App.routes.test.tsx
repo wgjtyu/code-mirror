@@ -246,7 +246,9 @@ describe("Mobile unified header: root route", () => {
     mockFetch([...authenticatedMocks]);
     renderApp("/");
 
-    await screen.findByRole("heading", { name: "Recent sessions" });
+    await screen.findByText("No recent sessions");
+    expect(screen.queryByRole("heading", { name: "Recent sessions" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Activity from the last 30 days")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Recent" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("heading", { name: "Code Mirror", level: 1 })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
@@ -256,24 +258,25 @@ describe("Mobile unified header: root route", () => {
     mockFetch(mobileMultiDeviceAuthenticatedMocks, { matchByPath: true });
     const { getPathname, getSearch } = renderApp("/");
 
-    await screen.findByRole("heading", { name: "Recent sessions" });
+    await screen.findByRole("link", { name: "Recent" });
     expect(screen.getByRole("link", { name: "Recent" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "Devices" })).not.toHaveAttribute("aria-current");
     const tabs = screen.getByRole("navigation", { name: "Workspace view" });
     expect(tabs.querySelector(".mobile-workspace-tab-indicator")).not.toBeNull();
     expect(tabs.querySelector(".mobile-workspace-tab[data-active]")?.textContent).toBe("Recent");
+    expect(document.querySelector(".recent-sessions-panel")).not.toBeNull();
 
     await userEvent.click(screen.getByRole("link", { name: "Devices" }));
 
     expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Recent sessions" })).not.toBeInTheDocument();
+    expect(document.querySelector(".recent-sessions-panel")).toBeNull();
     expect(screen.getByRole("link", { name: "Devices" })).toHaveAttribute("aria-current", "page");
     await waitFor(() => expect(getSearch()).toBe("?view=devices"));
     expect(getPathname()).toBe("/");
 
     await userEvent.click(screen.getByRole("link", { name: "Recent" }));
 
-    expect(await screen.findByRole("heading", { name: "Recent sessions" })).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector(".recent-sessions-panel")).not.toBeNull());
     expect(screen.queryByRole("heading", { name: "Devices" })).not.toBeInTheDocument();
     await waitFor(() => expect(getSearch()).toBe(""));
   });
@@ -282,7 +285,7 @@ describe("Mobile unified header: root route", () => {
     mockFetch(mobileMultiDeviceAuthenticatedMocks, { matchByPath: true });
     const { getPathname, getSearch } = renderApp({ pathname: "/devices/dev_1/recent", state: { returnTo: "/" } });
 
-    await screen.findByRole("heading", { name: "Recent sessions" });
+    await waitFor(() => expect(document.querySelector(".recent-sessions-panel")).not.toBeNull());
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
 
     await waitFor(() => expect(getSearch()).toBe(""));
@@ -561,7 +564,7 @@ describe("Mobile header back navigation", () => {
     await screen.findByText("No notifications yet");
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
 
-    expect(await screen.findByRole("heading", { name: "Recent sessions" })).toBeInTheDocument();
+    expect(await screen.findByText("No recent sessions")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Code Mirror", level: 1 })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Notifications", level: 1 })).not.toBeInTheDocument();
   });
@@ -580,7 +583,7 @@ describe("Mobile header back navigation", () => {
     await screen.findByText("No pending interactions");
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
 
-    expect(await screen.findByRole("heading", { name: "Recent sessions" })).toBeInTheDocument();
+    expect(await screen.findByText("No recent sessions")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Code Mirror", level: 1 })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Inbox", level: 1 })).not.toBeInTheDocument();
   });
@@ -715,7 +718,7 @@ describe("Mobile utility back falls back to root when returnTo missing or invali
     await screen.findByText("No pending interactions");
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
 
-    expect(await screen.findByRole("heading", { name: "Recent sessions" })).toBeInTheDocument();
+    expect(await screen.findByText("No recent sessions")).toBeInTheDocument();
     expect(screen.queryByText("No pending interactions")).not.toBeInTheDocument();
   });
 
@@ -726,7 +729,7 @@ describe("Mobile utility back falls back to root when returnTo missing or invali
     await screen.findByText("No pending interactions");
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
 
-    expect(await screen.findByRole("heading", { name: "Recent sessions" })).toBeInTheDocument();
+    expect(await screen.findByText("No recent sessions")).toBeInTheDocument();
   });
 
   it("invalid returnTo (external URL) falls back to root", async () => {
@@ -736,7 +739,7 @@ describe("Mobile utility back falls back to root when returnTo missing or invali
     await screen.findByText("No pending interactions");
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
 
-    expect(await screen.findByRole("heading", { name: "Recent sessions" })).toBeInTheDocument();
+    expect(await screen.findByText("No recent sessions")).toBeInTheDocument();
   });
 
   it("invalid returnTo (unparseable path) falls back to root", async () => {
@@ -746,7 +749,7 @@ describe("Mobile utility back falls back to root when returnTo missing or invali
     await screen.findByText("No pending interactions");
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
 
-    expect(await screen.findByRole("heading", { name: "Recent sessions" })).toBeInTheDocument();
+    expect(await screen.findByText("No recent sessions")).toBeInTheDocument();
   });
 
   it("null/non-string returnTo falls back to root", async () => {
@@ -756,7 +759,7 @@ describe("Mobile utility back falls back to root when returnTo missing or invali
     await screen.findByText("No pending interactions");
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
 
-    expect(await screen.findByRole("heading", { name: "Recent sessions" })).toBeInTheDocument();
+    expect(await screen.findByText("No recent sessions")).toBeInTheDocument();
   });
 });
 

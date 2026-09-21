@@ -90,7 +90,7 @@ describe("App project interactions", () => {
 
     renderApp();
 
-    expect(await screen.findByRole("heading", { name: "Recent sessions" })).toBeInTheDocument();
+    expect(await screen.findByText("No recent sessions")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("link", { name: "Devices" }));
     expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Mac/ })).toBeInTheDocument();
@@ -111,7 +111,7 @@ describe("App project interactions", () => {
 
     renderApp();
 
-    expect(await screen.findByText("Recent sessions")).toBeInTheDocument();
+    expect(await screen.findByText("No recent sessions")).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("link", { name: "Projects" }));
     expect(screen.queryByRole("heading", { name: "Devices" })).not.toBeInTheDocument();
     expect(screen.queryByText("Remote work console")).not.toBeInTheDocument();
@@ -137,7 +137,7 @@ describe("App project interactions", () => {
 
     renderApp();
 
-    expect(await screen.findByText("Recent sessions")).toBeInTheDocument();
+    expect(await screen.findByText("No recent sessions")).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("link", { name: "Projects" }));
     await userEvent.click(await screen.findByText("code-mirror"));
     expect(await screen.findByRole("heading", { name: "Mac" })).toBeInTheDocument();

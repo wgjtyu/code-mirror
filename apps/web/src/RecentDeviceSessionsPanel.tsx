@@ -32,6 +32,7 @@ export type RecentDeviceSessionsEventState =
 type RecentDeviceSessionsPanelProps = {
   deviceId: string;
   allDevices?: boolean;
+  showHeader?: boolean;
   sessionResources: SessionResource[];
   projectResources: ProjectResource[];
   eventState: RecentDeviceSessionsEventState;
@@ -40,6 +41,7 @@ type RecentDeviceSessionsPanelProps = {
 export function RecentDeviceSessionsPanel({
   deviceId,
   allDevices = false,
+  showHeader = true,
   sessionResources,
   projectResources,
   eventState,
@@ -119,10 +121,14 @@ export function RecentDeviceSessionsPanel({
   const deviceNames = new Map(devices.map((device) => [device.id, device.name]));
   return (
     <Box className="recent-sessions-panel">
-      <Title order={2}>Recent sessions</Title>
-      <Text c="dimmed" size="sm">
-        Activity from the last 30 days
-      </Text>
+      {showHeader && (
+        <>
+          <Title order={2}>Recent sessions</Title>
+          <Text c="dimmed" size="sm">
+            Activity from the last 30 days
+          </Text>
+        </>
+      )}
       <ScrollArea className="recent-sessions-scroll">
         <Box className="recent-sessions-list">
           {candidates.length === 0 ? (

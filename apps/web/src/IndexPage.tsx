@@ -11,5 +11,5 @@ export function IndexPage() {
   if (isDeviceListDevicesSearch(location.search)) {
     return <MobileDeviceList {...consoleLayoutProps.mobileDeviceListProps} />;
   }
-  return <RecentDeviceSessionsPanel {...consoleLayoutProps.recentDeviceSessionsProps} allDevices />;
+  return <RecentDeviceSessionsPanel {...consoleLayoutProps.recentDeviceSessionsProps} allDevices showHeader={false} />;
 }

@@ -652,7 +652,7 @@ describe("mobile Device actions", () => {
     ], { matchByPath: true });
     renderApp("/");
 
-    await screen.findByRole("heading", { name: "Recent sessions" });
+    await screen.findByText("No recent sessions");
     await userEvent.click(screen.getByRole("link", { name: "Devices" }));
     await screen.findByRole("heading", { name: "Devices" });
     expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
