@@ -94,7 +94,9 @@ export function Composer({
         <Textarea
             aria-label="Message prompt"
           ref={promptInputRef}
+          autosize
           minRows={2}
+          maxRows={8}
           value={draft}
           onBlur={onPromptBlur}
           onChange={(event) => {

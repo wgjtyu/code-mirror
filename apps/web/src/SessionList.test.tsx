@@ -463,6 +463,73 @@ describe("SessionList", () => {
     expect(onLoadMessages).not.toHaveBeenCalled();
   });
 
+  it("renders session card side actions as two right-aligned rows", () => {
+    const { container } = render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          onPreferenceChange={vi.fn()}
+          onRegenerateSessionTitle={vi.fn()}
+          sessionAccessRoles={{ ses_1: "owner" }}
+        />
+      </MantineProvider>,
+    );
+
+    const rows = container.querySelectorAll(
+      ".session-card-side-actions > .session-card-side-row",
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContainElement(
+      screen.getByRole("button", { name: "Star session First session" }),
+    );
+    expect(rows[1]).toContainElement(
+      screen.getByRole("button", { name: "Share session First session" }),
+    );
+    expect(rows[1]).toContainElement(
+      screen.getByRole("button", { name: "Regenerate session name for ses_1" }),
+    );
+  });
+
+  it("copies the session id from the card chip without opening the session", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const onLoadMessages = vi.fn();
+    render(
+      <MantineProvider>
+        <SessionList {...baseProps} onLoadMessages={onLoadMessages} />
+      </MantineProvider>,
+    );
+
+    const chip = screen.getByLabelText("Copy session ID ses_1");
+    expect(chip).toHaveClass("session-card-id");
+    fireEvent.click(chip);
+
+    expect(writeText).toHaveBeenCalledWith("ses_1");
+    expect(onLoadMessages).not.toHaveBeenCalled();
+    await waitFor(() => expect(chip).toHaveAttribute("data-copied", "true"));
+    expect(chip).toHaveTextContent("Copied");
+  });
+
+  it("marks the session id chip when copying fails", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    render(
+      <MantineProvider>
+        <SessionList {...baseProps} />
+      </MantineProvider>,
+    );
+
+    const chip = screen.getByLabelText("Copy session ID ses_1");
+    fireEvent.click(chip);
+    await waitFor(() => expect(chip).toHaveAttribute("data-copy-failed", "true"));
+  });
+
   it("triggers onLoadMessages on Enter key press on main button", async () => {
     const onLoadMessages = vi.fn();
     render(

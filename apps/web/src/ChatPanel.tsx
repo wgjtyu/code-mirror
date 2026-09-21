@@ -140,8 +140,25 @@ export function ChatPanel({
     setModelModalOpen(false);
   }
 
+  const loadedRecordsBadge = (
+    <Tooltip
+      events={{ hover: true, focus: true, touch: true }}
+      label={piTextOnly
+        ? "Loaded records include tool calls. Pi provides a bounded history snapshot; earlier messages and some tool details may not be available."
+        : "Number of message records loaded, including tool calls."}
+      multiline
+      withArrow
+      w={280}
+    >
+      <Badge className="chat-loaded-count" color="gray" variant="light" tabIndex={0} aria-label={`${safeMessages.length} message records loaded`}>{safeMessages.length} loaded</Badge>
+    </Tooltip>
+  );
+  const contextUsageBadge = (
+    <ContextUsageBadge usage={contextUsage} unavailableReason={piTextOnly ? "Pi does not provide context usage" : undefined} />
+  );
+
   return (
-    <Card className="console-panel chat-panel" shadow="sm" padding="lg" radius="xl" withBorder>
+    <Card className="console-panel chat-panel" shadow="sm" padding="md" radius="xl" withBorder>
       <ModelPickerModal
         disabled={modelSelectDisabled}
         models={models}
@@ -152,9 +169,15 @@ export function ChatPanel({
         thinkingLevel={thinkingLevel}
         thinkingLevelEnabled={thinkingLevelEnabled}
       />
-      <Group justify="space-between" mb="md" className="session-header" wrap="nowrap">
+      <Group justify="space-between" mb={8} className="session-header" wrap="nowrap">
         <Group className="chat-title-group" gap="xs" wrap="nowrap">
           <Title className="chat-session-title" order={2} size="h4">{selectedSession?.title || "Session"}</Title>
+          {!isMobileConsole && (
+            <Group className="chat-title-status" gap={6} wrap="nowrap">
+              {loadedRecordsBadge}
+              {contextUsageBadge}
+            </Group>
+          )}
           {currentSessionQuestionCount > 0 && <Badge color="orange" variant="filled" size="sm">{currentSessionQuestionCount} question</Badge>}
           {currentSessionPermissionCount > 0 && <Badge color="orange" variant="filled" size="sm">{currentSessionPermissionCount} approval</Badge>}
         </Group>
@@ -176,14 +199,10 @@ export function ChatPanel({
               </span>
             </Button>
           </Tooltip>
-            <Tooltip label={piTextOnly
-                ? "Loaded records include tool calls. Pi provides a bounded history snapshot; earlier messages and some tool details may not be available."
-                : "Number of message records loaded, including tool calls."} events={{ hover: true, focus: true, touch: true }} withArrow multiline w={280}>
-                <Badge className="chat-loaded-count" color="gray" variant="light" tabIndex={0} aria-label={`${safeMessages.length} message records loaded`}>{safeMessages.length} loaded</Badge>
-            </Tooltip>
+          {isMobileConsole && loadedRecordsBadge}
           <Group className="chat-status-icons" gap={6} wrap="nowrap">
             <TodoProgressPopover deviceId={deviceId} interrupted={Boolean(sessionTerminalError)} isMobileConsole={isMobileConsole} projectId={projectId} sessionId={selectedSession?.id || ""} todos={todos} />
-            <ContextUsageBadge usage={contextUsage} unavailableReason={piTextOnly ? "Pi does not provide context usage" : undefined} />
+            {isMobileConsole && contextUsageBadge}
             <StatusIcon {...eventStatusIcon(eventState)} />
             <SessionStatusControl
               detail={sessionStatusDetail}

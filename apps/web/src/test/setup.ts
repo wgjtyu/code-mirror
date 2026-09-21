@@ -78,6 +78,19 @@ Object.defineProperty(globalThis, "ResizeObserver", {
   writable: true,
 });
 
+// Mantine Autosize listens to document.fonts, which jsdom does not implement.
+if (!document.fonts) {
+  Object.defineProperty(document, "fonts", {
+    value: {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      ready: Promise.resolve(),
+    },
+    writable: true,
+    configurable: true,
+  });
+}
+
 class MockAudioContext {
   currentTime = 0;
   destination = {};

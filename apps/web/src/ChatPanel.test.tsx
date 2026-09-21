@@ -292,6 +292,27 @@ describe("ChatPanel delete action", () => {
     expect(await screen.findByRole("dialog")).toHaveTextContent("Approve command");
   });
 
+  it("moves loaded records and context usage next to the session title on desktop", () => {
+    const { container } = renderPanel({});
+    const titleGroup = container.querySelector(".chat-title-group");
+    const headerActions = container.querySelector(".chat-header-actions");
+    expect(titleGroup).toBeTruthy();
+    expect(headerActions).toBeTruthy();
+    const loaded = screen.getByLabelText("0 message records loaded");
+    const context = screen.getByLabelText("Context unavailable");
+    expect(titleGroup).toContainElement(loaded);
+    expect(titleGroup).toContainElement(context);
+    expect(headerActions).not.toContainElement(loaded);
+    expect(headerActions).not.toContainElement(context);
+  });
+
+  it("keeps loaded records and context usage in the header actions on the mobile console", () => {
+    const { container } = renderPanel({ isMobileConsole: true });
+    const headerActions = container.querySelector(".chat-header-actions");
+    expect(headerActions).toContainElement(screen.getByLabelText("0 message records loaded"));
+    expect(headerActions).toContainElement(screen.getByLabelText("Context unavailable"));
+  });
+
   it("hides the delete button when no onDeleteSession handler is provided", () => {
     renderPanel({ onDeleteSession: undefined });
     expect(

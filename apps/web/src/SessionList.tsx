@@ -14,6 +14,7 @@ import {
   Title,
   Tooltip,
 } from "@mantine/core";
+import { useClipboard } from "@mantine/hooks";
 import {
   IconArrowLeft,
   IconPlus,
@@ -273,7 +274,7 @@ export function SessionList({
     <Card
       className="console-panel session-list-panel"
       shadow="sm"
-      padding="lg"
+      padding="md"
       radius="xl"
       withBorder
     >
@@ -387,6 +388,14 @@ export function SessionList({
               ]
                 .filter(Boolean)
                 .join(" ");
+              const hasPreferenceActions = Boolean(
+                onPreferenceChange ||
+                  (onDeleteSession && canDeleteSession(accessRole)),
+              );
+              const showShareAction = canShare(accessRole);
+              const showRegenerateAction = Boolean(
+                onRegenerateSessionTitle && canOperate(accessRole) && session.id,
+              );
               return (
                 <Card
                   key={session.id}
@@ -422,80 +431,82 @@ export function SessionList({
                           />
                         )}
                       </Group>
-                      <Code className="wrap-code">{session.id}</Code>
+                      <SessionIdChip sessionId={session.id} />
                     </button>
-                    <Group
-                      gap="xs"
-                      justify="flex-end"
-                      className="session-card-side-actions"
-                    >
-                      {status && <SessionStatusBadge status={status} />}
-                      <SessionPreferenceActions
-                        session={session}
-                        disabled={preferencePendingSessionIds.has(session.id)}
-                        onPreferenceChange={onPreferenceChange}
-                        onDeleteSession={
-                          onDeleteSession && canDeleteSession(accessRole)
-                            ? onDeleteSession
-                            : undefined
-                        }
-                        deletePending={deletePendingSessionIds.has(session.id)}
-                        deleteDisabled={
-                          sessionRuntimeStatuses[session.id] === "busy" ||
-                          sessionRuntimeStatuses[session.id] === "retry"
-                        }
-                        deleteTooltip={
-                          deletePendingSessionIds.has(session.id)
-                            ? "Deleting session…"
-                            : sessionRuntimeStatuses[session.id] === "busy" ||
-                                sessionRuntimeStatuses[session.id] === "retry"
-                              ? "Stop the session before deleting"
-                              : `Delete session ${session.title || session.id}`
-                        }
-                      />
-                      {canShare(accessRole) && (
-                        <Tooltip
-                          label="Share session"
-                          openDelay={300}
-                          withArrow
-                        >
-                          <ActionIcon
-                            size="sm"
-                            variant="subtle"
-                            className="resource-share-button"
-                            aria-label={`Share session ${session.title || session.id}`}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onShareSession(session);
-                            }}
-                          >
-                            <IconShare3 size={16} stroke={2} />
-                          </ActionIcon>
-                        </Tooltip>
+                    <div className="session-card-side-actions">
+                      {(status || hasPreferenceActions) && (
+                        <div className="session-card-side-row">
+                          {status && <SessionStatusBadge status={status} />}
+                          <SessionPreferenceActions
+                            session={session}
+                            disabled={preferencePendingSessionIds.has(session.id)}
+                            onPreferenceChange={onPreferenceChange}
+                            onDeleteSession={
+                              onDeleteSession && canDeleteSession(accessRole)
+                                ? onDeleteSession
+                                : undefined
+                            }
+                            deletePending={deletePendingSessionIds.has(session.id)}
+                            deleteDisabled={
+                              sessionRuntimeStatuses[session.id] === "busy" ||
+                              sessionRuntimeStatuses[session.id] === "retry"
+                            }
+                            deleteTooltip={
+                              deletePendingSessionIds.has(session.id)
+                                ? "Deleting session…"
+                                : sessionRuntimeStatuses[session.id] === "busy" ||
+                                    sessionRuntimeStatuses[session.id] === "retry"
+                                  ? "Stop the session before deleting"
+                                  : `Delete session ${session.title || session.id}`
+                            }
+                          />
+                        </div>
                       )}
-                      {onRegenerateSessionTitle &&
-                        canOperate(accessRole) &&
-                        session.id && (
-                          <Tooltip
-                            label="Regenerate session name"
-                            openDelay={300}
-                            withArrow
-                          >
-                            <ActionIcon
-                              size="sm"
-                              variant="subtle"
-                              aria-label={`Regenerate session name for ${session.id}`}
-                              loading={regeneratingSessionIds.has(session.id)}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                onRegenerateSessionTitle(session);
-                              }}
+                      {(showShareAction || showRegenerateAction) && (
+                        <div className="session-card-side-row">
+                          {showShareAction && (
+                            <Tooltip
+                              label="Share session"
+                              openDelay={300}
+                              withArrow
                             >
-                              <IconRefresh size={16} stroke={2} />
-                            </ActionIcon>
-                          </Tooltip>
-                        )}
-                    </Group>
+                              <ActionIcon
+                                size="sm"
+                                variant="subtle"
+                                className="resource-share-button"
+                                aria-label={`Share session ${session.title || session.id}`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  onShareSession(session);
+                                }}
+                              >
+                                <IconShare3 size={16} stroke={2} />
+                              </ActionIcon>
+                            </Tooltip>
+                          )}
+                          {showRegenerateAction && onRegenerateSessionTitle && (
+                            <Tooltip
+                              label="Regenerate session name"
+                              openDelay={300}
+                              withArrow
+                            >
+                              <ActionIcon
+                                size="sm"
+                                variant="subtle"
+                                aria-label={`Regenerate session name for ${session.id}`}
+                                loading={regeneratingSessionIds.has(session.id)}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  onRegenerateSessionTitle(session);
+                                }}
+                              >
+                                <IconRefresh size={16} stroke={2} />
+                              </ActionIcon>
+                            </Tooltip>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </Group>
                 </Card>
               );
@@ -537,24 +548,26 @@ export function SessionList({
                         </Text>
                         <SessionActivity session={session} />
                       </Group>
-                      <Code className="wrap-code">{session.id}</Code>
+                      <SessionIdChip sessionId={session.id} />
                     </button>
-                    <Group gap="xs">
-                      <SessionPreferenceActions
-                        session={session}
-                        disabled={preferencePendingSessionIds.has(session.id)}
-                        onPreferenceChange={onPreferenceChange}
-                        onDeleteSession={
-                          onDeleteSession &&
-                          canDeleteSession(sessionAccessRoles[session.id])
-                            ? onDeleteSession
-                            : undefined
-                        }
-                        deletePending={deletePendingSessionIds.has(session.id)}
-                        deleteDisabled={false}
-                        deleteTooltip={`Delete session ${session.title || session.id}`}
-                      />
-                    </Group>
+                    <div className="session-card-side-actions">
+                      <div className="session-card-side-row">
+                        <SessionPreferenceActions
+                          session={session}
+                          disabled={preferencePendingSessionIds.has(session.id)}
+                          onPreferenceChange={onPreferenceChange}
+                          onDeleteSession={
+                            onDeleteSession &&
+                            canDeleteSession(sessionAccessRoles[session.id])
+                              ? onDeleteSession
+                              : undefined
+                          }
+                          deletePending={deletePendingSessionIds.has(session.id)}
+                          deleteDisabled={false}
+                          deleteTooltip={`Delete session ${session.title || session.id}`}
+                        />
+                      </div>
+                    </div>
                   </Group>
                 </Card>
               ))}
@@ -590,6 +603,40 @@ export function SessionList({
         </Stack>
       </ScrollArea>
     </Card>
+  );
+}
+
+function SessionIdChip({ sessionId }: { sessionId: string }) {
+  const clipboard = useClipboard({ timeout: 1600 });
+  const copied = clipboard.copied;
+  const failed = Boolean(clipboard.error);
+  return (
+    <Tooltip
+      events={{ hover: true, focus: true, touch: true }}
+      label={
+        failed
+          ? "Copy failed, retry"
+          : copied
+            ? "Copied to clipboard"
+            : "Click to copy session ID"
+      }
+      openDelay={300}
+      withArrow
+    >
+      <Code
+        aria-label={`Copy session ID ${sessionId}`}
+        className="session-card-id"
+        data-copied={copied ? "true" : undefined}
+        data-copy-failed={failed ? "true" : undefined}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          clipboard.copy(sessionId);
+        }}
+      >
+        {copied ? "Copied" : sessionId}
+      </Code>
+    </Tooltip>
   );
 }
 

@@ -41,7 +41,7 @@ export function ConsoleLayout({
 
   return (
     <AppShell.Main className="app-main">
-      <Container fluid px={{ base: "md", sm: "xl" }} py={{ base: "md", sm: "xl" }}>
+      <Container fluid px={{ base: "md", sm: "xl" }} py={{ base: "md", sm: "lg" }}>
         {isMobileConsole ? (
           <Box className="mobile-console-pane">{children}</Box>
         ) : (

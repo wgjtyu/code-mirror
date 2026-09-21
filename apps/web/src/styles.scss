@@ -458,10 +458,10 @@ body {
   grid-template-columns: minmax(300px, 420px) minmax(0, 1fr);
   gap: 16px;
   height: calc(
-    100vh - var(--app-shell-header-height, var(--cm-header-height)) - 64px
+    100vh - var(--app-shell-header-height, var(--cm-header-height)) - 40px
   );
   height: calc(
-    100dvh - var(--app-shell-header-height, var(--cm-header-height)) - 64px
+    100dvh - var(--app-shell-header-height, var(--cm-header-height)) - 40px
   );
   min-height: 620px;
   align-items: stretch;
@@ -816,9 +816,42 @@ body {
 
 .session-card-side-actions {
   flex: 0 0 auto;
-  padding: 14px 14px 14px 0;
-  gap: 8px !important;
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 12px 14px 12px 0;
+}
+
+.session-card-side-row {
+  display: flex;
   align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.session-card-id {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: copy;
+}
+
+.session-card-id[data-copied="true"] {
+  border: 1px solid rgb(var(--cm-rgb-green-500) / 0.46) !important;
+  background: rgb(var(--cm-rgb-green-tint) / 0.8) !important;
+  color: var(--cm-green-strong) !important;
+}
+
+.session-card-id[data-copy-failed="true"] {
+  border: 1px solid rgb(var(--cm-rgb-red-500) / 0.46) !important;
+  background: rgb(var(--cm-rgb-red-soft) / 0.8) !important;
+  color: var(--cm-red-strong) !important;
 }
 
 .idle-notice-dot {
@@ -1858,6 +1891,10 @@ body {
   min-width: 0;
 }
 
+.chat-title-status {
+  flex: 0 0 auto;
+}
+
 .chat-session-title {
   min-width: 0;
   overflow: hidden;
@@ -2030,7 +2067,7 @@ body {
   flex-direction: row;
   align-items: flex-start;
   gap: 10px;
-  margin-top: 16px;
+  margin-top: 12px;
   padding: 8px;
   border: 1px solid rgb(var(--cm-rgb-blue-border) / 0.78);
   border-radius: 18px;
@@ -2078,9 +2115,24 @@ body {
   min-width: 0;
 }
 
+@media (min-width: 48.0625em) {
+  .composer-side-controls {
+    flex: 0 0 auto;
+    width: auto;
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .composer-side-controls .composer-mode {
+    width: 132px;
+  }
+
+  .composer-side-controls .composer-bottom-row {
+    width: 94px;
+  }
+}
+
 .composer .mantine-Textarea-input {
-  height: 90px;
-  min-height: 90px;
   padding: 6px 10px;
   line-height: 1.35;
   border-color: rgb(var(--cm-rgb-blue-border) / 0.72) !important;
