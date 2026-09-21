@@ -102,11 +102,26 @@ export function rebaseMessageBundles(current: MessageBundle[], next: MessageBund
   return canonicalMessageOrder(uniqueMessages([...omittedInCurrentOrder, ...authoritative, ...currentOnly]));
 }
 
+// Canonicalization runs on every realtime update, so it preserves the identity
+// of messages and parts that are already canonical. The UI memoizes per message
+// group and would otherwise re-render the whole transcript on each event.
 export function canonicalMessageOrder(messages: MessageBundle[]) {
-  return messages.map((message) => ({
-    ...message,
-    parts: canonicalPartOrder(message.parts),
-  })).sort(compareCanonicalMessages);
+  let changed = false;
+  const canonical = messages.map((message) => {
+    const parts = canonicalPartOrder(message.parts);
+    if (parts === message.parts) return message;
+    changed = true;
+    return { ...message, parts };
+  });
+  if (isCanonicalMessageOrder(canonical)) return changed ? canonical : messages;
+  return [...canonical].sort(compareCanonicalMessages);
+}
+
+function isCanonicalMessageOrder(messages: MessageBundle[]) {
+  for (let index = 1; index < messages.length; index++) {
+    if (compareCanonicalMessages(messages[index - 1], messages[index]) > 0) return false;
+  }
+  return true;
 }
 
 export function compareCanonicalMessages(left: MessageBundle, right: MessageBundle) {
@@ -121,14 +136,20 @@ export function compareCanonicalMessages(left: MessageBundle, right: MessageBund
 }
 
 export function canonicalPartOrder(parts: MessageBundle["parts"]) {
-  return [...(Array.isArray(parts) ? parts : [])].sort((left, right) => {
-    const leftID = validPartID(left.id);
-    const rightID = validPartID(right.id);
-    if (leftID === rightID) return 0;
-    if (!leftID) return 1;
-    if (!rightID) return -1;
-    return leftID < rightID ? -1 : 1;
-  });
+  if (!Array.isArray(parts)) return [];
+  for (let index = 1; index < parts.length; index++) {
+    if (compareCanonicalParts(parts[index - 1], parts[index]) > 0) return [...parts].sort(compareCanonicalParts);
+  }
+  return parts;
+}
+
+function compareCanonicalParts(left: MessageBundle["parts"][number], right: MessageBundle["parts"][number]) {
+  const leftID = validPartID(left.id);
+  const rightID = validPartID(right.id);
+  if (leftID === rightID) return 0;
+  if (!leftID) return 1;
+  if (!rightID) return -1;
+  return leftID < rightID ? -1 : 1;
 }
 
 function uniqueMessages(messages: MessageBundle[]) {

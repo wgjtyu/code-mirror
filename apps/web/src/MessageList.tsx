@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from "react";
-import { useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActionIcon, Badge, Card, Group, Loader, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
 import { IconArrowDown, IconCheck, IconCopy, IconPrinter } from "@tabler/icons-react";
 import type { MessageBundle } from "./api";
@@ -8,7 +8,7 @@ import { messageTimeValue, printableMessageMarkdown } from "./messageUtils";
 
 const SCROLL_TO_BOTTOM_THRESHOLD = 160;
 
-export function MessageList({
+function MessageListBase({
   canPrintMessage,
   loading,
   messages,
@@ -22,9 +22,15 @@ export function MessageList({
   onViewportScroll,
   viewportRef,
   renderBlocks,
+  renderContextKey = "",
 }: MessageListProps) {
   const safeMessages = Array.isArray(messages) ? messages : [];
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  // Scroll handlers only run after a commit, so they read the newest callbacks
+  // from a ref. Keeping their identity out of the effect below avoids tearing
+  // down and re-adding the listener whenever the parent re-renders.
+  const scrollCallbacksRef = useRef({ onLoadOlderMessages, onViewportScroll });
+  scrollCallbacksRef.current = { onLoadOlderMessages, onViewportScroll };
   const updateScrollToBottomVisibility = useCallback(() => {
     const viewport = viewportRef.current;
     if (!viewport || safeMessages.length === 0) {
@@ -37,16 +43,16 @@ export function MessageList({
 
   useEffect(() => {
     const viewport = viewportRef.current;
-    if (!viewport || (!onLoadOlderMessages && !onScrollToBottom && !onViewportScroll)) return;
+    if (!viewport) return;
     const handleScroll = () => {
       updateScrollToBottomVisibility();
-      onViewportScroll?.();
+      scrollCallbacksRef.current.onViewportScroll?.();
       if (loading || autoLoadOlderDisabled || olderMessagesLoading || !hasOlderMessages || safeMessages.length === 0) return;
-      if (viewport.scrollTop <= 80) onLoadOlderMessages?.();
+      if (viewport.scrollTop <= 80) scrollCallbacksRef.current.onLoadOlderMessages?.();
     };
     viewport.addEventListener("scroll", handleScroll, { passive: true });
     return () => viewport.removeEventListener("scroll", handleScroll);
-  }, [autoLoadOlderDisabled, hasOlderMessages, loading, olderMessagesLoading, onLoadOlderMessages, onScrollToBottom, onViewportScroll, safeMessages.length, updateScrollToBottomVisibility, viewportRef]);
+  }, [autoLoadOlderDisabled, hasOlderMessages, loading, olderMessagesLoading, safeMessages.length, updateScrollToBottomVisibility, viewportRef]);
 
   useEffect(() => {
     updateScrollToBottomVisibility();
@@ -62,6 +68,7 @@ export function MessageList({
           messages={safeMessages}
           onPrintMessage={onPrintMessage}
           renderBlocks={renderBlocks}
+          renderContextKey={renderContextKey}
         />
       </ScrollArea>
       {showScrollToBottom && onScrollToBottom && (
@@ -100,7 +107,31 @@ export type MessageListProps = {
   onViewportScroll?: () => void;
   viewportRef: RefObject<HTMLDivElement | null>;
   renderBlocks: (message: MessageBundle) => ReactNode[];
+  /**
+   * Identifies everything the bound `renderBlocks` closure depends on besides
+   * the message itself (device, project, workspace, session). Cards reuse their
+   * previous render while this key and their own messages stay equal.
+   */
+  renderContextKey?: string;
 };
+
+/**
+ * The shell only re-renders for message data changes. Event callbacks and the
+ * bound block renderer may change identity: cards call the newest renderer
+ * whenever their own message or render context key changes.
+ */
+export const MessageList = memo(MessageListBase, (previous, next) => (
+  previous.loading === next.loading
+  && previous.messages === next.messages
+  && previous.historyNotice === next.historyNotice
+  && previous.hasOlderMessages === next.hasOlderMessages
+  && previous.autoLoadOlderDisabled === next.autoLoadOlderDisabled
+  && previous.olderMessagesLoading === next.olderMessagesLoading
+  && previous.viewportRef === next.viewportRef
+  && previous.renderContextKey === next.renderContextKey
+  && previous.canPrintMessage === next.canPrintMessage
+  && previous.onPrintMessage === next.onPrintMessage
+));
 
 export function MessageFeed({
   canPrintMessage,
@@ -112,10 +143,10 @@ export function MessageFeed({
   messages,
   onPrintMessage,
   renderBlocks,
+  renderContextKey = "",
 }: MessageFeedProps) {
-  const safeMessages = canonicalMessageParts(messages);
-  const messageGroups = groupMessages(safeMessages);
-  const [copiedMessageId, setCopiedMessageId] = useState("");
+  const safeMessages = useMemo(() => canonicalMessageParts(messages), [messages]);
+  const messageGroups = useStableMessageGroups(safeMessages);
   const resolvedEmptyTitle = emptyTitle ?? "No messages in this view";
   const resolvedEmptyDescription = emptyDescription ?? "Select a session to load its latest messages.";
   const resolvedLoadingLabel = loadingLabel ?? "Loading messages...";
@@ -134,68 +165,16 @@ export function MessageFeed({
           <span>{resolvedEmptyDescription}</span>
         </div>
       )}
-      {!loading && messageGroups.map((group) => {
-        const lastMessage = group.messages[group.messages.length - 1];
-        const renderedMessages = group.messages.map((message) => ({ message, blocks: renderBlocks(message) })).filter((item) => item.blocks.length > 0);
-        if (!lastMessage || renderedMessages.length === 0) return null;
-        const timestamp = formatMessageTimestamp(lastMessage.info.time);
-        const markdown = printableMessageMarkdown(lastMessage);
-        const canPrint = Boolean(onPrintMessage && (!canPrintMessage || canPrintMessage(lastMessage)));
-        return (
-          <Card key={group.id} className={`message-card role-${group.role || "message"}`} data-message-id={lastMessage.info.id} withBorder>
-            <Group justify="space-between" align="center" mb="xs">
-              <Badge className="message-role-badge" color={group.role === "assistant" ? "blue" : "cyan"} variant="light">{group.role || "message"}</Badge>
-              {timestamp && <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>{timestamp}</Text>}
-            </Group>
-            <Stack gap="xs">
-              {renderedMessages.map(({ message, blocks }) => (
-                <Stack key={message.info.id} data-message-id={message.info.id} data-group-message-id={message.info.id} gap="xs">
-                  {blocks}
-                </Stack>
-              ))}
-            </Stack>
-            {(markdown || canPrint) && (
-              <Group justify="flex-end" gap="xs" mt="xs">
-                {markdown && (
-                  <Tooltip label={copiedMessageId === lastMessage.info.id ? "Copied" : "Copy markdown"} openDelay={400} withArrow>
-                    <ActionIcon
-                      aria-label="Copy markdown"
-                      className="message-copy-button"
-                      size="sm"
-                      variant="subtle"
-                      color={copiedMessageId === lastMessage.info.id ? "green" : "gray"}
-                      onClick={() => void copyMarkdown(lastMessage.info.id, markdown, setCopiedMessageId)}
-                    >
-                      {copiedMessageId === lastMessage.info.id ? <IconCheck size={15} stroke={1.9} /> : <IconCopy size={15} stroke={1.8} />}
-                    </ActionIcon>
-                  </Tooltip>
-                )}
-                {canPrint && (
-                  <Tooltip label="Print markdown" openDelay={400} withArrow>
-                    <ActionIcon
-                      aria-label="Print markdown"
-                      className="message-print-button"
-                      size="sm"
-                      variant="subtle"
-                      color="gray"
-                      onClick={(event) => {
-                        const lastMessageElement = event.currentTarget.closest(".message-card")?.querySelector(`[data-group-message-id="${cssEscape(lastMessage.info.id)}"]`);
-                        const content = Array.from(lastMessageElement?.querySelectorAll(".markdown-content:not(.reasoning-text)") || [])
-                          .map((node) => node.innerHTML.trim())
-                          .filter(Boolean)
-                          .join("<hr />");
-                        onPrintMessage?.(lastMessage, content);
-                      }}
-                    >
-                      <IconPrinter size={15} stroke={1.8} />
-                    </ActionIcon>
-                  </Tooltip>
-                )}
-              </Group>
-            )}
-          </Card>
-        );
-      })}
+      {!loading && messageGroups.map((group) => (
+        <MessageGroupCard
+          key={group.id}
+          canPrintMessage={canPrintMessage}
+          group={group}
+          onPrintMessage={onPrintMessage}
+          renderBlocks={renderBlocks}
+          renderContextKey={renderContextKey}
+        />
+      ))}
     </Stack>
   );
 }
@@ -210,10 +189,109 @@ export type MessageFeedProps = {
   messages: MessageBundle[];
   onPrintMessage?: (message: MessageBundle, contentHTML: string) => void;
   renderBlocks: (message: MessageBundle) => ReactNode[];
+  renderContextKey?: string;
 };
 
+type MessageGroupCardProps = {
+  canPrintMessage?: (message: MessageBundle) => boolean;
+  group: MessageGroup;
+  onPrintMessage?: (message: MessageBundle, contentHTML: string) => void;
+  renderBlocks: (message: MessageBundle) => ReactNode[];
+  renderContextKey: string;
+};
+
+function MessageGroupCardBase({
+  canPrintMessage,
+  group,
+  onPrintMessage,
+  renderBlocks,
+}: MessageGroupCardProps) {
+  const [copied, setCopied] = useState(false);
+  const lastMessage = group.messages[group.messages.length - 1];
+  const renderedMessages = group.messages.map((message) => ({ message, blocks: renderBlocks(message) })).filter((item) => item.blocks.length > 0);
+  if (!lastMessage || renderedMessages.length === 0) return null;
+  const timestamp = formatMessageTimestamp(lastMessage.info.time);
+  const markdown = printableMessageMarkdown(lastMessage);
+  const canPrint = Boolean(onPrintMessage && (!canPrintMessage || canPrintMessage(lastMessage)));
+  return (
+    <Card className={`message-card role-${group.role || "message"}`} data-message-id={lastMessage.info.id} withBorder>
+      <Group justify="space-between" align="center" mb="xs">
+        <Badge className="message-role-badge" color={group.role === "assistant" ? "blue" : "cyan"} variant="light">{group.role || "message"}</Badge>
+        {timestamp && <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>{timestamp}</Text>}
+      </Group>
+      <Stack gap="xs">
+        {renderedMessages.map(({ message, blocks }) => (
+          <Stack key={message.info.id} data-message-id={message.info.id} data-group-message-id={message.info.id} gap="xs">
+            {blocks}
+          </Stack>
+        ))}
+      </Stack>
+      {(markdown || canPrint) && (
+        <Group justify="flex-end" gap="xs" mt="xs">
+          {markdown && (
+            <Tooltip label={copied ? "Copied" : "Copy markdown"} openDelay={400} withArrow>
+              <ActionIcon
+                aria-label="Copy markdown"
+                className="message-copy-button"
+                size="sm"
+                variant="subtle"
+                color={copied ? "green" : "gray"}
+                onClick={() => void copyMarkdown(markdown, setCopied)}
+              >
+                {copied ? <IconCheck size={15} stroke={1.9} /> : <IconCopy size={15} stroke={1.8} />}
+              </ActionIcon>
+            </Tooltip>
+          )}
+          {canPrint && (
+            <Tooltip label="Print markdown" openDelay={400} withArrow>
+              <ActionIcon
+                aria-label="Print markdown"
+                className="message-print-button"
+                size="sm"
+                variant="subtle"
+                color="gray"
+                onClick={(event) => {
+                  const lastMessageElement = event.currentTarget.closest(".message-card")?.querySelector(`[data-group-message-id="${cssEscape(lastMessage.info.id)}"]`);
+                  const content = Array.from(lastMessageElement?.querySelectorAll(".markdown-content:not(.reasoning-text)") || [])
+                    .map((node) => node.innerHTML.trim())
+                    .filter(Boolean)
+                    .join("<hr />");
+                  onPrintMessage?.(lastMessage, content);
+                }}
+              >
+                <IconPrinter size={15} stroke={1.8} />
+              </ActionIcon>
+            </Tooltip>
+          )}
+        </Group>
+      )}
+    </Card>
+  );
+}
+
+/**
+ * A group re-renders only when its own messages or the render context change.
+ * `renderBlocks` is deliberately excluded: it closes over the render context,
+ * so it is paired with `renderContextKey`, and a skipped render never observes
+ * the new closure.
+ */
+const MessageGroupCard = memo(MessageGroupCardBase, (previous, next) => (
+  previous.group === next.group
+  && previous.renderContextKey === next.renderContextKey
+  && previous.canPrintMessage === next.canPrintMessage
+  && previous.onPrintMessage === next.onPrintMessage
+));
+
 function canonicalMessageParts(messages: MessageBundle[]) {
-  return Array.isArray(messages) ? messages.map((message) => ({ ...message, parts: canonicalPartOrder(message.parts) })) : [];
+  if (!Array.isArray(messages)) return [];
+  let changed = false;
+  const canonical = messages.map((message) => {
+    const parts = canonicalPartOrder(message.parts);
+    if (parts === message.parts) return message;
+    changed = true;
+    return { ...message, parts };
+  });
+  return changed ? canonical : messages;
 }
 
 export function formatMessageTimestamp(value: unknown) {
@@ -233,7 +311,7 @@ function pad2(value: number) {
   return String(value).padStart(2, "0");
 }
 
-type MessageGroup = {
+export type MessageGroup = {
   id: string;
   role?: string;
   messages: MessageBundle[];
@@ -257,6 +335,41 @@ export function groupMessages(messages: MessageBundle[]): MessageGroup[] {
   return groups;
 }
 
+/**
+ * Reuses previous groups whose identity and message references are unchanged,
+ * so one streaming message update only re-renders the affected group.
+ */
+export function stabilizeMessageGroups(previous: MessageGroup[], next: MessageGroup[]): MessageGroup[] {
+  if (previous.length !== next.length) return next;
+  let reusedAll = true;
+  const stable = next.map((group, index) => {
+    const candidate = previous[index];
+    if (candidate && candidate.id === group.id && sameMessageReferences(candidate.messages, group.messages)) {
+      return candidate;
+    }
+    reusedAll = false;
+    return group;
+  });
+  return reusedAll ? previous : stable;
+}
+
+function sameMessageReferences(left: MessageBundle[], right: MessageBundle[]) {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function useStableMessageGroups(messages: MessageBundle[]) {
+  const previousGroupsRef = useRef<MessageGroup[]>([]);
+  return useMemo(() => {
+    const stable = stabilizeMessageGroups(previousGroupsRef.current, groupMessages(messages));
+    previousGroupsRef.current = stable;
+    return stable;
+  }, [messages]);
+}
+
 function assistantGroupId(parentID: string, firstMessageID: string) {
   return `assistant:${parentID}:${firstMessageID}`;
 }
@@ -265,12 +378,12 @@ function cssEscape(value: string) {
   return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(value) : value.replace(/["\\]/g, "\\$&");
 }
 
-async function copyMarkdown(messageId: string, markdown: string, setCopiedMessageId: (messageId: string) => void) {
+async function copyMarkdown(markdown: string, setCopied: (copied: boolean) => void) {
   if (!navigator.clipboard?.writeText) return;
   try {
     await navigator.clipboard.writeText(markdown);
-    setCopiedMessageId(messageId);
-    window.setTimeout(() => setCopiedMessageId(""), 1200);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1200);
   } catch {
     // Clipboard access can be denied outside a user-activation context.
   }

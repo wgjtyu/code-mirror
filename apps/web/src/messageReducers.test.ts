@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MessageBundle } from "./api";
-import { canonicalPartOrder, mergeMessageBundles, mergeMessageDelta, rebaseMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
+import { canonicalMessageOrder, canonicalPartOrder, mergeMessageBundles, mergeMessageDelta, rebaseMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 import { parseOpencodeEvent } from "./opencodeEventParser";
 import { normalizeSnapshotReplay } from "./useRealtimeEventStream";
 
@@ -153,6 +153,40 @@ describe("messageReducers", () => {
     ]);
 
     expect(parts.map((part) => part.text)).toEqual(["first", "second", "provisional-a", "provisional-b"]);
+  });
+
+  it("keeps canonical messages and parts by reference so the UI can memoize them", () => {
+    const parts = [{ id: "p1", text: "first" }, { id: "p2", text: "second" }];
+    const first: MessageBundle = { info: { id: "m1", createdTime: 1 }, parts };
+    const second: MessageBundle = { info: { id: "m2", createdTime: 2 }, parts: [] };
+    const messages = [first, second];
+
+    expect(canonicalPartOrder(parts)).toBe(parts);
+    expect(canonicalMessageOrder(messages)).toBe(messages);
+  });
+
+  it("copies only the message whose parts needed reordering", () => {
+    const unordered = [{ id: "p2", text: "second" }, { id: "p1", text: "first" }];
+    const target: MessageBundle = { info: { id: "m1", createdTime: 1 }, parts: unordered };
+    const untouched: MessageBundle = { info: { id: "m2", createdTime: 2 }, parts: [] };
+
+    const ordered = canonicalMessageOrder([target, untouched]);
+
+    expect(ordered).not.toBe([target, untouched]);
+    expect(ordered[0]).not.toBe(target);
+    expect(ordered[0]?.parts.map((part) => part.id)).toEqual(["p1", "p2"]);
+    expect(ordered[1]).toBe(untouched);
+  });
+
+  it("reorders messages without copying their contents", () => {
+    const later: MessageBundle = { info: { id: "m1", createdTime: 2 }, parts: [] };
+    const earlier: MessageBundle = { info: { id: "m2", createdTime: 1 }, parts: [] };
+
+    const ordered = canonicalMessageOrder([later, earlier]);
+
+    expect(ordered.map((message) => message.info.id)).toEqual(["m2", "m1"]);
+    expect(ordered[0]).toBe(earlier);
+    expect(ordered[1]).toBe(later);
   });
 
   it("repairs out-of-order realtime part arrival", () => {

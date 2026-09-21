@@ -26,6 +26,7 @@ export function ChatPanel({
   eventState,
   handlePromptKeyDown,
   messageBlocks,
+  messageRenderContextKey = "",
   messageViewport,
   hasOlderMessages,
   messagesLoading,
@@ -82,6 +83,8 @@ export function ChatPanel({
   eventState: "offline" | "connecting" | "live" | "reconnecting";
   handlePromptKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
   messageBlocks: (message: MessageBundle) => React.ReactNode[];
+  /** Render context (device, project, workspace, session) of `messageBlocks`. */
+  messageRenderContextKey?: string;
   messageViewport: RefObject<HTMLDivElement | null>;
   hasOlderMessages: boolean;
   messagesLoading: boolean;
@@ -246,6 +249,7 @@ export function ChatPanel({
         onViewportScroll={() => onViewedSelectedSession?.("message-scroll")}
         viewportRef={messageViewport}
         renderBlocks={messageBlocks}
+        renderContextKey={messageRenderContextKey}
       />
       {readOnlyNotice && <Text size="sm" c="dimmed" mt="sm">{readOnlyNotice}</Text>}
       <Composer

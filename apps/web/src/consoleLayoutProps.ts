@@ -398,6 +398,14 @@ export function buildConsoleLayoutProps({
           registerSubAgentMessageListener,
           selectedSessionId,
         ),
+      // Every input of the bound `messageBlocks` closure above. Message cards
+      // re-render when this key changes even though their messages did not.
+      messageRenderContextKey: [
+        selectedDeviceId,
+        sessionProjectId,
+        sessionDirectory,
+        selectedSessionId,
+      ].join("\u0000"),
       messageViewport,
       canPrintMessage,
       hasOlderMessages,

@@ -1,3 +1,4 @@
+import { useCallback, useRef } from "react";
 import { MessageBundle, ProjectResource, Session } from "./api";
 import { projectName } from "./appHelpers";
 import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
@@ -34,11 +35,21 @@ export function useMessagePrinting({
   selectedSessionId,
   setError,
 }: UseMessagePrintingOptions) {
-  function canPrintMessage(message: MessageBundle) {
-    return Boolean(printableMessageMarkdown(message));
-  }
+  // Both callbacks keep a stable identity so the message list can memoize
+  // cards by message identity. `printMessage` only runs from a click handler,
+  // so it reads the newest closure through a ref.
+  const canPrintMessage = useCallback(
+    (message: MessageBundle) => Boolean(printableMessageMarkdown(message)),
+    [],
+  );
 
-  function printMessage(message: MessageBundle, contentHTML: string) {
+  const latestPrintMessageRef = useRef<(message: MessageBundle, contentHTML: string) => void>(() => undefined);
+  latestPrintMessageRef.current = printMessageWithCurrentSettings;
+  const printMessage = useCallback((message: MessageBundle, contentHTML: string) => {
+    latestPrintMessageRef.current(message, contentHTML);
+  }, []);
+
+  function printMessageWithCurrentSettings(message: MessageBundle, contentHTML: string) {
     if (!printableMessageMarkdown(message) || !contentHTML.trim()) {
       setError("No markdown text found in this message.");
       return;

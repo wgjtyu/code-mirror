@@ -1,8 +1,9 @@
 import { createRef } from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import type { MessageBundle } from "./api";
 import { MantineProvider } from "@mantine/core";
 import { describe, expect, it, vi } from "vitest";
-import { groupMessages, MessageFeed, MessageList } from "./MessageList";
+import { groupMessages, MessageFeed, MessageList, stabilizeMessageGroups } from "./MessageList";
 import { piChatMessagesToBundles } from "./piEvent";
 
 describe("MessageList", () => {
@@ -350,6 +351,96 @@ describe("MessageList", () => {
     fireEvent.scroll(viewportRef.current!);
 
     expect(screen.queryByRole("button", { name: "Scroll to bottom" })).not.toBeInTheDocument();
+  });
+
+  it("re-renders only the group whose message changed", () => {
+    const renderedMessageIDs: string[] = [];
+    const renderBlocks = (message: MessageBundle) => {
+      renderedMessageIDs.push(message.info.id);
+      return [<span key="text">{message.info.id}</span>];
+    };
+    const messages: MessageBundle[] = [
+      { info: { id: "m1", createdTime: 1, role: "user" }, parts: [{ id: "p1", type: "text", text: "one" }] },
+      { info: { id: "m2", createdTime: 2, role: "user" }, parts: [{ id: "p2", type: "text", text: "two" }] },
+      { info: { id: "m3", createdTime: 3, role: "user" }, parts: [{ id: "p3", type: "text", text: "three" }] },
+    ];
+    const { rerender } = render(<MantineProvider><MessageFeed loading={false} messages={messages} renderBlocks={renderBlocks} /></MantineProvider>);
+    expect(renderedMessageIDs).toEqual(["m1", "m2", "m3"]);
+
+    renderedMessageIDs.length = 0;
+    const streamed = messages.map((message) => message.info.id === "m3"
+      ? { ...message, parts: [...message.parts, { id: "p4", type: "text", text: "more" }] }
+      : message);
+    rerender(<MantineProvider><MessageFeed loading={false} messages={streamed} renderBlocks={renderBlocks} /></MantineProvider>);
+
+    expect(renderedMessageIDs).toEqual(["m3"]);
+  });
+
+  it("keeps message cards while the block renderer identity changes", () => {
+    const renderedMessageIDs: string[] = [];
+    const messages: MessageBundle[] = [
+      { info: { id: "m1", createdTime: 1, role: "user" }, parts: [{ id: "p1", type: "text", text: "one" }] },
+    ];
+    const renderFeed = (suffix: string) => (
+      <MantineProvider>
+        <MessageFeed
+          loading={false}
+          messages={messages}
+          renderBlocks={(message) => {
+            renderedMessageIDs.push(`${message.info.id}:${suffix}`);
+            return [<span key="text">{message.info.id}</span>];
+          }}
+        />
+      </MantineProvider>
+    );
+    const { rerender } = render(renderFeed("first"));
+    expect(renderedMessageIDs).toEqual(["m1:first"]);
+
+    renderedMessageIDs.length = 0;
+    rerender(renderFeed("second"));
+
+    expect(renderedMessageIDs).toEqual([]);
+  });
+
+  it("re-renders message cards when the render context key changes", () => {
+    const renderedContextKeys: string[] = [];
+    const messages: MessageBundle[] = [
+      { info: { id: "m1", createdTime: 1, role: "user" }, parts: [{ id: "p1", type: "text", text: "one" }] },
+    ];
+    const renderFeed = (renderContextKey: string) => (
+      <MantineProvider>
+        <MessageFeed
+          loading={false}
+          messages={messages}
+          renderBlocks={(message) => {
+            renderedContextKeys.push(renderContextKey);
+            return [<span key="text">{message.info.id}</span>];
+          }}
+          renderContextKey={renderContextKey}
+        />
+      </MantineProvider>
+    );
+    const { rerender } = render(renderFeed("dev_1"));
+    expect(renderedContextKeys).toEqual(["dev_1"]);
+
+    renderedContextKeys.length = 0;
+    rerender(renderFeed("dev_2"));
+
+    expect(renderedContextKeys).toEqual(["dev_2"]);
+  });
+
+  it("reuses unchanged groups when only one message is replaced", () => {
+    const first = { info: { id: "m1", createdTime: 1, role: "user" }, parts: [] };
+    const second = { info: { id: "m2", createdTime: 2, role: "user" }, parts: [] };
+    const previous = groupMessages([first, second]);
+    const replacement = { ...second, parts: [{ id: "p1", type: "text", text: "new" }] };
+
+    const stable = stabilizeMessageGroups(previous, groupMessages([first, replacement]));
+
+    expect(stable).not.toBe(previous);
+    expect(stable[0]).toBe(previous[0]);
+    expect(stable[1]).not.toBe(previous[1]);
+    expect(stabilizeMessageGroups(previous, groupMessages([first, second]))).toBe(previous);
   });
 
   it("renders default empty state copy when used directly via MessageFeed", () => {
