@@ -3805,12 +3805,82 @@ body {
     max-height: 320px;
   }
 
-  .chat-panel {
+  .mobile-console-pane .chat-panel {
     order: 1;
     grid-column: auto;
-    padding: 14px !important;
-    border-radius: 22px !important;
-    box-shadow: 0 16px 40px rgb(var(--cm-rgb-shadow-blue) / 0.09) !important;
+    padding: 8px !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: transparent !important;
+  }
+
+  /* The message list is the primary reading surface on mobile: give it the
+     full width and separate message groups with tinted blocks instead of
+     nested panel/card borders. */
+  .app-main > .mantine-Container-root:has(.chat-panel) {
+    padding-inline: 0 !important;
+  }
+
+  .mobile-console-pane .message-feed {
+    gap: 8px !important;
+    padding-right: 0 !important;
+  }
+
+  .mobile-console-pane .message-card {
+    padding: 9px 11px !important;
+    border: 0 !important;
+    border-left: 0 !important;
+    border-radius: 12px !important;
+    background: rgb(var(--cm-rgb-surface) / 0.82) !important;
+    box-shadow: none !important;
+  }
+
+  .mobile-console-pane .message-card.role-user {
+    background: rgb(var(--cm-rgb-sky-soft) / 0.9) !important;
+  }
+
+  .mobile-console-pane .message-card > .mantine-Group-root:first-child {
+    margin-bottom: 4px !important;
+  }
+
+  .mobile-console-pane .tool-card,
+  .mobile-console-pane .patch-card,
+  .mobile-console-pane .event-card,
+  .mobile-console-pane .step-card,
+  .mobile-console-pane .unknown-part-card,
+  .mobile-console-pane .image-preview-card {
+    padding: 8px !important;
+    border: 0 !important;
+    border-radius: 10px !important;
+    background: rgb(var(--cm-rgb-slate-50) / 0.66) !important;
+    box-shadow: none !important;
+  }
+
+  .mobile-console-pane .patch-card {
+    background: rgb(var(--cm-rgb-sky-soft) / 0.72) !important;
+  }
+
+  .mobile-console-pane .sub-agent-task-card {
+    padding: 10px !important;
+    border: 0 !important;
+    border-left: 0 !important;
+    border-radius: 10px !important;
+  }
+
+  .mobile-console-pane .composer {
+    margin-top: 8px;
+  }
+
+  .mobile-console-pane .message-card .markdown-content p,
+  .mobile-console-pane .message-card .markdown-content ul,
+  .mobile-console-pane .message-card .markdown-content ol {
+    margin: 0.5rem 0;
+  }
+
+  .mobile-console-pane .message-scroll-bottom-button {
+    right: 12px;
+    bottom: 12px;
   }
 
   .message-scroll-area {
