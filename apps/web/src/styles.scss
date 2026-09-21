@@ -3489,6 +3489,24 @@ body {
     padding-top: var(--cm-safe-top);
   }
 
+  // Keep console scrolling inside the content area so the scrollbar never
+  // spans the fixed header on mobile.
+  .app-main:not(.standalone-page-main) {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .app-main:not(.standalone-page-main) > .mantine-Container-root {
+    height: 100%;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--cm-rgb-blue) / 0.32) transparent;
+  }
+
   .login-shell,
   .boot-screen {
     align-items: start;
