@@ -2798,3 +2798,29 @@ func TestPiRuntimeGenChannelsConcurrentClose(t *testing.T) {
 	default:
 	}
 }
+
+func TestPiSidecarAcceptsHistoricalActivity(t *testing.T) {
+	cwd := t.TempDir()
+	rt := newTestRuntime(t, Config{WorkspaceRoots: []string{cwd}})
+	session := protocol.PiSession{
+		NativeID: "historical", Cwd: cwd, Title: "History", MessageCount: 2,
+		CreatedAt: "2026-09-07T03:00:22.899Z", ModifiedAt: "2026-09-07T02:36:50.194Z", Persisted: true,
+	}
+	for _, operation := range []string{protocol.PiOpSessionList, protocol.PiOpSessionGet} {
+		t.Run(operation, func(t *testing.T) {
+			payload := map[string]any{"session": session}
+			native := session.NativeID
+			if operation == protocol.PiOpSessionList {
+				payload = map[string]any{"sessions": []protocol.PiSession{session}}
+				native = ""
+			}
+			body, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := rt.validateSidecarResponse(operation, cwd, "proj_history", cwd, native, "", "", body); err != nil {
+				t.Fatalf("historical activity rejected: %v", err)
+			}
+		})
+	}
+}

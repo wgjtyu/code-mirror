@@ -1610,11 +1610,8 @@ func (s PiSession) Validate() error {
 	if _, err := time.Parse(time.RFC3339Nano, s.ModifiedAt); err != nil {
 		return fmt.Errorf("modifiedAt invalid: %w", err)
 	}
-	created, _ := time.Parse(time.RFC3339Nano, s.CreatedAt)
-	modified, _ := time.Parse(time.RFC3339Nano, s.ModifiedAt)
-	if modified.Before(created) {
-		return fmt.Errorf("modifiedAt before createdAt")
-	}
+	// SDK 的消息活动时间可能早于会话头创建时间；保留两者，避免伪造新活动。
+	// 这里只校验时间格式，不要求两个不同来源的时间满足先后关系。
 	return nil
 }
 

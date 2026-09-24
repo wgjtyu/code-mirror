@@ -421,6 +421,80 @@ func TestDeviceDeleteDuringCatalogRequestCannotPersistStaleRows(t *testing.T) {
 	}
 }
 
+func TestPiCatalogPreservesActivityBeforeCreation(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	cookie := login(t, server)
+	admin := currentUser(t, server, cookie)
+	created := createDeviceForTestBackend(t, server, cookie, "pi-device", string(protocol.BackendKindPi))
+	device := created.Device
+	projectID := server.resources.projectMetadataID(device.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/workspace/pi")
+	if _, err := server.resources.db.Exec(`INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		projectID, device.ID, string(protocol.BackendKindPi), admin.ID, "/workspace/pi", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	address := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + url.QueryEscape(device.ID) + "&backendKind=pi"
+	conn, _, err := websocket.Dial(ctx, address, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + created.Token}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	waitForTunnel(t, server, device.ID)
+
+	const createdAt = "2026-01-03T00:00:00Z"
+	const modifiedAt = "2026-01-01T00:00:00Z"
+	agentDone := make(chan error, 1)
+	go func() {
+		var request protocol.Envelope
+		if err := wsjson.Read(ctx, conn, &request); err != nil {
+			agentDone <- err
+			return
+		}
+		// 导入的历史消息可早于会话容器创建时间，目录必须保留 SDK 的真实活动时间。
+		body := json.RawMessage(`{"sessions":[{"nativeId":"native_imported","cwd":"/workspace/pi","title":"Imported history","messageCount":1,"createdAt":"` + createdAt + `","modifiedAt":"` + modifiedAt + `","persisted":true,"active":false}]}`)
+		agentDone <- wsjson.Write(ctx, conn, protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body})
+	}()
+
+	request := httptest.NewRequest(http.MethodGet, "/api/resources/projects/"+projectID+"/sessions?deviceId="+device.ID, nil).WithContext(ctx)
+	request.AddCookie(cookie)
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, request)
+	if err := <-agentDone; err != nil {
+		t.Fatalf("agent response: %v", err)
+	}
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("catalog status = %d, body: %s", recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		Items []struct {
+			ID        string `json:"id"`
+			CreatedAt string `json:"createdAt"`
+			UpdatedAt string `json:"updatedAt"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Items) != 1 {
+		t.Fatalf("catalog sessions = %d, want 1", len(response.Items))
+	}
+	session := response.Items[0]
+	if session.CreatedAt != createdAt || session.UpdatedAt != modifiedAt {
+		t.Fatalf("catalog timestamps = created %q updated %q, want %q and %q", session.CreatedAt, session.UpdatedAt, createdAt, modifiedAt)
+	}
+	var storedCreatedAt, storedModifiedAt string
+	if err := server.resources.db.QueryRow("SELECT created_at, modified_at FROM pi_sessions WHERE id = ?", session.ID).Scan(&storedCreatedAt, &storedModifiedAt); err != nil {
+		t.Fatal(err)
+	}
+	if storedCreatedAt != createdAt || storedModifiedAt != modifiedAt {
+		t.Fatalf("stored timestamps = created %q modified %q, want %q and %q", storedCreatedAt, storedModifiedAt, createdAt, modifiedAt)
+	}
+}
+
 func TestPiCatalogRequestAllowsSameDeviceTunnelReplacement(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
 	cookie := login(t, server)

@@ -171,7 +171,7 @@ func TestPiSessionValidate(t *testing.T) {
 		{"empty modified", func(s *PiSession) { s.ModifiedAt = "" }, true},
 		{"bad modified", func(s *PiSession) { s.ModifiedAt = "not-a-date" }, true},
 		{"rfc3339 created ok", func(s *PiSession) { s.CreatedAt = "2026-01-01T00:00:00Z" }, false},
-		{"modified before created", func(s *PiSession) { s.CreatedAt = "2026-01-02T00:00:00Z"; s.ModifiedAt = "2026-01-01T00:00:00Z" }, true},
+		{"modified before created", func(s *PiSession) { s.CreatedAt = "2026-01-02T00:00:00Z"; s.ModifiedAt = "2026-01-01T00:00:00Z" }, false},
 	}
 	for _, tc := range cases {
 		s := valid()
@@ -888,5 +888,24 @@ func TestPiApprovalCommandsAreStrictlyScoped(t *testing.T) {
 		if err := command.Validate(); err == nil {
 			t.Errorf("%s accepted approval-only fields", command.Operation)
 		}
+	}
+}
+
+func TestPiSessionHistoricalActivityRoundTrip(t *testing.T) {
+	const body = `{"nativeId":"historical","cwd":"/work/proj","title":"History","messageCount":2,"createdAt":"2026-09-07T03:00:22.899Z","modifiedAt":"2026-09-07T02:36:50.194Z","persisted":true,"active":false}`
+	var session PiSession
+	if err := json.Unmarshal([]byte(body), &session); err != nil {
+		t.Fatalf("decode historical activity: %v", err)
+	}
+	encoded, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip PiSession
+	if err := json.Unmarshal(encoded, &roundTrip); err != nil {
+		t.Fatal(err)
+	}
+	if roundTrip.CreatedAt != "2026-09-07T03:00:22.899Z" || roundTrip.ModifiedAt != "2026-09-07T02:36:50.194Z" {
+		t.Fatalf("historical timestamps changed: created=%s modified=%s", roundTrip.CreatedAt, roundTrip.ModifiedAt)
 	}
 }
