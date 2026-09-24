@@ -741,17 +741,14 @@ func TestPiToolBrokerBashPendingAndCancel(t *testing.T) {
 	}
 }
 
-func TestPiToolShellTimeoutConstantsAndDecodeBoundary(t *testing.T) {
+func TestPiToolShellTimeoutDefaultAndDecode(t *testing.T) {
 	if piToolShellDefaultTimeout != 120*time.Second {
 		t.Fatalf("default shell timeout = %v, want 120s", piToolShellDefaultTimeout)
 	}
 
-	input, err := decodePiToolInput(protocol.PiApprovalToolBash, json.RawMessage(`{"command":"sleep 1","timeout":120000}`))
-	if err != nil || input.Timeout == nil || *input.Timeout != piToolShellMaxTimeoutMS {
-		t.Fatalf("decode maximum timeout = %#v, %v", input.Timeout, err)
-	}
-	if _, err := decodePiToolInput(protocol.PiApprovalToolBash, json.RawMessage(`{"command":"sleep 1","timeout":120001}`)); err == nil {
-		t.Fatal("accepted shell timeout above 120 seconds")
+	input, err := decodePiToolInput(protocol.PiApprovalToolBash, json.RawMessage(`{"command":"sleep 1","timeout":180000}`))
+	if err != nil || input.Timeout == nil || *input.Timeout != 180000 {
+		t.Fatalf("decode caller timeout = %#v, %v", input.Timeout, err)
 	}
 }
 

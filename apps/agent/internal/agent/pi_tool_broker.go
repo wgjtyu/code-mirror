@@ -30,7 +30,6 @@ const (
 	piToolOutputLimit         = 32 << 10
 	piToolShellDefaultTimeout = 120 * time.Second
 	piToolShellMinTimeoutMS   = 1
-	piToolShellMaxTimeoutMS   = int(piToolShellDefaultTimeout / time.Millisecond)
 	piApprovalReviewPolicy    = "balanced-v2"
 	piDecisionTombstoneMax    = 256
 )
@@ -262,7 +261,14 @@ func decodePiToolInput(tool string, raw json.RawMessage) (piToolInput, error) {
 		}
 		input.Command, err = requiredString("command", protocol.MaxPiApprovalCommandBytes, false)
 		if err == nil {
-			input.Timeout, err = decodeOptionalInt("timeout", piToolShellMinTimeoutMS, piToolShellMaxTimeoutMS)
+			input.Timeout, err = decodeOptionalInt("timeout", piToolShellMinTimeoutMS, int(^uint(0)>>1))
+		}
+		if err == nil && input.Timeout != nil {
+			// 仅拒绝 time.Duration 无法准确表达的值，不施加产品级超时上限。
+			timeout := time.Duration(*input.Timeout) * time.Millisecond
+			if timeout <= 0 || timeout/time.Millisecond != time.Duration(*input.Timeout) {
+				err = errors.New("invalid input")
+			}
 		}
 	default:
 		return input, errors.New("invalid tool")

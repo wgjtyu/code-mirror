@@ -45,7 +45,6 @@ const MAX_PENDING_TOOL_REQUESTS = 32
 const MAX_TOOL_CONTENT_BYTES = 1 << 20
 const MIN_BASH_TIMEOUT_SECONDS = 1
 const DEFAULT_BASH_TIMEOUT_SECONDS = 2 * 60
-const MAX_BASH_TIMEOUT_SECONDS = DEFAULT_BASH_TIMEOUT_SECONDS
 const MILLISECONDS_PER_SECOND = 1000
 const SAFE_BROKER_RESULT_ERROR_CODES: ReadonlySet<string> = new Set([
     'approval_expired',
@@ -2432,7 +2431,7 @@ export function createBrokerBackedTools(sdk: SdkModule, cwd: string, broker: Too
     read: { snippet: 'Read file contents', guidelines: ['Use read to examine files instead of shell commands.'] },
     write: { snippet: 'Create or overwrite files', guidelines: ['Use write only for new files or complete rewrites.'] },
     edit: { snippet: 'Make precise file edits with exact text replacement', guidelines: ['Use edit for precise changes and combine disjoint edits to one file in one call.'] },
-    bash: { snippet: 'Execute shell commands', guidelines: ['Shell commands require approval and run in the current workspace.', 'The timeout parameter is in seconds, defaults to 120 seconds when omitted, and has a maximum of 120 seconds.'] },
+    bash: { snippet: 'Execute shell commands', guidelines: ['Shell commands require approval and run in the current workspace.', 'The timeout parameter is a positive integer in seconds and defaults to 120 seconds when omitted.'] },
   }
   return tools.map((tool) => {
     if (!isBrokerToolName(tool.name)) throw new Error('unexpected broker tool')
@@ -2510,9 +2509,11 @@ function validateBrokerToolInput(tool: BrokerToolName, value: Record<string, unk
   }
   const input: BrokerToolInput = { command: value.command, timeout: DEFAULT_BASH_TIMEOUT_SECONDS * MILLISECONDS_PER_SECOND }
   if (value.timeout !== undefined) {
-    if (!Number.isSafeInteger(value.timeout) || (value.timeout as number) < MIN_BASH_TIMEOUT_SECONDS || (value.timeout as number) > MAX_BASH_TIMEOUT_SECONDS) throw fixedToolError('invalid_tool_input')
+    if (!Number.isSafeInteger(value.timeout) || (value.timeout as number) < MIN_BASH_TIMEOUT_SECONDS) throw fixedToolError('invalid_tool_input')
     // The Pi SDK exposes seconds; the v9 reverse tool frame uses milliseconds.
-    input.timeout = (value.timeout as number) * MILLISECONDS_PER_SECOND
+    const timeoutMilliseconds = (value.timeout as number) * MILLISECONDS_PER_SECOND
+    if (!Number.isSafeInteger(timeoutMilliseconds)) throw fixedToolError('invalid_tool_input')
+    input.timeout = timeoutMilliseconds
   }
   return input
 }

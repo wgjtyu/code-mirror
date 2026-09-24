@@ -157,7 +157,7 @@ test('chat tools register in v8 order and broker read, write, edit, and bash wit
       execute(id: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<{ content: Array<{ type: string; text: string }> }>
     }>
     assert.deepEqual(tools.map((tool) => tool.name), ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash'])
-    assert.ok(tools.find((tool) => tool.name === 'bash')!.promptGuidelines.some((guideline) => /seconds.*120 seconds.*120 seconds/.test(guideline)))
+    assert.ok(tools.find((tool) => tool.name === 'bash')!.promptGuidelines.some((guideline) => /positive integer.*seconds.*120 seconds/.test(guideline)))
 
     const cases = [
       { name: 'read', input: { path: marker, offset: 2, limit: 3 }, expected: { path: marker, offset: 2, limit: 3 } },
@@ -223,12 +223,11 @@ test('broker validates input bounds and converts timeout seconds for the wire', 
   await assert.rejects(execute('edit', { path: 'x', edits: Array.from({ length: 129 }, () => ({ oldText: 'a', newText: 'b' })) }), /^Error: invalid_tool_input$/)
   await assert.rejects(execute('edit', { path: 'x', edits: [{ oldText: 'x'.repeat(1 << 20), newText: 'y' }] }), /^Error: invalid_tool_input$/)
   await assert.rejects(execute('bash', { command: `x${'a'.repeat(8192)}` }), /^Error: invalid_tool_input$/)
-  await assert.rejects(execute('bash', { command: 'pwd', timeout: 121 }), /^Error: invalid_tool_input$/)
   await assert.rejects(execute('bash', { command: 'pwd', timeout: 1.5 }), /^Error: invalid_tool_input$/)
 
-  const boundary = execute('bash', { command: 'pwd', timeout: 120 })
+  const boundary = execute('bash', { command: 'pwd', timeout: 180 })
   const boundaryFrame = frames.at(-1) as { id: string; input: Record<string, unknown> }
-  assert.deepEqual(boundaryFrame.input, { command: 'pwd', timeout: 120_000 })
+  assert.deepEqual(boundaryFrame.input, { command: 'pwd', timeout: 180_000 })
   assert.equal(broker.handleResult({ type: 'tool_result', id: boundaryFrame.id, ok: true, output: '' }), 'settled')
   await boundary
 
