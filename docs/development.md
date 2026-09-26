@@ -98,8 +98,9 @@ pnpm --dir apps/web run build
 ## Pi bridge runtime
 
 Production builds use the `prod` tag for production behavior but do not bundle
-Node.js or the Pi SDK. Install Node.js 22.19 or newer with pnpm available on `PATH`. Before a direct Go build
-or test, prepare the generated bridge assets with:
+Node.js or the Pi SDK. For development, install Node.js 22.19 or newer with
+pnpm available on `PATH`. Before a direct Go build or test, prepare the
+generated bridge assets with:
 
 ```sh
 scripts/ensure-pi-bridge-assets.sh
@@ -113,8 +114,10 @@ build an Agent from an older ignored `dist` or embedded asset directory. See
 
 The Agent embeds the bridge files and automatically finds Node.js on `PATH` and
 in standard macOS and Windows installation locations. On first Pi use it runs
-`pnpm install --prod --frozen-lockfile --ignore-scripts` in a versioned cache directory to install
-the pinned SDK dependencies. No Pi path settings are required.
+`npm ci --omit=dev --ignore-scripts` in a versioned cache directory to install
+the pinned SDK dependencies. It first looks for npm next to the selected Node
+executable, including `npm.cmd` on Windows. No Pi path settings are required.
+See [ADR-0076](ADR/0076.use-npm-for-agent-pi-runtime.md).
 
 The bridge must load `@earendil-works/pi-coding-agent@0.84.1` and speaks the
 Code Mirror `pi-bridge.v9` JSONL protocol. Version 9 adds tuple-scoped Pi

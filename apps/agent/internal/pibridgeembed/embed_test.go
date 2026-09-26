@@ -22,7 +22,8 @@ func TestEmbeddedBridgeUsesSecondBasedShellTimeouts(t *testing.T) {
 	for _, required := range [][]byte{
 		[]byte("const MILLISECONDS_PER_SECOND = 1000;"),
 		[]byte("timeout: DEFAULT_BASH_TIMEOUT_SECONDS * MILLISECONDS_PER_SECOND"),
-		[]byte("input.timeout = value.timeout * MILLISECONDS_PER_SECOND;"),
+		[]byte("const timeoutMilliseconds = value.timeout * MILLISECONDS_PER_SECOND;"),
+		[]byte("input.timeout = timeoutMilliseconds;"),
 		[]byte("'tool_timed_out'"),
 	} {
 		if !bytes.Contains(main, required) {
@@ -68,14 +69,16 @@ func TestEmbeddedBridgeMatchesCurrentSource(t *testing.T) {
 
 func TestMaterializeObservesSuccessAndCacheHit(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("shell pnpm fixture is Unix-only")
+		t.Skip("shell npm fixture is Unix-only")
 	}
 	home := t.TempDir()
 	bin := t.TempDir()
-	writeExecutable(t, filepath.Join(bin, "pnpm"), "#!/bin/sh\nexit 0\n")
+	arguments := filepath.Join(t.TempDir(), "npm-arguments")
+	writeExecutable(t, filepath.Join(bin, "npm"), "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$FAKE_NPM_ARGUMENTS\"\n")
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
 	t.Setenv("PATH", bin)
+	t.Setenv("FAKE_NPM_ARGUMENTS", arguments)
 
 	var first []Observation
 	if _, err := materialize(t.Context(), "node", testEmbeddedFiles(), func(observation Observation) { first = append(first, observation) }); err != nil {
@@ -83,6 +86,13 @@ func TestMaterializeObservesSuccessAndCacheHit(t *testing.T) {
 	}
 	if len(first) != 2 || first[0].Outcome != OutcomeStarted || first[1].Outcome != OutcomeSucceeded || first[1].CacheHit || first[1].BridgeVersion == "" {
 		t.Fatalf("first observations = %#v", first)
+	}
+	commandArguments, err := os.ReadFile(arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.TrimSpace(string(commandArguments)), "ci --omit=dev --ignore-scripts"; got != want {
+		t.Fatalf("npm arguments = %q, want %q", got, want)
 	}
 
 	var second []Observation
@@ -96,25 +106,25 @@ func TestMaterializeObservesSuccessAndCacheHit(t *testing.T) {
 
 func TestMaterializeFailureCategoriesDoNotContainProcessOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("shell pnpm fixture is Unix-only")
+		t.Skip("shell npm fixture is Unix-only")
 	}
-	const sensitive = "SENSITIVE_PNPM_OUTPUT"
+	const sensitive = "SENSITIVE_NPM_OUTPUT"
 
-	t.Run("pnpm not found", func(t *testing.T) {
+	t.Run("npm not found", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
 		t.Setenv("PATH", t.TempDir())
 		terminal := materializeTerminal(t)
-		if terminal.Category != CategoryPNPMNotFound || terminal.Outcome != OutcomeFailed {
+		if terminal.Category != CategoryNPMNotFound || terminal.Outcome != OutcomeFailed {
 			t.Fatalf("terminal observation = %#v", terminal)
 		}
 	})
 
-	t.Run("pnpm install failed", func(t *testing.T) {
+	t.Run("npm install failed", func(t *testing.T) {
 		home := t.TempDir()
 		bin := t.TempDir()
-		writeExecutable(t, filepath.Join(bin, "pnpm"), "#!/bin/sh\nprintf '"+sensitive+"' >&2\nexit 7\n")
+		writeExecutable(t, filepath.Join(bin, "npm"), "#!/bin/sh\nprintf '"+sensitive+"' >&2\nexit 7\n")
 		t.Setenv("HOME", home)
 		t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
 		t.Setenv("PATH", bin)
@@ -137,14 +147,14 @@ func TestMaterializeFailureCategoriesDoNotContainProcessOutput(t *testing.T) {
 		if err := readStderr.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if terminal.Category != CategoryPNPMInstallFailed || terminal.Outcome != OutcomeFailed {
+		if terminal.Category != CategoryNPMInstallFailed || terminal.Outcome != OutcomeFailed {
 			t.Fatalf("terminal observation = %#v", terminal)
 		}
 		if strings.Contains(fmt.Sprintf("%#v", terminal), sensitive) {
-			t.Fatal("pnpm output appeared in observation")
+			t.Fatal("npm output appeared in observation")
 		}
 		if !strings.Contains(string(localOutput), sensitive) {
-			t.Fatal("pnpm output was not preserved on local stderr")
+			t.Fatal("npm output was not preserved on local stderr")
 		}
 	})
 
@@ -164,7 +174,7 @@ func TestMaterializeFailureCategoriesDoNotContainProcessOutput(t *testing.T) {
 	t.Run("canceled", func(t *testing.T) {
 		home := t.TempDir()
 		bin := t.TempDir()
-		writeExecutable(t, filepath.Join(bin, "pnpm"), "#!/bin/sh\nexit 0\n")
+		writeExecutable(t, filepath.Join(bin, "npm"), "#!/bin/sh\nexit 0\n")
 		t.Setenv("HOME", home)
 		t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
 		t.Setenv("PATH", bin)
@@ -181,23 +191,36 @@ func TestMaterializeFailureCategoriesDoNotContainProcessOutput(t *testing.T) {
 	})
 }
 
-func TestClassifyPNPMFailure(t *testing.T) {
+func TestClassifyNPMFailure(t *testing.T) {
 	for name, test := range map[string]struct {
 		output   string
 		category string
 	}{
-		"dns":        {"pnpm ERR! code ENOTFOUND", CategoryPNPMDNS},
-		"tls":        {"self signed certificate in certificate chain", CategoryPNPMTLS},
-		"auth":       {"pnpm ERR! code E401 Unauthorized", CategoryPNPMAuth},
-		"permission": {"pnpm ERR! code EPERM operation not permitted", CategoryPermission},
-		"integrity":  {"pnpm ERR! code EINTEGRITY", CategoryPackageIntegrity},
-		"unknown":    {"pnpm failed without a known signature", CategoryPNPMInstallFailed},
+		"dns":        {"npm ERR! code ENOTFOUND", CategoryNPMDNS},
+		"tls":        {"self signed certificate in certificate chain", CategoryNPMTLS},
+		"auth":       {"npm ERR! code E401 Unauthorized", CategoryNPMAuth},
+		"permission": {"npm ERR! code EPERM operation not permitted", CategoryPermission},
+		"integrity":  {"npm ERR! code EINTEGRITY", CategoryPackageIntegrity},
+		"unknown":    {"npm failed without a known signature", CategoryNPMInstallFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := classifyPNPMFailure(test.output); got != test.category {
-				t.Fatalf("classifyPNPMFailure() = %q, want %q", got, test.category)
+			if got := classifyNPMFailure(test.output); got != test.category {
+				t.Fatalf("classifyNPMFailure() = %q, want %q", got, test.category)
 			}
 		})
+	}
+}
+
+func TestNPMCandidatesPreferManagedNodeDirectoryOnWindows(t *testing.T) {
+	node := filepath.Join(`C:\Users\test\AppData\Local\pi-node\current`, "node.exe")
+	got := npmCandidates(node, "windows")
+	want := []string{
+		filepath.Join(filepath.Dir(node), "npm.cmd"),
+		"npm.cmd",
+		"npm",
+	}
+	if fmt.Sprintf("%q", got) != fmt.Sprintf("%q", want) {
+		t.Fatalf("npmCandidates() = %q, want %q", got, want)
 	}
 }
 

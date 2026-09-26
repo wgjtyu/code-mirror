@@ -38,6 +38,7 @@ func TestEnsurePiBridgeAssetsTracksSourceAndSerializesBuilds(t *testing.T) {
 	}
 	for name, content := range map[string]string{
 		"package.json":           "{}\n",
+		"package-lock.json":      "{}\n",
 		"pnpm-lock.yaml":         "{}\n",
 		"tsconfig.json":          "{}\n",
 		"THIRD_PARTY_NOTICES.md": "notices\n",
@@ -194,6 +195,9 @@ func assertPiBridgeScriptState(t *testing.T, root, expectedAsset string, expecte
 	asset := readTestFile(t, filepath.Join(root, "apps", "agent", "internal", "pibridgeembed", "assets", "main.js"))
 	if asset != expectedAsset {
 		t.Fatalf("embedded asset = %q, want %q", asset, expectedAsset)
+	}
+	if got := readTestFile(t, filepath.Join(root, "apps", "agent", "internal", "pibridgeembed", "assets", "package-lock.json")); got != "{}\n" {
+		t.Fatalf("embedded npm lockfile = %q", got)
 	}
 	count := strings.Count(readTestFile(t, filepath.Join(root, "pnpm-count")), "\n")
 	if count != expectedPNPMCalls {

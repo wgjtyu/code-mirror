@@ -11,6 +11,7 @@ fi
 sources=(
     "apps/pi-bridge/package.json"
     "apps/pi-bridge/pnpm-lock.yaml"
+    "apps/pi-bridge/package-lock.json"
     "apps/pi-bridge/tsconfig.json"
     "apps/pi-bridge/THIRD_PARTY_NOTICES.md"
 )

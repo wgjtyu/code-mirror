@@ -41,7 +41,7 @@ fi
 if [ "$actual_hash" != "$expected_hash" ] || [ ! -f "$BRIDGE_DIR/dist/main.js" ] || [ ! -f "$ASSET_DIR/main.js" ]; then
     fresh=false
 fi
-for file in package.json pnpm-lock.yaml THIRD_PARTY_NOTICES.md; do
+for file in package.json package-lock.json THIRD_PARTY_NOTICES.md; do
     if [ ! -f "$ASSET_DIR/$file" ] || ! cmp -s "$BRIDGE_DIR/$file" "$ASSET_DIR/$file"; then
         fresh=false
     fi
