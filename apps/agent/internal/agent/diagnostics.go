@@ -47,6 +47,8 @@ func (e *DiagnosticEmitter) Emit(diagnostic protocol.AgentDiagnostic) {
 	diagnostic.SchemaVersion = protocol.AgentDiagnosticLegacySchemaVersion
 	if diagnostic.Event == protocol.AgentDiagnosticEventPiReadyStage {
 		diagnostic.SchemaVersion = protocol.AgentDiagnosticSchemaVersion
+	} else if diagnostic.Event == protocol.AgentDiagnosticEventPiTool {
+		diagnostic.SchemaVersion = protocol.AgentDiagnosticSensitiveSchemaVersion
 	}
 	diagnostic.Sequence = e.sequence.Add(1)
 	diagnostic.OccurredAt = time.Now().UTC().Format(time.RFC3339Nano)

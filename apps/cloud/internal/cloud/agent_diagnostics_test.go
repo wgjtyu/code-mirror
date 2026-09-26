@@ -85,6 +85,36 @@ func TestAgentReadyStageTimeoutDiagnosticAcceptedWithFixedFields(t *testing.T) {
 	}
 }
 
+func TestAgentSensitiveToolDiagnosticUsesCanonicalSessionID(t *testing.T) {
+	logs, restoreLogger := captureAgentDiagnosticLogs(t)
+	defer restoreLogger()
+
+	server, testServer, device, token := newAgentDiagnosticTestServer(t, protocol.BackendKindPi)
+	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, protocol.BackendKindPi, "2.1.0", "windows")
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	waitForTunnel(t, server, device.ID)
+
+	occurredAt := time.Now().UTC().Format(time.RFC3339Nano)
+	body := fmt.Sprintf(`{"type":"agent.diagnostic","body":{"schemaVersion":3,"sequence":10,"occurredAt":%q,"event":"pi.tool","outcome":"failed","durationMs":20,"errorCategory":"failed","nativeSessionId":"native_1","cwd":"/work/project","tool":"bash","input":%q,"output":"compiler output","errorCode":"tool_failed","errorDetail":"exit status 1"}}`, occurredAt, `{"command":"make test"}`)
+	if _, err := decodeAgentDiagnosticEnvelope([]byte(body)); err != nil {
+		t.Fatalf("sensitive diagnostic fixture invalid: %v", err)
+	}
+	writeAgentDiagnosticRaw(t, conn, body)
+	fields := waitForObservedMessage(t, logs, "agent sensitive diagnostic", 1)[0].ContextMap()
+	if fields["sessionID"] != PiSessionID(device.ID, "/work/project", "native_1", server.resources.hmacSecret) {
+		t.Fatalf("canonical session ID = %v", fields["sessionID"])
+	}
+	if fields["sensitive"] != true || fields["input"] != `{"command":"make test"}` || fields["output"] != "compiler output" || fields["errorDetail"] != "exit status 1" {
+		t.Fatalf("sensitive diagnostic fields = %#v", fields)
+	}
+	if _, exists := fields["cwd"]; exists {
+		t.Fatal("raw cwd was logged separately")
+	}
+	if _, exists := fields["nativeSessionId"]; exists {
+		t.Fatal("native session ID was logged separately")
+	}
+}
+
 func TestAgentDiagnosticEnvelopeSizeBound(t *testing.T) {
 	if _, err := decodeAgentDiagnosticEnvelope([]byte(strings.Repeat(" ", protocol.MaxAgentDiagnosticEnvelopeBytes+1))); err == nil {
 		t.Fatal("oversized diagnostic envelope was accepted")

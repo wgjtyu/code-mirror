@@ -73,7 +73,7 @@ func (s *Server) handleAgentDiagnostic(rawEnvelope []byte, deviceID string, back
 		logAgentDiagnosticRejected(limits, deviceID, backendKind, agentVersion, agentPlatform, "invalid_time")
 		return
 	}
-	logAgentDiagnostic(deviceID, backendKind, agentVersion, agentPlatform, diagnostic)
+	s.logAgentDiagnostic(deviceID, backendKind, agentVersion, agentPlatform, diagnostic)
 }
 
 func decodeAgentDiagnosticEnvelope(data []byte) (protocol.AgentDiagnostic, error) {
@@ -123,7 +123,7 @@ func logAgentDiagnosticRejected(limits *agentDiagnosticLimits, deviceID string, 
 	)
 }
 
-func logAgentDiagnostic(deviceID string, backendKind protocol.BackendKind, agentVersion, agentPlatform string, diagnostic protocol.AgentDiagnostic) {
+func (s *Server) logAgentDiagnostic(deviceID string, backendKind protocol.BackendKind, agentVersion, agentPlatform string, diagnostic protocol.AgentDiagnostic) {
 	fields := []zap.Field{
 		zap.String("deviceID", deviceID),
 		zap.String("backendKind", string(backendKind)),
@@ -172,6 +172,26 @@ func logAgentDiagnostic(deviceID string, backendKind protocol.BackendKind, agent
 	}
 	if diagnostic.StderrLines != nil {
 		fields = append(fields, zap.Int("stderrLines", *diagnostic.StderrLines))
+	}
+	if diagnostic.Event == protocol.AgentDiagnosticEventPiTool {
+		// 原生会话 ID 和本地路径只用于生成可检索的稳定会话 ID，不单独写入 Cloud 日志。
+		fields = append(fields,
+			zap.Bool("sensitive", true),
+			zap.String("sessionID", PiSessionID(deviceID, *diagnostic.CWD, *diagnostic.NativeSessionID, s.resources.hmacSecret)),
+			zap.String("tool", *diagnostic.Tool),
+			zap.String("input", *diagnostic.Input),
+		)
+		if diagnostic.Output != nil {
+			fields = append(fields, zap.String("output", *diagnostic.Output))
+		}
+		if diagnostic.ErrorCode != nil {
+			fields = append(fields, zap.String("errorCode", *diagnostic.ErrorCode))
+		}
+		if diagnostic.ErrorDetail != nil {
+			fields = append(fields, zap.String("errorDetail", *diagnostic.ErrorDetail))
+		}
+		zap.L().Info("agent sensitive diagnostic", fields...)
+		return
 	}
 	zap.L().Info("agent diagnostic", fields...)
 }

@@ -91,6 +91,30 @@ func TestDiagnosticEmitterUsesSchemaVersion2OnlyForReadyStages(t *testing.T) {
 	}
 }
 
+func TestSensitiveToolDiagnosticsRequireOptInAndUseSchemaVersion3(t *testing.T) {
+	req := piToolRequest{SessionID: "native_1", CWD: "/work/project", Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "printf secret"}}
+	emitter := NewDiagnosticEmitter(zap.NewNop())
+	disabled := NewPiRuntimeWithDiagnostics(Config{}, zap.NewNop(), emitter)
+	disabled.emitSensitiveToolDiagnostic(req, "secret output", "tool_failed", "exit status 1", time.Now())
+	if emitter.pending.Load() != 0 {
+		t.Fatal("disabled sensitive logging queued a diagnostic")
+	}
+
+	enabled := NewPiRuntimeWithDiagnostics(Config{AllowSensitiveLogUpload: true}, zap.NewNop(), emitter)
+	enabled.emitSensitiveToolDiagnostic(req, "secret output", "tool_failed", "exit status 1", time.Now())
+	diagnostic, ok := emitter.next(t.Context())
+	if !ok {
+		t.Fatal("sensitive diagnostic queue closed")
+	}
+	emitter.processed()
+	if diagnostic.SchemaVersion != protocol.AgentDiagnosticSensitiveSchemaVersion || diagnostic.Event != protocol.AgentDiagnosticEventPiTool {
+		t.Fatalf("sensitive diagnostic stamp = schema %d event %q", diagnostic.SchemaVersion, diagnostic.Event)
+	}
+	if diagnostic.Input == nil || !strings.Contains(*diagnostic.Input, "printf secret") || diagnostic.Output == nil || *diagnostic.Output != "secret output" || diagnostic.ErrorDetail == nil || *diagnostic.ErrorDetail != "exit status 1" {
+		t.Fatalf("sensitive diagnostic did not retain troubleshooting detail: %#v", diagnostic)
+	}
+}
+
 func TestDiagnosticEmitterWaitsForDequeuedDelivery(t *testing.T) {
 	emitter := NewDiagnosticEmitter(zap.NewNop())
 	emitter.Emit(protocol.AgentDiagnostic{Event: protocol.AgentDiagnosticEventPiProcessStart, Outcome: protocol.AgentDiagnosticOutcomeStarted})

@@ -227,6 +227,25 @@ export function SettingsPage(props: SettingsPageProps) {
              </div>
            </section>
          )}
+        <section className="form-section">
+          <div className="section-copy">
+            <h3>Diagnostics</h3>
+            <p>Control whether troubleshooting records sent to Code Mirror Cloud may contain sensitive local data.</p>
+          </div>
+          <div className="field-grid">
+            <label className="toggle-card">
+              <input
+                type="checkbox"
+                checked={config.allowSensitiveLogUpload}
+                onChange={(event) => setConfig({ ...config, allowSensitiveLogUpload: event.target.checked })}
+              />
+              <span>
+                <strong>允许上传敏感日志</strong>
+                <small>开启后，Pi 工具调用的命令、路径、写入内容、输出及真实错误详情可能上传到 Cloud，并可能包含业务数据、令牌或其他密钥。请仅在排障期间临时开启。</small>
+              </span>
+            </label>
+          </div>
+        </section>
         <section className="form-section compact-section">
           <div className="section-copy">
             <h3>Updates</h3>

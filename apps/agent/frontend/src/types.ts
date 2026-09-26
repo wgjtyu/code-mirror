@@ -9,6 +9,7 @@ export type AgentConfig = {
    workspaceRoots: string[];
    updateUrl: string;
    autoUpdate: boolean;
+   allowSensitiveLogUpload: boolean;
    piApprovalReviewerEnabled: boolean;
    piApprovalReviewerProviderId: string;
    piApprovalReviewerModelId: string;

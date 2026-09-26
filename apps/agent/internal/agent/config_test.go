@@ -26,6 +26,9 @@ func TestLoadConfigReturnsDefaultsWhenMissing(t *testing.T) {
 	if config.PiApprovalReviewerTimeoutSeconds != DefaultPiApprovalReviewerTimeoutSeconds {
 		t.Fatalf("reviewer timeout = %d, want %d", config.PiApprovalReviewerTimeoutSeconds, DefaultPiApprovalReviewerTimeoutSeconds)
 	}
+	if config.AllowSensitiveLogUpload {
+		t.Fatal("sensitive log upload must default to disabled")
+	}
 }
 
 func TestSaveConfigRoundTrip(t *testing.T) {
@@ -40,6 +43,7 @@ func TestSaveConfigRoundTrip(t *testing.T) {
 		WorkspaceRoots:                   []string{workspaceRoot},
 		UpdateURL:                        "https://cloud.example.com/agent_version",
 		AutoUpdate:                       true,
+		AllowSensitiveLogUpload:          true,
 		PiApprovalReviewerTimeoutSeconds: 75,
 	}
 	if err := SaveConfig(config); err != nil {
@@ -61,6 +65,9 @@ func TestSaveConfigRoundTrip(t *testing.T) {
 	}
 	if !loaded.AutoUpdate || loaded.UpdateURL != config.UpdateURL {
 		t.Fatalf("update settings did not round-trip: %#v", loaded)
+	}
+	if !loaded.AllowSensitiveLogUpload {
+		t.Fatal("sensitive log upload setting did not round-trip")
 	}
 	if loaded.PiApprovalReviewerTimeoutSeconds != 75 {
 		t.Fatalf("reviewer timeout did not round-trip: %#v", loaded)

@@ -251,7 +251,7 @@ func (a *DesktopApp) SaveConfig(config agent.Config) (bool, error) {
 	next := a.config
 	router := a.router
 	reviewerOnly := reviewerOnlyChange(previous, next)
-	a.logger.Info("agent config saved", zap.String("cloudURL", next.CloudURL), zap.String("deviceID", next.DeviceID), zap.Int("workspaceRootCount", len(next.WorkspaceRoots)), zap.Bool("autoUpdate", next.AutoUpdate), zap.Bool("reviewerOnlyChange", reviewerOnly))
+	a.logger.Info("agent config saved", zap.String("cloudURL", next.CloudURL), zap.String("deviceID", next.DeviceID), zap.Int("workspaceRootCount", len(next.WorkspaceRoots)), zap.Bool("autoUpdate", next.AutoUpdate), zap.Bool("allowSensitiveLogUpload", next.AllowSensitiveLogUpload), zap.Bool("reviewerOnlyChange", reviewerOnly))
 	if reviewerOnly {
 		a.mu.Unlock()
 		if router != nil {

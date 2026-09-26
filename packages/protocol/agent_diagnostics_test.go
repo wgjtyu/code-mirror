@@ -19,6 +19,7 @@ func TestAgentDiagnosticStrictDecodeAndValidate(t *testing.T) {
 		`{"schemaVersion":2,"sequence":7,"occurredAt":"2026-08-20T01:02:03.123Z","event":"pi.ready_stage","outcome":"succeeded","readyStage":"model_runtime_create","durationMs":9}`,
 		`{"schemaVersion":2,"sequence":8,"occurredAt":"2026-08-20T01:02:03.123Z","event":"pi.ready_stage","outcome":"failed","readyStage":"sdk_validate","durationMs":1,"errorCategory":"failed"}`,
 		`{"schemaVersion":2,"sequence":9,"occurredAt":"2026-08-20T01:02:03.123Z","event":"pi.ready_stage","outcome":"timed_out","readyStage":"sdk_import","durationMs":45000,"errorCategory":"ready_timeout"}`,
+		`{"schemaVersion":3,"sequence":10,"occurredAt":"2026-08-20T01:02:03.123Z","event":"pi.tool","outcome":"failed","durationMs":20,"errorCategory":"failed","nativeSessionId":"native_1","cwd":"/work/project","tool":"bash","input":"{\"command\":\"make test\"}","output":"compiler output","errorCode":"tool_failed","errorDetail":"exit status 1"}`,
 	}
 	for _, body := range valid {
 		var diagnostic AgentDiagnostic
@@ -73,7 +74,7 @@ func TestAgentDiagnosticValidationBoundsAndEnums(t *testing.T) {
 	}
 
 	for name, mutate := range map[string]func(*AgentDiagnostic){
-		"schema":          func(d *AgentDiagnostic) { d.SchemaVersion = 3 },
+		"schema":          func(d *AgentDiagnostic) { d.SchemaVersion = 4 },
 		"sequence":        func(d *AgentDiagnostic) { d.Sequence = 0 },
 		"occurred at":     func(d *AgentDiagnostic) { d.OccurredAt = "2026-08-20\nsecret" },
 		"event":           func(d *AgentDiagnostic) { d.Event = "PI.operation" },
@@ -101,6 +102,38 @@ func TestAgentDiagnosticValidationBoundsAndEnums(t *testing.T) {
 				t.Fatal("expected validation error")
 			}
 		})
+	}
+}
+
+func TestAgentSensitiveDiagnosticRequiresSchemaAndBoundedFields(t *testing.T) {
+	duration := int64(2)
+	nativeID, cwd, tool, input := "native_1", "/work/project", PiApprovalToolBash, `{"command":"pwd"}`
+	diagnostic := AgentDiagnostic{
+		SchemaVersion:   AgentDiagnosticSensitiveSchemaVersion,
+		Sequence:        1,
+		OccurredAt:      testDiagnosticOccurredAt,
+		Event:           AgentDiagnosticEventPiTool,
+		Outcome:         AgentDiagnosticOutcomeSucceeded,
+		DurationMS:      &duration,
+		NativeSessionID: &nativeID,
+		CWD:             &cwd,
+		Tool:            &tool,
+		Input:           &input,
+	}
+	if err := diagnostic.Validate(); err != nil {
+		t.Fatalf("valid sensitive diagnostic rejected: %v", err)
+	}
+
+	legacy := diagnostic
+	legacy.SchemaVersion = AgentDiagnosticLegacySchemaVersion
+	if err := legacy.Validate(); err == nil {
+		t.Fatal("legacy schema accepted sensitive diagnostic")
+	}
+	oversized := diagnostic
+	value := strings.Repeat("x", MaxAgentDiagnosticInputBytes+1)
+	oversized.Input = &value
+	if err := oversized.Validate(); err == nil {
+		t.Fatal("oversized sensitive input accepted")
 	}
 }
 

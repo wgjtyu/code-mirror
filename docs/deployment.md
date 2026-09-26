@@ -139,6 +139,15 @@ provider or model data, credentials, environment variables, PIDs, or raw npm and
 sidecar output. Sending diagnostics does not add a Pi fallback, retry a failed
 runtime, or change a coding-agent response.
 
+The Agent setting `允许上传敏感日志` is off by default. When an operator enables
+it, subsequent Pi tool calls also produce bounded `agent sensitive diagnostic`
+records containing the tool input, output, stable error code, and raw error
+detail. Cloud associates each record with the canonical `pis_...` session ID;
+it does not log the native session ID or cwd as separate fields. Tool data may
+contain business content, paths, tokens, or other credentials, so enable the
+setting only for a troubleshooting window and turn it off afterward. Enabling
+the setting is not retroactive and does not upload the local `detail.log` file.
+
 With `pi-bridge.v7` and later, `pi.ready_stage` records identify the last bounded pre-ready
 stage as `sdk_import`, `sdk_validate`, `model_runtime_create`, or `ready_write`.
 See ADR-0060. Stage records contain no exception text or process output.

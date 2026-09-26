@@ -40,13 +40,13 @@ type piToolEdit struct {
 }
 
 type piToolInput struct {
-	Path    string
-	Content string
-	Edits   []piToolEdit
-	Command string
-	Offset  *int
-	Limit   *int
-	Timeout *int
+	Path    string       `json:"path,omitempty"`
+	Content string       `json:"content,omitempty"`
+	Edits   []piToolEdit `json:"edits,omitempty"`
+	Command string       `json:"command,omitempty"`
+	Offset  *int         `json:"offset,omitempty"`
+	Limit   *int         `json:"limit,omitempty"`
+	Timeout *int         `json:"timeout,omitempty"`
 }
 
 type piToolRequest struct {
@@ -351,10 +351,12 @@ func (r *PiRuntime) handleToolCancel(id string, gen int64) {
 }
 
 func (r *PiRuntime) runToolRequest(ctx context.Context, req piToolRequest, gen int64) {
-	output, code := r.authorizeAndExecuteTool(ctx, req)
+	started := time.Now()
+	output, code, detail := r.authorizeAndExecuteTool(ctx, req)
 	if ctx.Err() != nil {
-		output, code = "", "tool_canceled"
+		output, code, detail = "", "tool_canceled", ctx.Err().Error()
 	}
+	r.emitSensitiveToolDiagnostic(req, output, code, detail, started)
 	r.mu.Lock()
 	active := r.toolRequests[req.ID]
 	if active == nil || active.gen != gen {
@@ -369,13 +371,13 @@ func (r *PiRuntime) runToolRequest(ctx context.Context, req piToolRequest, gen i
 	}
 }
 
-func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolRequest) (output, code string) {
+func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolRequest) (output, code, detail string) {
 	r.mu.Lock()
 	scope, ok := r.sessionScopes[newPiApprovalSessionKey(req.SessionID, req.CWD)]
 	stable := ok && r.toolSessionStableLocked(scope)
 	r.mu.Unlock()
 	if !stable {
-		return "", "tool_broker_unavailable"
+		return "", "tool_broker_unavailable", "tool session scope is unavailable"
 	}
 
 	var target piResolvedToolPath
@@ -386,24 +388,24 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 	if req.Tool != protocol.PiApprovalToolBash {
 		target, err = resolvePiToolPath(req.CWD, req.Input.Path, req.Tool == protocol.PiApprovalToolWrite)
 		if err != nil {
-			return "", "tool_failed"
+			return "", "tool_failed", err.Error()
 		}
 		external = !pathContainedNative(req.CWD, target.target)
 		approvalScope = target.target
 		bound, err = bindPiToolPath(scope, target, req.Tool, external)
 		if err != nil {
-			return "", "tool_failed"
+			return "", "tool_failed", err.Error()
 		}
 		defer bound.Close()
 	}
 	if external {
 		store, storeErr := r.ensurePiApprovalStore()
 		if storeErr != nil {
-			return "", "tool_broker_unavailable"
+			return "", "tool_broker_unavailable", storeErr.Error()
 		}
 		allowed, storeErr := store.IsAllowed(r.config.DeviceID, req.SessionID, req.CWD, scope.identity, req.Tool, approvalScope)
 		if storeErr != nil {
-			return "", "tool_broker_unavailable"
+			return "", "tool_broker_unavailable", storeErr.Error()
 		}
 		now := time.Now().UTC()
 		audit := protocol.PiApprovalHistoryItem{
@@ -423,7 +425,7 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 		}
 		if storeErr = store.RecordHistory(r.config.DeviceID, req.SessionID, req.CWD, audit); storeErr != nil {
 			r.logger.Warn("pi approval history start failed", zap.String("requestID", req.ID), zap.Error(storeErr))
-			return "", "tool_broker_unavailable"
+			return "", "tool_broker_unavailable", storeErr.Error()
 		}
 		defer func() {
 			status := piApprovalAuditStatus(code)
@@ -444,7 +446,7 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 			}
 			if err := store.RecordReview(r.config.DeviceID, req.ID, outcome, reviewer.ProviderID, reviewer.ModelID, piApprovalReviewPolicy, reason, reviewFinished.Sub(reviewStarted).Milliseconds(), reviewFinished.UTC()); err != nil {
 				r.logger.Warn("pi approval review history failed", zap.String("requestID", req.ID), zap.Error(err))
-				return "", "tool_broker_unavailable"
+				return "", "tool_broker_unavailable", err.Error()
 			}
 			switch outcome {
 			case protocol.PiApprovalReviewAllow:
@@ -456,36 +458,42 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 				reviewerFeedback = reason
 			}
 			if ctx.Err() != nil {
-				return "", "tool_canceled"
+				return "", "tool_canceled", ctx.Err().Error()
 			}
 		}
 		if !allowed {
 			decision, waitErr := r.waitForToolApproval(ctx, req, scope.identity, approvalScope, target.target, reviewerFeedback)
 			if waitErr != nil {
 				if errors.Is(waitErr, context.Canceled) {
-					return "", "tool_canceled"
+					return "", "tool_canceled", waitErr.Error()
 				}
-				return "", "tool_broker_busy"
+				return "", "tool_broker_busy", waitErr.Error()
 			}
 			if decision == protocol.PiApprovalDecisionReject {
-				return "", "approval_rejected"
+				return "", "approval_rejected", "approval was rejected"
 			}
 		}
 	}
 	if ctx.Err() != nil {
-		return "", "tool_canceled"
+		return "", "tool_canceled", ctx.Err().Error()
 	}
 	r.mu.Lock()
 	scope, ok = r.sessionScopes[newPiApprovalSessionKey(req.SessionID, req.CWD)]
 	stable = ok && r.toolSessionStableLocked(scope)
 	r.mu.Unlock()
 	if !stable {
-		return "", "tool_broker_unavailable"
+		return "", "tool_broker_unavailable", "tool session scope changed"
 	}
 	if req.Tool != protocol.PiApprovalToolBash {
 		rechecked, recheckErr := resolvePiToolPath(req.CWD, req.Input.Path, req.Tool == protocol.PiApprovalToolWrite)
-		if recheckErr != nil || rechecked.target != target.target || bound.revalidate(rechecked) != nil {
-			return "", "tool_failed"
+		if recheckErr != nil {
+			return "", "tool_failed", recheckErr.Error()
+		}
+		if rechecked.target != target.target {
+			return "", "tool_failed", "tool path changed before execution"
+		}
+		if revalidateErr := bound.revalidate(rechecked); revalidateErr != nil {
+			return "", "tool_failed", revalidateErr.Error()
 		}
 	}
 	switch req.Tool {
@@ -502,14 +510,79 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 	}
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", "tool_canceled"
+			return output, "tool_canceled", ctx.Err().Error()
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return "", "tool_timed_out"
+			return output, "tool_timed_out", err.Error()
 		}
-		return "", "tool_failed"
+		return output, "tool_failed", err.Error()
 	}
-	return output, ""
+	return output, "", ""
+}
+
+func (r *PiRuntime) emitSensitiveToolDiagnostic(req piToolRequest, output, code, detail string, started time.Time) {
+	if !r.config.AllowSensitiveLogUpload || r.diagnostics == nil {
+		return
+	}
+	inputJSON, err := json.Marshal(req.Input)
+	if err != nil {
+		inputJSON = []byte(`{"serializationError":"failed to encode tool input"}`)
+	}
+	input := truncateDiagnosticText(string(inputJSON), protocol.MaxAgentDiagnosticInputBytes)
+	output = truncateDiagnosticText(output, protocol.MaxAgentDiagnosticOutputBytes)
+	detail = truncateDiagnosticText(detail, protocol.MaxAgentDiagnosticErrorBytes)
+	outcome := protocol.AgentDiagnosticOutcomeSucceeded
+	var category *protocol.AgentDiagnosticErrorCategory
+	var errorCode *string
+	if code != "" {
+		outcome = protocol.AgentDiagnosticOutcomeFailed
+		mapped := protocol.AgentDiagnosticErrorFailed
+		switch code {
+		case "tool_canceled":
+			outcome, mapped = protocol.AgentDiagnosticOutcomeCanceled, protocol.AgentDiagnosticErrorCanceled
+		case "tool_timed_out":
+			outcome, mapped = protocol.AgentDiagnosticOutcomeTimedOut, protocol.AgentDiagnosticErrorTimedOut
+		case "approval_rejected":
+			outcome, mapped = protocol.AgentDiagnosticOutcomeRejected, protocol.AgentDiagnosticErrorRejected
+		case "tool_broker_unavailable":
+			outcome, mapped = protocol.AgentDiagnosticOutcomeUnavailable, protocol.AgentDiagnosticErrorUnavailable
+		}
+		category = &mapped
+		code = truncateDiagnosticText(code, protocol.MaxAgentDiagnosticErrorCodeBytes)
+		errorCode = &code
+	}
+	r.diagnostics.Emit(protocol.AgentDiagnostic{
+		Event:           protocol.AgentDiagnosticEventPiTool,
+		Outcome:         outcome,
+		DurationMS:      diagnosticDuration(started),
+		ErrorCategory:   category,
+		NativeSessionID: &req.SessionID,
+		CWD:             &req.CWD,
+		Tool:            &req.Tool,
+		Input:           &input,
+		Output:          optionalDiagnosticText(output),
+		ErrorCode:       errorCode,
+		ErrorDetail:     optionalDiagnosticText(detail),
+	})
+}
+
+func optionalDiagnosticText(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
+func truncateDiagnosticText(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	const suffix = "...[truncated]"
+	cut := limit - len(suffix)
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut] + suffix
 }
 
 // piApprovalReviewerSettings is the live Pi approval reviewer configuration

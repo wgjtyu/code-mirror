@@ -7,14 +7,20 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
-	AgentDiagnosticLegacySchemaVersion = 1
-	AgentDiagnosticSchemaVersion       = 2
-	MaxAgentDiagnosticBodyBytes        = 2048
-	MaxAgentDiagnosticEnvelopeBytes    = 4096
-	MaxAgentDiagnosticDurationMS       = 86_400_000
+	AgentDiagnosticLegacySchemaVersion    = 1
+	AgentDiagnosticSchemaVersion          = 2
+	AgentDiagnosticSensitiveSchemaVersion = 3
+	MaxAgentDiagnosticBodyBytes           = 24 << 10
+	MaxAgentDiagnosticEnvelopeBytes       = 28 << 10
+	MaxAgentDiagnosticDurationMS          = 86_400_000
+	MaxAgentDiagnosticInputBytes          = 8 << 10
+	MaxAgentDiagnosticOutputBytes         = 8 << 10
+	MaxAgentDiagnosticErrorBytes          = 2 << 10
+	MaxAgentDiagnosticErrorCodeBytes      = 128
 )
 
 type AgentDiagnosticEvent string
@@ -26,6 +32,7 @@ const (
 	AgentDiagnosticEventPiReadyStage   AgentDiagnosticEvent = "pi.ready_stage"
 	AgentDiagnosticEventPiProcessExit  AgentDiagnosticEvent = "pi.process_exit"
 	AgentDiagnosticEventPiOperation    AgentDiagnosticEvent = "pi.operation"
+	AgentDiagnosticEventPiTool         AgentDiagnosticEvent = "pi.tool"
 )
 
 type AgentDiagnosticReadyStage string
@@ -98,6 +105,13 @@ type AgentDiagnostic struct {
 	ExitCode        *int                          `json:"exitCode,omitempty"`
 	CacheHit        *bool                         `json:"cacheHit,omitempty"`
 	StderrLines     *int                          `json:"stderrLines,omitempty"`
+	NativeSessionID *string                       `json:"nativeSessionId,omitempty"`
+	CWD             *string                       `json:"cwd,omitempty"`
+	Tool            *string                       `json:"tool,omitempty"`
+	Input           *string                       `json:"input,omitempty"`
+	Output          *string                       `json:"output,omitempty"`
+	ErrorCode       *string                       `json:"errorCode,omitempty"`
+	ErrorDetail     *string                       `json:"errorDetail,omitempty"`
 }
 
 var agentDiagnosticFieldNames = map[string]bool{
@@ -118,6 +132,13 @@ var agentDiagnosticFieldNames = map[string]bool{
 	"exitCode":        true,
 	"cacheHit":        true,
 	"stderrLines":     true,
+	"nativeSessionId": true,
+	"cwd":             true,
+	"tool":            true,
+	"input":           true,
+	"output":          true,
+	"errorCode":       true,
+	"errorDetail":     true,
 }
 
 type agentDiagnosticJSON AgentDiagnostic
@@ -155,7 +176,7 @@ func (d *AgentDiagnostic) UnmarshalJSON(data []byte) error {
 }
 
 func (d AgentDiagnostic) Validate() error {
-	if d.SchemaVersion != AgentDiagnosticLegacySchemaVersion && d.SchemaVersion != AgentDiagnosticSchemaVersion {
+	if d.SchemaVersion != AgentDiagnosticLegacySchemaVersion && d.SchemaVersion != AgentDiagnosticSchemaVersion && d.SchemaVersion != AgentDiagnosticSensitiveSchemaVersion {
 		return fmt.Errorf("unsupported schemaVersion")
 	}
 	if d.SchemaVersion == AgentDiagnosticLegacySchemaVersion && (d.Event == AgentDiagnosticEventPiReadyStage || d.ReadyStage != nil) {
@@ -163,6 +184,12 @@ func (d AgentDiagnostic) Validate() error {
 	}
 	if d.SchemaVersion == AgentDiagnosticSchemaVersion && d.Event != AgentDiagnosticEventPiReadyStage {
 		return fmt.Errorf("schemaVersion 2 is reserved for ready stages")
+	}
+	if d.SchemaVersion == AgentDiagnosticSensitiveSchemaVersion && d.Event != AgentDiagnosticEventPiTool {
+		return fmt.Errorf("schemaVersion 3 is reserved for sensitive diagnostics")
+	}
+	if d.Event == AgentDiagnosticEventPiTool && d.SchemaVersion != AgentDiagnosticSensitiveSchemaVersion {
+		return fmt.Errorf("pi.tool requires schemaVersion 3")
 	}
 	if d.Sequence == 0 {
 		return fmt.Errorf("sequence must be positive")
@@ -213,6 +240,28 @@ func (d AgentDiagnostic) Validate() error {
 	if d.StderrLines != nil && (*d.StderrLines < 0 || *d.StderrLines > 100_000) {
 		return fmt.Errorf("stderrLines out of range")
 	}
+	for name, field := range map[string]struct {
+		value *string
+		max   int
+	}{
+		"input":       {d.Input, MaxAgentDiagnosticInputBytes},
+		"output":      {d.Output, MaxAgentDiagnosticOutputBytes},
+		"errorCode":   {d.ErrorCode, MaxAgentDiagnosticErrorCodeBytes},
+		"errorDetail": {d.ErrorDetail, MaxAgentDiagnosticErrorBytes},
+	} {
+		if field.value != nil && (len(*field.value) > field.max || !utf8.ValidString(*field.value) || strings.ContainsRune(*field.value, '\x00')) {
+			return fmt.Errorf("invalid %s", name)
+		}
+	}
+	if d.NativeSessionID != nil && (*d.NativeSessionID == "" || len(*d.NativeSessionID) > MaxPiNativeIDBytes || strings.ContainsAny(*d.NativeSessionID, "\x00\n\r\t /\\")) {
+		return fmt.Errorf("invalid nativeSessionId")
+	}
+	if d.CWD != nil && (*d.CWD == "" || len(*d.CWD) > MaxPiApprovalIndexCWDBytes || !utf8.ValidString(*d.CWD) || strings.ContainsRune(*d.CWD, '\x00') || !isCleanWirePath(*d.CWD)) {
+		return fmt.Errorf("invalid cwd")
+	}
+	if d.Tool != nil && !validPiApprovalTool(*d.Tool) {
+		return fmt.Errorf("invalid tool")
+	}
 
 	return d.validateEventShape()
 }
@@ -225,6 +274,10 @@ func (d AgentDiagnostic) validateEventShape() error {
 			}
 		}
 		return false
+	}
+	sensitiveFields := d.NativeSessionID != nil || d.CWD != nil || d.Tool != nil || d.Input != nil || d.Output != nil || d.ErrorCode != nil || d.ErrorDetail != nil
+	if d.Event != AgentDiagnosticEventPiTool && sensitiveFields {
+		return fmt.Errorf("non-sensitive diagnostic contains sensitive fields")
 	}
 
 	switch d.Event {
@@ -291,6 +344,20 @@ func (d AgentDiagnostic) validateEventShape() error {
 		if unexpected(d.ReadyStage != nil, d.BridgeVersion != nil, d.NodeVersion != nil, d.SDKVersion != nil, d.ProtocolVersion != nil, d.ExitCode != nil, d.CacheHit != nil, d.StderrLines != nil) {
 			return fmt.Errorf("pi.operation contains irrelevant fields")
 		}
+	case AgentDiagnosticEventPiTool:
+		if !oneOfDiagnosticOutcomes(d.Outcome, AgentDiagnosticOutcomeSucceeded, AgentDiagnosticOutcomeFailed, AgentDiagnosticOutcomeTimedOut, AgentDiagnosticOutcomeCanceled, AgentDiagnosticOutcomeUnavailable, AgentDiagnosticOutcomeRejected) {
+			return fmt.Errorf("invalid pi.tool outcome")
+		}
+		if d.NativeSessionID == nil || d.CWD == nil || d.Tool == nil || d.Input == nil || d.DurationMS == nil {
+			return fmt.Errorf("pi.tool requires session, cwd, tool, input, and durationMs")
+		}
+		if unexpected(d.ReadyStage != nil, d.Operation != nil, d.HTTPStatus != nil, d.BridgeVersion != nil, d.NodeVersion != nil, d.SDKVersion != nil, d.ProtocolVersion != nil, d.ExitCode != nil, d.CacheHit != nil, d.StderrLines != nil) {
+			return fmt.Errorf("pi.tool contains irrelevant fields")
+		}
+		failed := d.Outcome != AgentDiagnosticOutcomeSucceeded
+		if failed != (d.ErrorCode != nil) {
+			return fmt.Errorf("errorCode must be present only for unsuccessful tool outcomes")
+		}
 	}
 	failed := oneOfDiagnosticOutcomes(d.Outcome, AgentDiagnosticOutcomeFailed, AgentDiagnosticOutcomeTimedOut, AgentDiagnosticOutcomeCanceled, AgentDiagnosticOutcomeUnavailable, AgentDiagnosticOutcomeRejected)
 	if failed != (d.ErrorCategory != nil) {
@@ -310,7 +377,15 @@ func oneOfDiagnosticOutcomes(got AgentDiagnosticOutcome, allowed ...AgentDiagnos
 
 func validAgentDiagnosticEvent(event AgentDiagnosticEvent) bool {
 	switch event {
-	case AgentDiagnosticEventPiMaterialize, AgentDiagnosticEventPiProcessStart, AgentDiagnosticEventPiReady, AgentDiagnosticEventPiReadyStage, AgentDiagnosticEventPiProcessExit, AgentDiagnosticEventPiOperation:
+	case AgentDiagnosticEventPiMaterialize, AgentDiagnosticEventPiProcessStart, AgentDiagnosticEventPiReady, AgentDiagnosticEventPiReadyStage, AgentDiagnosticEventPiProcessExit, AgentDiagnosticEventPiOperation, AgentDiagnosticEventPiTool:
+		return true
+	}
+	return false
+}
+
+func validPiApprovalTool(tool string) bool {
+	switch tool {
+	case PiApprovalToolRead, PiApprovalToolWrite, PiApprovalToolEdit, PiApprovalToolBash:
 		return true
 	}
 	return false

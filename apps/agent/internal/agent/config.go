@@ -94,6 +94,7 @@ type Config struct {
 	WorkspaceRoots                   []string `json:"workspaceRoots"`
 	UpdateURL                        string   `json:"updateUrl"`
 	AutoUpdate                       bool     `json:"autoUpdate"`
+	AllowSensitiveLogUpload          bool     `json:"allowSensitiveLogUpload"`
 	PiApprovalReviewerEnabled        bool     `json:"piApprovalReviewerEnabled"`
 	PiApprovalReviewerProviderID     string   `json:"piApprovalReviewerProviderId"`
 	PiApprovalReviewerModelID        string   `json:"piApprovalReviewerModelId"`

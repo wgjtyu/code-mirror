@@ -106,6 +106,7 @@ func TestReviewerOnlyChange(t *testing.T) {
 		{name: "device token", previous: base, next: cfg(func(c *agent.Config) { c.DeviceToken = "other-token" }), wantOnly: false},
 		{name: "backend kind", previous: base, next: cfg(func(c *agent.Config) { c.BackendKind = "hybrid" }), wantOnly: false},
 		{name: "workspace roots", previous: base, next: cfg(func(c *agent.Config) { c.WorkspaceRoots = []string{"/tmp/workspace", "/tmp/other"} }), wantOnly: false},
+		{name: "sensitive log upload", previous: base, next: cfg(func(c *agent.Config) { c.AllowSensitiveLogUpload = true }), wantOnly: false},
 		{name: "cleared workspace roots", previous: base, next: cfg(func(c *agent.Config) { c.WorkspaceRoots = nil }), wantOnly: false},
 		{name: "reviewer plus roots", previous: base, next: cfg(func(c *agent.Config) {
 			c.PiApprovalReviewerModelID = "other-model"
