@@ -157,9 +157,16 @@ workspace. Workspace-contained `write` and `edit` operations execute through
 the Agent broker; external files and every shell command require a Web Inbox
 approval. User extensions from `~/.pi/agent/extensions` are loaded with their
 normal local authority; project extensions, settings/package extension sources,
-attachments, prompt templates, and unbrokered built-in mutation or shell tools
-remain disabled. Extensions can still perform local actions with their own full
-process authority. See [ADR-0073](ADR/0073.enable-user-pi-extensions.md).
+attachments, skills, prompt templates, themes, and unbrokered built-in mutation
+or shell tools remain disabled. Extensions can still perform local actions with
+their own full process authority. Standard Pi context files are loaded for each
+cwd-bound session runtime: the global `agentDir` file is followed by matching
+files from filesystem ancestors through the current directory, with the SDK's
+normal same-directory override rules. Context becomes model system-prompt content
+but does not expand tool permissions. Source context is not directly serialized
+into Cloud/Web transcript storage, although responses or extensions may repeat
+its content. See [ADR-0073](ADR/0073.enable-user-pi-extensions.md) and
+[ADR-0078](ADR/0078.restore-standard-pi-context-files.md).
 
 Pi's SDK-facing `bash.timeout` parameter is measured in seconds. The bridge
 normalizes it to milliseconds for the strict reverse tool frame consumed by the

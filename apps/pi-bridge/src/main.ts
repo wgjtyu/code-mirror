@@ -2736,7 +2736,7 @@ async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: st
           noSkills: true,
           noPromptTemplates: true,
           noThemes: true,
-          noContextFiles: true,
+          // 不设置 noContextFiles，让每个 cwd 绑定的 runtime 沿用 Pi SDK 标准发现顺序。
         },
       })
       const runtimeRef: ToolRuntimeRef = {}

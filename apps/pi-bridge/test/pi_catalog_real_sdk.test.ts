@@ -197,15 +197,29 @@ test('real SDK catalog: session.list create get close cycle under PI_OFFLINE', a
   }
 })
 
-test('real SDK bridge loads user extensions and activates their chat tools', async () => {
+test('real SDK bridge loads standard context and user extensions with chat tools', async () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-extension-agent-'))
-  const projectDir = mkdtempSync(join(tmpdir(), 'cm-pi-extension-project-'))
+  const projectRoot = mkdtempSync(join(tmpdir(), 'cm-pi-extension-project-'))
+  const overriddenParent = join(projectRoot, 'overridden-parent')
+  const projectDir = join(overriddenParent, 'nested-project')
   const marker = join(agentDir, 'extension-tools.json')
+  const contextSentinels = {
+    global: 'global context sentinel',
+    ancestor: 'ancestor context sentinel',
+    shadowedParent: 'shadowed parent context sentinel',
+    parentOverride: 'parent override context sentinel',
+    current: 'current context sentinel',
+  } as const
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR
   let child: ReturnType<typeof startRealBridge> | undefined
   try {
     mkdirSync(join(agentDir, 'extensions'), { recursive: true })
     mkdirSync(join(projectDir, '.pi', 'extensions'), { recursive: true })
+    writeFileSync(join(agentDir, 'AGENTS.md'), contextSentinels.global)
+    writeFileSync(join(projectRoot, 'AGENTS.md'), contextSentinels.ancestor)
+    writeFileSync(join(overriddenParent, 'AGENTS.md'), contextSentinels.shadowedParent)
+    writeFileSync(join(overriddenParent, 'AGENTS.override.md'), contextSentinels.parentOverride)
+    writeFileSync(join(projectDir, 'AGENTS.md'), contextSentinels.current)
     writeFileSync(join(projectDir, '.pi', 'extensions', 'project.ts'), `
 import { writeFileSync } from 'node:fs'
 export default function () {
@@ -236,7 +250,7 @@ export default function (pi) {
       },
     })
   }
-  pi.on('session_start', () => {
+  pi.on('session_start', (_event, ctx) => {
     pi.registerTool({
       name: 'session_probe',
       label: 'Session Probe',
@@ -247,9 +261,12 @@ export default function (pi) {
       },
     })
     const bash = pi.getAllTools().find((tool) => tool.name === 'bash')
+    const systemPrompt = ctx.getSystemPrompt()
     writeFileSync(process.env.CM_PI_EXTENSION_MARKER, JSON.stringify({
       active: pi.getActiveTools(),
       bashSource: bash?.sourceInfo.source,
+      contextCwd: ctx.cwd,
+      systemPrompt,
     }))
   })
 }
@@ -285,6 +302,23 @@ export default function (pi) {
     assert.equal(existsSync(`${marker}.settings`), false, 'settings-declared extensions must remain disabled')
     const extensionState = JSON.parse(readFileSync(marker, 'utf8'))
     assert.equal(extensionState.bashSource, 'sdk', 'bridge broker tool must win extension name collisions')
+    assert.equal(extensionState.contextCwd, projectDir)
+    const expectedContextFiles = [
+      { path: join(agentDir, 'AGENTS.md'), content: contextSentinels.global },
+      { path: join(projectRoot, 'AGENTS.md'), content: contextSentinels.ancestor },
+      { path: join(overriddenParent, 'AGENTS.override.md'), content: contextSentinels.parentOverride },
+      { path: join(projectDir, 'AGENTS.md'), content: contextSentinels.current },
+    ]
+    const contextPromptOrder = expectedContextFiles.map(({ path, content }) => extensionState.systemPrompt.indexOf(
+      `<project_instructions path="${path}">\n${content}\n</project_instructions>`,
+    ))
+    assert.equal(contextPromptOrder.every((index: number) => index >= 0), true)
+    assert.equal(extensionState.systemPrompt.includes(contextSentinels.shadowedParent), false)
+    assert.equal(
+      contextPromptOrder.every((index: number, position: number, values: number[]) => position === 0 || values[position - 1] < index),
+      true,
+      'loaded context should be injected into the system prompt in discovery order',
+    )
     assert.deepEqual(extensionState.active.sort(), [
       'bash',
       'edit',
@@ -304,7 +338,7 @@ export default function (pi) {
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir
     cleanupDir(agentDir)
-    cleanupDir(projectDir)
+    cleanupDir(projectRoot)
   }
 })
 
