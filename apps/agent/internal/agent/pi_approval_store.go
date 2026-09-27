@@ -531,6 +531,10 @@ func validatePiApprovalRule(deviceID, nativeSessionID, canonicalCWD, workspaceId
 	if scope == "" || len(scope) > maxPiApprovalScopeBytes || !utf8.ValidString(scope) || strings.ContainsRune(scope, '\x00') || strings.TrimSpace(scope) == "" {
 		return [sha256.Size]byte{}, [sha256.Size]byte{}, errors.New("invalid pi approval scope")
 	}
+	if toolKind == protocol.PiApprovalToolBash {
+		// Shell 身份参与摘要，避免解释器语义变化后复用旧的会话授权。
+		scope = platformPiShellScopeIdentity() + "\x00" + scope
+	}
 	return sha256.Sum256([]byte(workspaceIdentity)), sha256.Sum256([]byte(scope)), nil
 }
 

@@ -119,6 +119,11 @@ the pinned SDK dependencies. It first looks for npm next to the selected Node
 executable, including `npm.cmd` on Windows. No Pi path settings are required.
 See [ADR-0076](ADR/0076.use-npm-for-agent-pi-runtime.md).
 
+On Windows, approved Pi `bash` tool calls run through Git Bash rather than
+`%ComSpec%`. The Agent discovers Bash from the selected Git installation,
+standard Git for Windows locations, or `PATH`; it does not fall back to CMD.
+See [ADR-0079](ADR/0079.use-git-bash-for-windows-pi-shell.md).
+
 The bridge must load `@earendil-works/pi-coding-agent@0.84.1` and speaks the
 Code Mirror `pi-bridge.v9` JSONL protocol. Version 9 adds tuple-scoped Pi
 session status replacements; version 8 added Agent-brokered `write`, `edit`,

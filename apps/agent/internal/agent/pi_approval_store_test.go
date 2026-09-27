@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"os"
@@ -213,6 +214,31 @@ func TestPiApprovalStoreExactMatchSurvivesReopen(t *testing.T) {
 	} {
 		assertPiApprovalAllowed(t, store, mismatch.device, mismatch.session, mismatch.cwd, mismatch.tool, mismatch.scope, false)
 	}
+}
+
+func TestPiApprovalStoreInvalidatesLegacyShellScopeDigest(t *testing.T) {
+	store := openTestPiApprovalStore(t, filepath.Join(t.TempDir(), "state.db"))
+	cwd := canonicalPiApprovalTestDir(t, t.TempDir())
+	workspaceIdentity := "workspace-a"
+	command := "go test ./..."
+	workspaceDigest := sha256.Sum256([]byte(workspaceIdentity))
+	legacyScopeDigest := sha256.Sum256([]byte(command))
+	now := piApprovalTimestamp()
+
+	if _, err := store.db.Exec(`
+INSERT INTO pi_session_approval_rules_v2
+  (device_id, native_session_id, canonical_cwd, workspace_digest, tool_kind, scope_digest, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		"device-a", "session-a", cwd, workspaceDigest[:], protocol.PiApprovalToolBash, legacyScopeDigest[:], now, now,
+	); err != nil {
+		t.Fatalf("insert legacy shell approval: %v", err)
+	}
+
+	assertPiApprovalAllowed(t, store, "device-a", "session-a", cwd, protocol.PiApprovalToolBash, command, false)
+	if err := store.AllowSession("device-a", "session-a", cwd, workspaceIdentity, protocol.PiApprovalToolBash, command); err != nil {
+		t.Fatalf("allow versioned shell approval: %v", err)
+	}
+	assertPiApprovalAllowed(t, store, "device-a", "session-a", cwd, protocol.PiApprovalToolBash, command, true)
 }
 
 func TestPiApprovalStoreInvalidatesRulesWithoutWorkspaceIdentity(t *testing.T) {

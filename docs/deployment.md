@@ -22,9 +22,11 @@ ansible-playbook -i deploy/hosts.ini deploy/agent-release.yml
 
 Production Agent packages include the Code Mirror bridge, but not Node.js or
 the Pi SDK dependencies. Users selecting the Pi backend only need Node.js 22.19
-or newer. On first use, the Agent installs the pinned Pi SDK with npm in its
-versioned cache directory. No path settings are required. The Agent uses the
-Code Mirror `pi-bridge.v9` protocol and does not invoke Pi's CLI or RPC mode.
+or newer. Windows devices that use Pi shell tools also need Git for Windows;
+approved `bash` calls run through Git Bash and never fall back to CMD. On first
+use, the Agent installs the pinned Pi SDK with npm in its versioned cache
+directory. No path settings are required. The Agent uses the Code Mirror
+`pi-bridge.v9` protocol and does not invoke Pi's CLI or RPC mode.
 Pi chat credentials stay on the Agent device in the local Pi `auth.json`; only
 literal API keys and OAuth records are accepted. Command-backed credentials are
 rejected, and Cloud never stores chat messages, credentials, or model provider
@@ -89,6 +91,8 @@ when available, one hybrid device:
     confirm it receives a 60-second execution budget rather than 60 milliseconds.
     Confirm an omitted timeout uses the 120-second default, a request above 120
     seconds is rejected, and a timed-out command reports only `tool_timed_out`.
+    On Windows, run `printf 'git-bash-ok\n'` and confirm the output to prove the
+    command used Git Bash rather than CMD.
 17. Enable LLM approval review with a reviewer model that differs from the
     session model and run one harmless external command. Confirm the decision
     appears in the approval history with reviewer outcome `allow` or `escalate`.

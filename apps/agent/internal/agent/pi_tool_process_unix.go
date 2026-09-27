@@ -11,6 +11,10 @@ func platformPiShellCommand(command string) *exec.Cmd {
 	return exec.Command("/bin/sh", "-c", command)
 }
 
+func platformPiShellScopeIdentity() string {
+	return "unix-bin-sh-c-v1"
+}
+
 func configurePiToolProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
