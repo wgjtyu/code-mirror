@@ -105,6 +105,26 @@ func TestAgentDiagnosticValidationBoundsAndEnums(t *testing.T) {
 	}
 }
 
+func TestAgentDiagnosticAcceptsSessionNameRegenerateOperation(t *testing.T) {
+	duration := int64(1)
+	status := 200
+	operation := PiOpSessionNameRegenerate
+	diagnostic := AgentDiagnostic{
+		SchemaVersion: AgentDiagnosticLegacySchemaVersion,
+		Sequence:      1,
+		OccurredAt:    testDiagnosticOccurredAt,
+		Event:         AgentDiagnosticEventPiOperation,
+		Outcome:       AgentDiagnosticOutcomeSucceeded,
+		DurationMS:    &duration,
+		Operation:     &operation,
+		HTTPStatus:    &status,
+	}
+
+	if err := diagnostic.Validate(); err != nil {
+		t.Fatalf("session name regeneration diagnostic rejected: %v", err)
+	}
+}
+
 func TestAgentSensitiveDiagnosticRequiresSchemaAndBoundedFields(t *testing.T) {
 	duration := int64(2)
 	nativeID, cwd, tool, input := "native_1", "/work/project", PiApprovalToolBash, `{"command":"pwd"}`
