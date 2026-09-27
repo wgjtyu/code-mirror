@@ -105,23 +105,30 @@ func TestAgentDiagnosticValidationBoundsAndEnums(t *testing.T) {
 	}
 }
 
-func TestAgentDiagnosticAcceptsSessionNameRegenerateOperation(t *testing.T) {
+func TestAgentDiagnosticAcceptsCodingAgentOperations(t *testing.T) {
 	duration := int64(1)
 	status := 200
-	operation := PiOpSessionNameRegenerate
-	diagnostic := AgentDiagnostic{
-		SchemaVersion: AgentDiagnosticLegacySchemaVersion,
-		Sequence:      1,
-		OccurredAt:    testDiagnosticOccurredAt,
-		Event:         AgentDiagnosticEventPiOperation,
-		Outcome:       AgentDiagnosticOutcomeSucceeded,
-		DurationMS:    &duration,
-		Operation:     &operation,
-		HTTPStatus:    &status,
-	}
+	for _, operation := range []string{
+		PiOpSessionNameRegenerate,
+		PiOpApprovalList,
+		PiOpApprovalRespond,
+		PiOpApprovalClear,
+		PiOpApprovalHistory,
+	} {
+		diagnostic := AgentDiagnostic{
+			SchemaVersion: AgentDiagnosticLegacySchemaVersion,
+			Sequence:      1,
+			OccurredAt:    testDiagnosticOccurredAt,
+			Event:         AgentDiagnosticEventPiOperation,
+			Outcome:       AgentDiagnosticOutcomeSucceeded,
+			DurationMS:    &duration,
+			Operation:     &operation,
+			HTTPStatus:    &status,
+		}
 
-	if err := diagnostic.Validate(); err != nil {
-		t.Fatalf("session name regeneration diagnostic rejected: %v", err)
+		if err := diagnostic.Validate(); err != nil {
+			t.Fatalf("coding-agent operation %s diagnostic rejected: %v", operation, err)
+		}
 	}
 }
 

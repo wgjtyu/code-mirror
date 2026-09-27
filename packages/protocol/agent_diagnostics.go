@@ -419,7 +419,7 @@ func validAgentDiagnosticErrorCategory(category AgentDiagnosticErrorCategory) bo
 
 func isPiCodingAgentOperation(operation string) bool {
 	switch operation {
-	case PiOpProjectList, PiOpSessionList, PiOpSessionCreate, PiOpSessionGet, PiOpSessionClose, PiOpSessionDelete, PiOpSessionNameRegenerate, PiOpChatHistory, PiOpChatPrompt, PiOpChatCancel, PiOpModelList, PiOpModelSet:
+	case PiOpProjectList, PiOpSessionList, PiOpSessionCreate, PiOpSessionGet, PiOpSessionClose, PiOpSessionDelete, PiOpSessionNameRegenerate, PiOpChatHistory, PiOpChatPrompt, PiOpChatCancel, PiOpModelList, PiOpModelSet, PiOpApprovalList, PiOpApprovalRespond, PiOpApprovalClear, PiOpApprovalHistory:
 		return true
 	}
 	return false
