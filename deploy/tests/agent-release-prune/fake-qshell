@@ -1,0 +1,45 @@
+#!/bin/sh
+# Minimal qshell stand-in for the Agent release prune fixtures. It serves a
+# simulated bucket listing from FAKE_QSH_LIST and rewrites it on batchdelete so
+# the prune script's post-delete verification sees the real outcome.
+set -eu
+
+list_file="${FAKE_QSH_LIST:?FAKE_QSH_LIST is required}"
+deleted_file="${FAKE_QSH_DELETED:-/dev/null}"
+
+case "${1:-}" in
+    listbucket)
+        [ "${FAKE_QSH_LISTBUCKET_RC:-0}" -eq 0 ] || exit 1
+        cat "$list_file"
+        ;;
+    batchdelete)
+        [ "${FAKE_QSH_BATCHDELETE_RC:-0}" -eq 0 ] || exit 1
+        key_file=""
+        shift
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                -i)
+                    key_file="$2"
+                    shift 2
+                    ;;
+                *)
+                    shift
+                    ;;
+            esac
+        done
+        [ -n "$key_file" ] || exit 1
+        cat "$key_file" >>"$deleted_file"
+        # FAKE_QSH_KEEP_DELETED simulates a silent partial failure where the
+        # deleted keys stay listed.
+        if [ "${FAKE_QSH_KEEP_DELETED:-0}" -eq 0 ]; then
+            temp_file="${list_file}.tmp"
+            awk -F'\t' 'NR == FNR { deleted[$0] = 1; next } !($1 in deleted)' \
+                "$key_file" "$list_file" >"$temp_file"
+            mv "$temp_file" "$list_file"
+        fi
+        ;;
+    *)
+        printf 'fake qshell: unsupported command: %s\n' "${1:-}" >&2
+        exit 1
+        ;;
+esac

@@ -40,3 +40,10 @@ localhost ansible_connection=local
 [local:vars]
 code_mirror_agent_qiniu_bucket=your-qiniu-bucket
 code_mirror_agent_base_url=https://cdn.example.com/code-mirror-agent
+# Optional Agent release retention overrides. Defaults keep the newest 2 full
+# packages and the newest 10 incremental patches per platform; pruning runs only
+# after a successful upload and manifest verification, and `agent_version` is
+# never deleted. Set prune_dry_run to only report planned deletions.
+# code_mirror_agent_keep_full_count=2
+# code_mirror_agent_keep_incremental_count=10
+# code_mirror_agent_prune_dry_run=false

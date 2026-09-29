@@ -1,0 +1,27 @@
+# Prune old Agent release artifacts from the Qiniu bucket. Include this only
+# after the current release is uploaded and its remote manifest is verified, so
+# a failed release cannot delete anything.
+#
+# The caller provides agent_release_prune_script, agent_release_qiniu_bucket,
+# agent_release_object_prefix, agent_release_keep_full_count,
+# agent_release_keep_incremental_count, agent_release_version, and
+# agent_release_prune_dry_run. See docs/ADR/0080.
+- name: Prune old Agent release artifacts
+  ansible.builtin.command:
+    argv: >-
+      {{
+        [
+          agent_release_prune_script,
+          agent_release_qiniu_bucket,
+          agent_release_object_prefix,
+          agent_release_keep_full_count | string,
+          agent_release_keep_incremental_count | string,
+          '--protect-version',
+          agent_release_version
+        ] + (['--dry-run'] if agent_release_prune_dry_run | bool else [])
+      }}
+  register: agent_release_prune
+  changed_when: >-
+    agent_release_prune.stdout_lines
+    | select('match', '^prune deleted: [1-9]')
+    | list | length > 0

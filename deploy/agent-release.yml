@@ -1,8 +1,6 @@
 - name: Build Code Mirror Agent releases
   hosts: localhost
   gather_facts: false
-  vars_files:
-    - group_vars/code_mirror_agent.yml
   vars:
     agent_release_targets:
       - goos: darwin
@@ -18,6 +16,13 @@
     agent_release_base_url: "{{ code_mirror_agent_base_url | default('', true) | regex_replace('/+$', '') }}"
     agent_release_object_prefix: "{{ agent_release_base_url | urlsplit('path') | regex_replace('^/+|/+$', '') }}"
     agent_release_update_url: "{{ agent_release_base_url }}/agent_version"
+    # Retention defaults stay in play vars instead of group_vars so inventory
+    # [local:vars] overrides keep working; playbook group_vars would outrank
+    # inventory values.
+    agent_release_keep_full_count: "{{ code_mirror_agent_keep_full_count | default(2) }}"
+    agent_release_keep_incremental_count: "{{ code_mirror_agent_keep_incremental_count | default(10) }}"
+    agent_release_prune_dry_run: "{{ code_mirror_agent_prune_dry_run | default(false) }}"
+    agent_release_prune_script: "{{ playbook_dir }}/../scripts/prune-agent-releases.sh"
 
   tasks:
     - name: Require Agent Qiniu bucket
@@ -37,6 +42,13 @@
       ansible.builtin.command:
         cmd: which qshell
       changed_when: false
+
+    - name: Require positive Agent release retention counts
+      ansible.builtin.assert:
+        that:
+          - agent_release_keep_full_count | string is match('^[1-9][0-9]*$')
+          - agent_release_keep_incremental_count | string is match('^[1-9][0-9]*$')
+        fail_msg: "Set code_mirror_agent_keep_full_count and code_mirror_agent_keep_incremental_count to positive integers"
 
     - name: Ensure release build directory exists
       ansible.builtin.file:
@@ -225,8 +237,12 @@
           - (agent_release_remote_version.content | from_json) == (lookup('file', agent_release_version_path) | from_json)
         fail_msg: "Remote agent_version does not match the locally generated metadata"
 
+    - name: Prune old Agent release artifacts
+      ansible.builtin.include_tasks: tasks/prune-agent-releases.yml
+
     - name: Print release output
       ansible.builtin.debug:
         msg:
           - "Agent release files are in {{ agent_release_build_dir }}"
           - "Agent version metadata: {{ agent_release_version_path }}"
+          - "Retention: {{ agent_release_prune.stdout_lines | select('match', '^prune ') | join(', ') }}"

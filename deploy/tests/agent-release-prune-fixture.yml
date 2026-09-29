@@ -1,0 +1,64 @@
+---
+- name: Exercise Agent release pruning in an isolated fixture
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    agent_release_qiniu_bucket: fixture-bucket
+    agent_release_object_prefix: code-mirror-agent
+    agent_release_keep_full_count: 2
+    agent_release_keep_incremental_count: 10
+    agent_release_version: "20260101_000004_aaaaaaa"
+    agent_release_prune_dry_run: false
+    agent_release_prune_script: "{{ playbook_dir }}/../../scripts/prune-agent-releases.sh"
+  environment:
+    PATH: "{{ fixture_root }}/bin:{{ lookup('env', 'PATH') }}"
+    FAKE_QSH_LIST: "{{ fixture_root }}/listing.txt"
+    FAKE_QSH_DELETED: "{{ fixture_root }}/deleted.txt"
+
+  tasks:
+    - name: Run release pruning
+      ansible.builtin.include_tasks: ../tasks/prune-agent-releases.yml
+
+    - name: Verify the pruned release set
+      ansible.builtin.assert:
+        that:
+          - agent_release_prune.changed
+          - "'prune deleted: 6 objects' in agent_release_prune.stdout"
+          - "'code-mirror-agent_darwin_arm64_20260101_000003_aaaaaaa' in lookup('file', fixture_root ~ '/listing.txt')"
+          - "'code-mirror-agent_windows_amd64_20260101_000001_bbbbbbb.exe' not in lookup('file', fixture_root ~ '/listing.txt')"
+          - "'agent_version' in lookup('file', fixture_root ~ '/listing.txt')"
+        fail_msg: "release pruning did not apply the expected retention"
+
+    - name: Reset the fixture listing
+      ansible.builtin.copy:
+        src: "{{ fixture_root }}/listing.reset.txt"
+        dest: "{{ fixture_root }}/listing.txt"
+        remote_src: true
+        mode: "0644"
+      changed_when: false
+
+    - name: Reset the fixture deletion log
+      ansible.builtin.file:
+        path: "{{ fixture_root }}/deleted.txt"
+        state: absent
+      changed_when: false
+
+    - name: Run release pruning in dry-run mode
+      ansible.builtin.include_tasks: ../tasks/prune-agent-releases.yml
+      vars:
+        agent_release_prune_dry_run: true
+
+    - name: Stat the dry-run deletion log
+      ansible.builtin.stat:
+        path: "{{ fixture_root }}/deleted.txt"
+      register: agent_release_deleted_stat
+
+    - name: Verify dry-run pruning changed nothing
+      ansible.builtin.assert:
+        that:
+          - not agent_release_prune.changed
+          - "'prune dry-run: would delete 6 objects' in agent_release_prune.stdout"
+          - "lookup('file', fixture_root ~ '/listing.txt') == lookup('file', fixture_root ~ '/listing.reset.txt')"
+          - "not agent_release_deleted_stat.stat.exists"
+        fail_msg: "dry-run pruning changed the bucket state"

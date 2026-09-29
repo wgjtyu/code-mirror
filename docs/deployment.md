@@ -12,11 +12,15 @@ The first production target is a single VPS running:
 
 Set `code_mirror_agent_qiniu_bucket` and `code_mirror_agent_base_url` in `deploy/hosts.ini`. The release playbook derives the metadata URL as `code_mirror_agent_base_url/agent_version` and embeds it into Windows Agent binaries, so users do not configure it in the Agent settings page.
 
-The same public location must serve the files referenced by `downloadUrl` and `incremental` in `agent_version`. The playbook derives the Qiniu object prefix from `code_mirror_agent_base_url`, uploads every artifact below that prefix with `qshell`, refreshes the metadata CDN cache, and verifies the remote manifest before reporting success. Old artifacts are retained until a version-retention policy is added, protecting older installed Agents from broken fallback downloads. Publish with:
+The same public location must serve the files referenced by `downloadUrl` and `incremental` in `agent_version`. The playbook derives the Qiniu object prefix from `code_mirror_agent_base_url`, uploads every artifact below that prefix with `qshell`, refreshes the metadata CDN cache, and verifies the remote manifest before reporting success.
+
+Only after that does it prune old artifacts with `scripts/prune-agent-releases.sh`, so a failed or unverified release deletes nothing. Retention is per platform: the newest `code_mirror_agent_keep_full_count` (default 2) full packages and the newest `code_mirror_agent_keep_incremental_count` (default 10) incremental patches stay, while `agent_version` and objects that do not match a known release name are never deleted. Set `code_mirror_agent_prune_dry_run=true` to report planned deletions without deleting. Pruning fails the release rather than guessing when the listing, the just-published version, or the deletion outcome cannot be verified. See ADR-0080. Publish with:
 
 ```sh
 ansible-playbook -i deploy/hosts.ini deploy/agent-release.yml
 ```
+
+Run the focused retention fixture suite from the repository root with `deploy/tests/run-agent-release-prune-fixtures.sh`. It syntax-checks the release playbook, exercises the prune script against a simulated bucket, and verifies the playbook task's arguments and change reporting.
 
 ## Pi Prerequisites
 

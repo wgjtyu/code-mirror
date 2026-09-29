@@ -228,15 +228,10 @@ To move the same Cloud device record to a new Agent installation, rotate its cre
 Build Wails desktop Agent releases and update metadata for macOS Apple Silicon and Windows amd64:
 
 ```sh
-ansible-playbook deploy/agent-release.yml
+ansible-playbook -i deploy/hosts.ini deploy/agent-release.yml
 ```
 
-Defaults live in `deploy/group_vars/code_mirror_agent.yml`. Override at runtime or in inventory:
-
-```sh
-ansible-playbook deploy/agent-release.yml \
-  -e agent_release_base_url=https://file.example.com/code-mirror-agent
-```
+Set `code_mirror_agent_qiniu_bucket` and `code_mirror_agent_base_url` in `deploy/hosts.ini`. Override the retention defaults (`code_mirror_agent_keep_full_count`, default 2, and `code_mirror_agent_keep_incremental_count`, default 10) in the same file; set `code_mirror_agent_prune_dry_run=true` to report planned deletions first. See `docs/deployment.md` and ADR-0080.
 
 The playbook writes:
 
@@ -245,11 +240,7 @@ The playbook writes:
 - `build/agent_version`
 - Optional bsdiff incremental patches when the previous full binary exists and `bsdiff` is installed.
 
-To upload artifacts, configure `agent_release_upload_command`. The command receives `artifact_path` and `artifact_name` as environment variables:
-
-```yaml
-agent_release_upload_command: qshell rput your-bucket "$artifact_name" "$artifact_path"
-```
+After the upload and the remote manifest check succeed, the playbook prunes older artifacts with `scripts/prune-agent-releases.sh`. Retention is per platform: the newest two full packages and the newest ten incremental patches stay, while `agent_version` and objects that do not match a known release name are never deleted. Pruning runs last and fails the release when the listing, the just-published version, or the deletion outcome cannot be verified. Run the focused fixture suite from the repository root with `deploy/tests/run-agent-release-prune-fixtures.sh`.
 
 ## Agent Auto Update
 

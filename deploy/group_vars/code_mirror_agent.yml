@@ -1,2 +1,0 @@
-# Agent release defaults. Set the production values in hosts.ini.
-agent_release_keep_count: 5
