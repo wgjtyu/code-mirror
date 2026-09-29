@@ -24,7 +24,7 @@ async function renderDetails(mobile: boolean, status = "completed", toolOutput =
         parts: [{
             id: "part_1",
             type: "tool",
-            tool: "bash",
+            tool: "shell",
             state: {
                 title: "Run command",
                 status,

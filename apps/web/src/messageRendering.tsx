@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Anchor, Badge, Box, Button, Card, Code, Group, Modal, Progress, Stack, Text, UnstyledButton } from "@mantine/core";
-import { IconCheck, IconCircleDashed, IconDownload, IconMessage, IconRobot, IconX } from "@tabler/icons-react";
+import { IconCheck, IconChevronRight, IconCircleDashed, IconDownload, IconMessage, IconRobot, IconX } from "@tabler/icons-react";
 import { MessageBundle, attachmentPreviewURL, attachmentTokenPreviewURL, attachmentDownloadURL, isAttachmentImage, type CodeMirrorAttachmentEnvelope } from "./api";
 import { extractAttachmentEnvelopes, formatAttachmentSize } from "./attachmentTokens";
 import { formatTokenCount } from "./contextUsage";
-import { booleanPartValue, formatCompletedTime, formatJSON, formattedPartValue, normalizeTokens, numberValue, optionalNumberValue, partText, safeParts, shortSessionID, stringPartValue, tokenTotal, truncateText } from "./messageUtils";
+import { booleanPartValue, formatCompletedTime, formatJSON, formattedPartValue, normalizeTokens, numberValue, optionalNumberValue, partText, safeParts, shortPath, shortSessionID, stringPartValue, tokenTotal, toolTitle, truncateText } from "./messageUtils";
 import { useConsoleContext } from "./ConsoleContext";
 import { useSubAgentMessages } from "./useSubAgentMessages";
 import type { RegisterSubAgentMessageListener } from "./useSubAgentMessages";
@@ -19,6 +19,9 @@ import { ToolDetailContent } from "./ToolDetailContent";
 
 export type { SubAgentMessageListener, RegisterSubAgentMessageListener } from "./useSubAgentMessages";
 export { subAgentMessageListenerKey };
+
+// Tool cards that collapse to a one-line summary and expand inline like Codex.
+const COMPACT_TOOL_NAMES = new Set(["bash", "read", "write", "grep"]);
 
 export function messageBlocks(message: MessageBundle, deviceId: string, projectId: string, projectPath: string, registerSubAgentMessageListener: RegisterSubAgentMessageListener, sessionId = "") {
   const completedTime = formatCompletedTime(message.info.completedTime);
@@ -91,6 +94,22 @@ function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionI
     setDetailsOpen(true);
   };
 
+  if (COMPACT_TOOL_NAMES.has(tool)) {
+    return (
+      <CompactToolCard
+        failed={failed}
+        hasDetails={hasDetails}
+        input={input}
+        location={{ deviceId, projectId, projectPath, sessionId, messageId, partId }}
+        metadata={blobSource}
+        output={output}
+        status={status}
+        title={title}
+        tool={tool}
+      />
+    );
+  }
+
   return (
     <>
       <Card className="tool-card" withBorder>
@@ -134,6 +153,64 @@ function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionI
         rootLabel=""
       />
     </>
+  );
+}
+
+// Codex-style compact tool card: a one-line summary that stays collapsed until
+// the reader expands it. Mobile taps keep opening the detail route instead,
+// which is the existing small-screen behavior.
+function CompactToolCard({ failed, hasDetails, input, location, metadata, output, status, title, tool }: { failed: boolean; hasDetails: boolean; input: Record<string, unknown>; location: MessageBlobLocation & { projectId: string }; metadata: Record<string, unknown>; output: string; status: string; title: string; tool: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const { isMobileConsole } = useConsoleContext();
+  const navigate = useNavigate();
+  const bodyId = useId();
+  const navigatesToDetail = isMobileConsole && Boolean(location.deviceId && location.projectId && location.sessionId && location.messageId && location.partId);
+
+  const handleToggle = () => {
+    if (navigatesToDetail) {
+      navigate(toolDetailPath(location.deviceId, location.projectId, location.sessionId, location.messageId, location.partId));
+      return;
+    }
+    setExpanded((value) => !value);
+  };
+
+  const summary = (
+    <>
+      {hasDetails && !navigatesToDetail && (
+        <IconChevronRight aria-hidden="true" className={expanded ? "tool-card-chevron is-expanded" : "tool-card-chevron"} size={14} stroke={2.2} />
+      )}
+      <Box component="span" className="tool-card-summary-text" miw={0}>
+        <Text component="span" fw={700} size="sm" lineClamp={1} title={title}>{title}</Text>
+        <Text component="span" size="xs" c="dimmed">{tool}</Text>
+      </Box>
+      <Badge component="span" color={failed ? "red" : "green"} variant="light">{status}</Badge>
+    </>
+  );
+
+  return (
+    <Card className="tool-card tool-card-compact" withBorder>
+      {hasDetails ? (
+        <UnstyledButton
+          type="button"
+          className="tool-card-summary"
+          onClick={handleToggle}
+          aria-expanded={navigatesToDetail ? undefined : expanded}
+          aria-controls={!navigatesToDetail && expanded ? bodyId : undefined}
+          aria-label={navigatesToDetail ? `Open ${title} details` : expanded ? `Collapse ${title}` : `Expand ${title}`}
+        >
+          {summary}
+        </UnstyledButton>
+      ) : (
+        <Box className="tool-card-summary tool-card-summary-static">{summary}</Box>
+      )}
+      {expanded && !navigatesToDetail && (
+        <Box className="tool-card-expanded" id={bodyId}>
+          <ToolDetailContent input={input} output={output} status={status} tool={tool} showHeader={false}>
+            <MessageBlobViewer metadata={metadata} location={location} rootLabel="" />
+          </ToolDetailContent>
+        </Box>
+      )}
+    </Card>
   );
 }
 
@@ -653,27 +730,6 @@ function UnknownPartBlock({ part }: { part: MessageBundle["parts"][number] }) {
 
 function partKey(part: MessageBundle["parts"][number], index: number) {
   return stringPartValue(part.id) || `part_${index}`;
-}
-
-function toolTitle(tool: string, input: Record<string, unknown>) {
-  if (tool === "read") return `Read ${shortPath(stringPartValue(input.filePath) || stringPartValue(input.path))}`;
-  if (tool === "grep") return `Search ${shortPath(stringPartValue(input.path) || ".")}`;
-  if (tool === "find") return `Find files in ${shortPath(stringPartValue(input.path) || ".")}`;
-  if (tool === "ls") return `List ${shortPath(stringPartValue(input.path) || ".")}`;
-  if (tool === "apply_patch") return "Edited files";
-  if (tool === "bash") return stringPartValue(input.description) || truncateText(stringPartValue(input.command), 90);
-  if (tool === "todowrite") return "Updated task list";
-  if (tool === "skill") return `Loaded ${stringPartValue(input.name) || "skill"}`;
-  if (tool === "task") return stringPartValue(input.description) || "Ran subagent task";
-  return `Used ${tool}`;
-}
-
-function shortPath(path: string) {
-  if (!path) return "file";
-  const marker = "/code-mirror/";
-  const markerIndex = path.indexOf(marker);
-  if (markerIndex >= 0) return path.slice(markerIndex + marker.length);
-  return path.split("/").filter(Boolean).slice(-3).join("/") || path;
 }
 
 function isElementNearBottom(element: HTMLElement | null, threshold = 120) {

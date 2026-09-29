@@ -3,20 +3,23 @@ import { Badge, Box, Button, Code, Group, Stack, Text } from "@mantine/core";
 import { useClipboard } from "@mantine/hooks";
 import { formatJSON, truncateText } from "./messageUtils";
 
-export function ToolDetailContent({ input, output, status, tool, children }: {
+export function ToolDetailContent({ input, output, status, tool, children, showHeader = true }: {
     input: Record<string, unknown>;
     output: string;
     status: string;
     tool: string;
     children?: ReactNode;
+    showHeader?: boolean;
 }) {
     const failed = status === "failed" || status === "error";
     return (
         <Stack gap="sm">
-            <Group gap="xs">
-                <Badge color="gray" variant="light">{tool}</Badge>
-                <Badge color={failed ? "red" : "green"} variant="light">{status}</Badge>
-            </Group>
+            {showHeader && (
+                <Group gap="xs">
+                    <Badge color="gray" variant="light">{tool}</Badge>
+                    <Badge color={failed ? "red" : "green"} variant="light">{status}</Badge>
+                </Group>
+            )}
             {Object.keys(input).length > 0 && <ToolDetailText label="Input" text={formatJSON(input)} />}
             {output && <ToolDetailText label={failed ? "Error reason" : "Output"} text={output} />}
             {failed && !output && <Text c="red" size="sm">No error reason was provided.</Text>}

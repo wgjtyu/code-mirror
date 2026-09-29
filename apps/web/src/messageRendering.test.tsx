@@ -1,7 +1,7 @@
 import { render, screen, waitFor, act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { messageBlocks } from "./messageRendering";
 import { codeMirrorAttachmentType } from "./api";
@@ -42,12 +42,76 @@ function renderBlocks(parts: Array<Record<string, unknown>>, sessionId = "ses_1"
 
 describe("messageBlocks attachment tool predicate", () => {
   afterEach(() => vi.unstubAllGlobals());
-  it("renders a Pi read tool as a standard tool card", async () => {
-    renderBlocks([{ id: "pit_1", type: "tool", tool: "read", state: { status: "completed", input: { path: "src/main.ts" }, output: "source" } }]);
+  it("renders a Pi read tool collapsed and expands it inline", async () => {
+    const { container } = renderBlocks([{ id: "pit_1", type: "tool", tool: "read", state: { status: "completed", input: { path: "src/main.ts" }, output: "source" } }]);
     expect(screen.getByText("Read src/main.ts")).toBeInTheDocument();
     expect(screen.getByText("completed")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(container.querySelector(".tool-card-compact")).toBeInTheDocument();
+    expect(container.querySelector(".tool-card-chevron.is-expanded")).not.toBeInTheDocument();
+    expect(screen.queryByText("source")).not.toBeInTheDocument();
+    const expand = screen.getByRole("button", { name: "Expand Read src/main.ts" });
+    expect(expand).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(expand);
+    expect(expand).toHaveAttribute("aria-expanded", "true");
+    expect(container.querySelector(".tool-card-chevron.is-expanded")).toBeInTheDocument();
     expect(await screen.findByText("source")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Collapse Read src/main.ts" }));
+    expect(screen.queryByText("source")).not.toBeInTheDocument();
+    expect(container.querySelector(".tool-card-chevron.is-expanded")).not.toBeInTheDocument();
+  });
+
+  it("collapses bash, grep, and write cards until expanded", async () => {
+    renderBlocks([
+      { id: "pit_bash", type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "all green" } },
+      { id: "pit_grep", type: "tool", tool: "grep", state: { status: "error", input: { pattern: "useEffect", path: "src" }, output: "src/app.ts:1" } },
+      { id: "pit_write", type: "tool", tool: "write", state: { status: "completed", input: { path: "src/a.ts" } } },
+      { id: "pit_read", type: "tool", tool: "read", state: { status: "completed", input: { path: "src/b.ts", offset: 10, limit: 20 }, output: "lines" } },
+    ]);
+    expect(screen.getByText("npm test")).toBeInTheDocument();
+    expect(screen.getByText("Search useEffect in src")).toBeInTheDocument();
+    expect(screen.getByText("Write src/a.ts")).toBeInTheDocument();
+    expect(screen.getByText("Read src/b.ts (line 10, limit 20)")).toBeInTheDocument();
+    expect(screen.queryByText("all green")).not.toBeInTheDocument();
+    expect(screen.queryByText("src/app.ts:1")).not.toBeInTheDocument();
+    expect(screen.queryByText("Input")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Expand npm test" }));
+    expect(await screen.findByText("all green")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Expand Search useEffect in src" }));
+    expect(await screen.findByText("src/app.ts:1")).toBeInTheDocument();
+    expect(screen.getAllByText("Input")).toHaveLength(2);
+
+    await userEvent.click(screen.getByRole("button", { name: "Expand Write src/a.ts" }));
+    expect(screen.getAllByText("Input")).toHaveLength(3);
+    expect(screen.getByText(/"path": "src\/a\.ts"/)).toBeInTheDocument();
+  });
+
+  it("keeps the tool detail route for compact cards on the mobile console", async () => {
+    const mobileContext = { ...emptyConsoleContext, isMobileConsole: true } as unknown as ConsoleContextValue;
+    const blocks = messageBlocks(
+      { info: { id: "msg_1", role: "assistant" }, parts: [{ id: "pit_mobile", type: "tool", tool: "read", state: { status: "completed", input: { path: "src/main.ts" }, output: "source" } }] },
+      "dev_1",
+      "proj_1",
+      "/tmp/workspace",
+      () => () => undefined,
+      "ses_1",
+    );
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <MantineProvider>
+          <ConsoleProvider value={mobileContext}>
+            <Routes>
+              <Route path="/" element={<>{blocks}</>} />
+              <Route path="/devices/:deviceId/projects/:projectId/sessions/:sessionId/tools/:messageId/:partId" element={<div>tool detail route</div>} />
+            </Routes>
+          </ConsoleProvider>
+        </MantineProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.queryByText("source")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Open Read src/main.ts details" }));
+    expect(await screen.findByText("tool detail route")).toBeInTheDocument();
   });
 
     it("renders Pi mutation paths and a nonempty redacted command title", () => {

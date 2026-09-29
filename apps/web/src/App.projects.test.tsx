@@ -268,7 +268,7 @@ describe("App project interactions", () => {
     expect(screen.queryByText("Step stop")).not.toBeInTheDocument();
   });
 
-  it("opens tool input and output in a details modal", async () => {
+  it("opens tool input and output inline in the collapsed card", async () => {
     mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
@@ -297,13 +297,13 @@ describe("App project interactions", () => {
     expect(screen.queryByText("Output")).not.toBeInTheDocument();
     expect(screen.queryByText("Input")).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    await userEvent.click(screen.getByRole("button", { name: "Expand Shows step metadata UI diff" }));
 
-    expect(await screen.findByRole("dialog", { name: "Shows step metadata UI diff" })).toBeInTheDocument();
     expect(screen.getByText("Output")).toBeInTheDocument();
     expect(screen.getByText("diff output")).toBeInTheDocument();
     expect(screen.getByText("Input")).toBeInTheDocument();
     expect(screen.getByText(/git diff/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("restores composer drafts when switching sessions", async () => {

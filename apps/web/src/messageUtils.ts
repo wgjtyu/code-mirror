@@ -194,6 +194,42 @@ export function shortSessionID(sessionID: string) {
   return sessionID.length > 12 ? `${sessionID.slice(0, 8)}...${sessionID.slice(-4)}` : sessionID;
 }
 
+// Shared tool-card title shown while a tool part is collapsed; Pi parts carry
+// their own sanitized state.title, so this covers OpenCode and raw parts.
+export function toolTitle(tool: string, input: Record<string, unknown>) {
+  if (tool === "read") {
+    const range = [
+      typeof input.offset === "number" ? `line ${input.offset}` : "",
+      typeof input.limit === "number" ? `limit ${input.limit}` : "",
+    ].filter(Boolean).join(", ");
+    return `Read ${shortPath(stringPartValue(input.filePath) || stringPartValue(input.path))}${range ? ` (${range})` : ""}`;
+  }
+  if (tool === "grep") {
+    const pattern = stringPartValue(input.pattern).replace(/\s+/g, " ");
+    const preview = pattern.length > 90 ? `${pattern.slice(0, 90)}...` : pattern;
+    const path = shortPath(stringPartValue(input.path) || ".");
+    return preview ? `Search ${preview} in ${path}` : `Search ${path}`;
+  }
+  if (tool === "find") return `Find files in ${shortPath(stringPartValue(input.path) || ".")}`;
+  if (tool === "ls") return `List ${shortPath(stringPartValue(input.path) || ".")}`;
+  if (tool === "apply_patch") return "Edited files";
+  if (tool === "bash") return stringPartValue(input.description) || truncateText(stringPartValue(input.command), 90);
+  if (tool === "write") return input.external === true ? "Write file (path hidden)" : `Write ${shortPath(stringPartValue(input.filePath) || stringPartValue(input.path))}`;
+  if (tool === "edit") return input.external === true ? "Edit file (path hidden)" : `Edit ${shortPath(stringPartValue(input.filePath) || stringPartValue(input.path))}`;
+  if (tool === "todowrite") return "Updated task list";
+  if (tool === "skill") return `Loaded ${stringPartValue(input.name) || "skill"}`;
+  if (tool === "task") return stringPartValue(input.description) || "Ran subagent task";
+  return `Used ${tool}`;
+}
+
+export function shortPath(path: string) {
+  if (!path) return "file";
+  const marker = "/code-mirror/";
+  const markerIndex = path.indexOf(marker);
+  if (markerIndex >= 0) return path.slice(markerIndex + marker.length);
+  return path.split("/").filter(Boolean).slice(-3).join("/") || path;
+}
+
 function nestedPartText(value: unknown): string {
   if (typeof value === "string") return value;
   if (Array.isArray(value)) {

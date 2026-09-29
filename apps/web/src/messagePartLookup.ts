@@ -1,5 +1,5 @@
 import { MessageBundle } from "./api";
-import { formattedPartValue, formatJSON, stringPartValue, truncateText } from "./messageUtils";
+import { formatJSON, formattedPartValue, stringPartValue, toolTitle } from "./messageUtils";
 
 export type ToolDetailData = {
   tool: string;
@@ -72,27 +72,6 @@ export function extractToolDetail(part: MessageBundle["parts"][number]): ToolDet
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
-}
-
-function toolTitle(tool: string, input: Record<string, unknown>) {
-  if (tool === "read") return `Read ${shortPath(stringPartValue(input.filePath) || stringPartValue(input.path))}`;
-  if (tool === "grep") return `Search ${shortPath(stringPartValue(input.path) || ".")}`;
-  if (tool === "find") return `Find files in ${shortPath(stringPartValue(input.path) || ".")}`;
-  if (tool === "ls") return `List ${shortPath(stringPartValue(input.path) || ".")}`;
-  if (tool === "apply_patch") return "Edited files";
-  if (tool === "bash") return stringPartValue(input.description) || truncateText(stringPartValue(input.command), 90);
-  if (tool === "todowrite") return "Updated task list";
-  if (tool === "skill") return `Loaded ${stringPartValue(input.name) || "skill"}`;
-  if (tool === "task") return stringPartValue(input.description) || "Ran subagent task";
-  return `Used ${tool}`;
-}
-
-function shortPath(path: string) {
-  if (!path) return "file";
-  const marker = "/code-mirror/";
-  const markerIndex = path.indexOf(marker);
-  if (markerIndex >= 0) return path.slice(markerIndex + marker.length);
-  return path.split("/").filter(Boolean).slice(-3).join("/") || path;
 }
 
 export function formatToolInput(input: Record<string, unknown>) {
