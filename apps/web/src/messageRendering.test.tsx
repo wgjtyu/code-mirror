@@ -60,31 +60,63 @@ describe("messageBlocks attachment tool predicate", () => {
     expect(container.querySelector(".tool-card-chevron.is-expanded")).not.toBeInTheDocument();
   });
 
-  it("collapses bash, grep, and write cards until expanded", async () => {
-    renderBlocks([
+  it("collapses adjacent bash, grep, write, and read calls into one expandable batch", async () => {
+    const { container } = renderBlocks([
       { id: "pit_bash", type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "all green" } },
       { id: "pit_grep", type: "tool", tool: "grep", state: { status: "error", input: { pattern: "useEffect", path: "src" }, output: "src/app.ts:1" } },
       { id: "pit_write", type: "tool", tool: "write", state: { status: "completed", input: { path: "src/a.ts" } } },
       { id: "pit_read", type: "tool", tool: "read", state: { status: "completed", input: { path: "src/b.ts", offset: 10, limit: 20 }, output: "lines" } },
     ]);
+    expect(container.querySelectorAll(".tool-batch-card")).toHaveLength(1);
+    expect(screen.getByText("4 tool calls")).toBeInTheDocument();
+    expect(screen.getByText("bash ×1 · grep ×1 · write ×1 · read ×1")).toBeInTheDocument();
+    expect(screen.getByText("failed")).toBeInTheDocument();
+    expect(screen.queryByText("npm test")).not.toBeInTheDocument();
+    expect(screen.queryByText("all green")).not.toBeInTheDocument();
+
+    const expandBatch = screen.getByRole("button", { name: "Expand 4 tool calls" });
+    expect(expandBatch).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(expandBatch);
+    expect(expandBatch).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("npm test")).toBeInTheDocument();
     expect(screen.getByText("Search useEffect in src")).toBeInTheDocument();
     expect(screen.getByText("Write src/a.ts")).toBeInTheDocument();
     expect(screen.getByText("Read src/b.ts (line 10, limit 20)")).toBeInTheDocument();
-    expect(screen.queryByText("all green")).not.toBeInTheDocument();
-    expect(screen.queryByText("src/app.ts:1")).not.toBeInTheDocument();
-    expect(screen.queryByText("Input")).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "Expand npm test" }));
+    // Batch entries open expanded so the group is the only collapse boundary.
     expect(await screen.findByText("all green")).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "Expand Search useEffect in src" }));
     expect(await screen.findByText("src/app.ts:1")).toBeInTheDocument();
-    expect(screen.getAllByText("Input")).toHaveLength(2);
+    expect(screen.getAllByText("Input")).toHaveLength(4);
 
-    await userEvent.click(screen.getByRole("button", { name: "Expand Write src/a.ts" }));
-    expect(screen.getAllByText("Input")).toHaveLength(3);
-    expect(screen.getByText(/"path": "src\/a\.ts"/)).toBeInTheDocument();
+    // A single entry can still be collapsed on its own.
+    await userEvent.click(screen.getByRole("button", { name: "Collapse npm test" }));
+    expect(screen.queryByText("all green")).not.toBeInTheDocument();
+    expect(screen.getByText("src/app.ts:1")).toBeInTheDocument();
+  });
+
+  it("splits batches at other parts and leaves single calls ungrouped", () => {
+    const { container } = renderBlocks([
+      { id: "pit_bash", type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "ok" } },
+      { id: "pit_text", type: "text", text: "First pass finished." },
+      { id: "pit_read", type: "tool", tool: "read", state: { status: "completed", input: { path: "src/a.ts" }, output: "content" } },
+      { id: "pit_edit", type: "tool", tool: "edit", state: { status: "completed", input: { path: "src/a.ts" } } },
+      { id: "pit_grep", type: "tool", tool: "grep", state: { status: "completed", input: { pattern: "fn", path: "src" }, output: "src/a.ts:1" } },
+    ]);
+    expect(container.querySelectorAll(".tool-batch-card")).toHaveLength(0);
+    expect(screen.getByText("npm test")).toBeInTheDocument();
+    expect(screen.getByText("Read src/a.ts")).toBeInTheDocument();
+    expect(screen.getByText("Edit src/a.ts")).toBeInTheDocument();
+    expect(screen.getByText("Search fn in src")).toBeInTheDocument();
+  });
+
+  it("keeps a batch together across invisible step parts", () => {
+    const { container } = renderBlocks([
+      { id: "pit_bash", type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "ok" } },
+      { id: "pit_step", type: "step-start" },
+      { id: "pit_snapshot", type: "snapshot" },
+      { id: "pit_read", type: "tool", tool: "read", state: { status: "completed", input: { path: "src/a.ts" }, output: "content" } },
+    ]);
+    expect(container.querySelectorAll(".tool-batch-card")).toHaveLength(1);
+    expect(screen.getByText("2 tool calls")).toBeInTheDocument();
   });
 
   it("keeps the tool detail route for compact cards on the mobile console", async () => {

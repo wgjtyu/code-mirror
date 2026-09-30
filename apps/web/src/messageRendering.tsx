@@ -25,10 +25,39 @@ const COMPACT_TOOL_NAMES = new Set(["bash", "read", "write", "grep"]);
 
 export function messageBlocks(message: MessageBundle, deviceId: string, projectId: string, projectPath: string, registerSubAgentMessageListener: RegisterSubAgentMessageListener, sessionId = "") {
   const completedTime = formatCompletedTime(message.info.completedTime);
-  return safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId, projectId, projectPath, true, registerSubAgentMessageListener, message.info.id, sessionId, completedTime)).filter(Boolean);
+  return renderMessageParts(safeParts(message), deviceId, projectId, projectPath, true, registerSubAgentMessageListener, message.info.id, sessionId, completedTime);
 }
 
-function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, messageId: string, sessionId: string, completedTime = "") {
+// A run of adjacent bash/read/write/grep calls collapses into one batch card; any
+// other part ends the run and renders on its own.
+function renderMessageParts(parts: MessageBundle["parts"], deviceId: string, projectId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, messageId: string, sessionId: string, completedTime = "") {
+  const blocks: React.ReactNode[] = [];
+  let batch: { index: number; part: MessageBundle["parts"][number] }[] = [];
+  const render = (part: MessageBundle["parts"][number], index: number, detailsExpanded = false) => renderPartBlock(part, index, deviceId, projectId, projectPath, allowSubAgentModal, registerSubAgentMessageListener, messageId, sessionId, completedTime, detailsExpanded);
+  const flushBatch = () => {
+    if (batch.length === 1) blocks.push(render(batch[0].part, batch[0].index));
+    // Batch contents open already expanded: the batch itself is the single
+    // collapse boundary, and each entry can still be collapsed individually.
+    if (batch.length > 1) blocks.push(<ToolBatchBlock key={`batch_${partKey(batch[0].part, batch[0].index)}`} entries={batch.map((entry) => ({ ...entry, node: render(entry.part, entry.index, true) }))} />);
+    batch = [];
+  };
+  parts.forEach((part, index) => {
+    if (stringPartValue(part.type) === "tool" && COMPACT_TOOL_NAMES.has(stringPartValue(part.tool))) {
+      batch.push({ index, part });
+      return;
+    }
+    const node = render(part, index);
+    // Parts that render nothing, such as empty reasoning or step markers, do not
+    // visually separate two runs and therefore keep a batch together.
+    if (!node) return;
+    flushBatch();
+    blocks.push(node);
+  });
+  flushBatch();
+  return blocks;
+}
+
+function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, messageId: string, sessionId: string, completedTime = "", compactDetailsExpanded = false) {
   const type = stringPartValue(part.type);
   if (type === "step-start") return null;
   if (type === "reasoning" && !partText(part).trim()) return null;
@@ -40,7 +69,7 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
     if (allowSubAgentModal && tool === "task" && subAgentSessionId) {
       return <SubAgentTaskBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} part={part} projectPath={projectPath} registerSubAgentMessageListener={registerSubAgentMessageListener} messageId={messageId} parentSessionId={sessionId} />;
     }
-     return <ToolBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} projectPath={projectPath} part={part} messageId={messageId} sessionId={sessionId} />;
+     return <ToolBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} projectPath={projectPath} part={part} messageId={messageId} sessionId={sessionId} defaultCompactExpanded={compactDetailsExpanded} />;
   }
   if (type === "file") return <FileBlock key={partKey(part, index)} deviceId={deviceId} part={part} />;
   if (type === "subtask") return <SubtaskBlock key={partKey(part, index)} part={part} />;
@@ -67,7 +96,7 @@ function MarkdownBlock({ text, muted = false }: { text: string; muted?: boolean 
   );
 }
 
-function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionId }: { deviceId: string; projectId: string; projectPath: string; part: MessageBundle["parts"][number]; messageId: string; sessionId: string }) {
+function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionId, defaultCompactExpanded = false }: { deviceId: string; projectId: string; projectPath: string; part: MessageBundle["parts"][number]; messageId: string; sessionId: string; defaultCompactExpanded?: boolean }) {
   const tool = stringPartValue(part.tool) || "tool";
   const state = isObject(part.state) ? part.state : {};
   const status = stringPartValue(state.status) || "completed";
@@ -106,6 +135,7 @@ function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionI
         status={status}
         title={title}
         tool={tool}
+        defaultExpanded={defaultCompactExpanded}
       />
     );
   }
@@ -156,11 +186,58 @@ function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionI
   );
 }
 
+// One collapsed row for a run of adjacent bash/read/write/grep calls. Expanding
+// it shows the individual cards with their details already open; each entry can
+// still be collapsed on its own.
+function ToolBatchBlock({ entries }: { entries: { index: number; part: MessageBundle["parts"][number]; node: React.ReactNode }[] }) {
+  const [expanded, setExpanded] = useState(false);
+  const bodyId = useId();
+  const toolCounts = new Map<string, number>();
+  let failed = false;
+  let running = false;
+  for (const entry of entries) {
+    const tool = stringPartValue(entry.part.tool) || "tool";
+    toolCounts.set(tool, (toolCounts.get(tool) || 0) + 1);
+    const state = isObject(entry.part.state) ? entry.part.state : {};
+    const status = stringPartValue(state.status) || "completed";
+    failed = failed || status === "failed" || status === "error";
+    running = running || status === "running";
+  }
+  const statusLabel = failed ? "failed" : running ? "running" : "completed";
+  const breakdown = [...toolCounts.entries()].map(([tool, count]) => `${tool} ×${count}`).join(" · ");
+  const label = `${entries.length} tool calls`;
+
+  return (
+    <Card className="tool-card tool-batch-card" withBorder>
+      <UnstyledButton
+        type="button"
+        className="tool-card-summary"
+        onClick={() => setExpanded((value) => !value)}
+        aria-expanded={expanded}
+        aria-controls={expanded ? bodyId : undefined}
+        aria-label={expanded ? `Collapse ${label}` : `Expand ${label}`}
+      >
+        <IconChevronRight aria-hidden="true" className={expanded ? "tool-card-chevron is-expanded" : "tool-card-chevron"} size={14} stroke={2.2} />
+        <Box component="span" className="tool-card-summary-text" miw={0}>
+          <Text component="span" fw={700} size="sm" lineClamp={1}>{label}</Text>
+          <Text component="span" size="xs" c="dimmed" lineClamp={1} title={breakdown}>{breakdown}</Text>
+        </Box>
+        <Badge component="span" color={failed ? "red" : "green"} variant="light">{statusLabel}</Badge>
+      </UnstyledButton>
+      {expanded && (
+        <Stack gap="xs" className="tool-batch-list" id={bodyId}>
+          {entries.map((entry) => entry.node)}
+        </Stack>
+      )}
+    </Card>
+  );
+}
+
 // Codex-style compact tool card: a one-line summary that stays collapsed until
 // the reader expands it. Mobile taps keep opening the detail route instead,
 // which is the existing small-screen behavior.
-function CompactToolCard({ failed, hasDetails, input, location, metadata, output, status, title, tool }: { failed: boolean; hasDetails: boolean; input: Record<string, unknown>; location: MessageBlobLocation & { projectId: string }; metadata: Record<string, unknown>; output: string; status: string; title: string; tool: string }) {
-  const [expanded, setExpanded] = useState(false);
+function CompactToolCard({ failed, hasDetails, input, location, metadata, output, status, title, tool, defaultExpanded = false }: { failed: boolean; hasDetails: boolean; input: Record<string, unknown>; location: MessageBlobLocation & { projectId: string }; metadata: Record<string, unknown>; output: string; status: string; title: string; tool: string; defaultExpanded?: boolean }) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const { isMobileConsole } = useConsoleContext();
   const navigate = useNavigate();
   const bodyId = useId();
@@ -552,7 +629,7 @@ function SubAgentTaskBlock({ deviceId, projectId, part, projectPath, registerSub
           error={error}
           loading={loading}
           messages={subMessages}
-          renderBlocks={(message) => safeParts(message).map((messagePart, index) => renderPartBlock(messagePart, index, deviceId, projectId, projectPath, false, undefined, message.info.id, sessionId || "", formatCompletedTime(message.info.completedTime))).filter(Boolean)}
+          renderBlocks={(message) => renderMessageParts(safeParts(message), deviceId, projectId, projectPath, false, undefined, message.info.id, sessionId || "", formatCompletedTime(message.info.completedTime))}
           sessionId={sessionId}
           status={{ label: statusLabel, tone: failed ? "failed" : completed ? "completed" : "running" }}
           viewportClassName="sub-agent-modal-viewport"

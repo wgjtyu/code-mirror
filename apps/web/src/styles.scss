@@ -2800,6 +2800,20 @@ button.tool-card-summary:hover {
   overflow: auto;
 }
 
+.tool-batch-card {
+  padding: 6px 8px !important;
+}
+
+.tool-batch-list {
+  margin-top: 6px;
+  border-top: 1px solid rgb(var(--cm-rgb-slate-border) / 0.42);
+  padding-top: 8px;
+}
+
+.tool-batch-list .tool-card {
+  background: rgb(var(--cm-rgb-slate-soft) / 0.32) !important;
+}
+
 .sub-agent-task-card {
   border-color: rgb(var(--cm-rgb-blue-border-strong) / 0.6) !important;
   background: linear-gradient(
