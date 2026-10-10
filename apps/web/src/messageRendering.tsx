@@ -20,8 +20,10 @@ import { ToolDetailContent } from "./ToolDetailContent";
 export type { SubAgentMessageListener, RegisterSubAgentMessageListener } from "./useSubAgentMessages";
 export { subAgentMessageListenerKey };
 
-// Tool cards that collapse to a one-line summary and expand inline like Codex.
-const COMPACT_TOOL_NAMES = new Set(["bash", "read", "write", "grep"]);
+// Every tool call collapses to a one-line summary and batches with its
+// neighbors like Codex. Exclusions keep their own blocks: `task` opens the
+// interactive sub-agent view, and the upload tools render attachment cards.
+const NON_COMPACT_TOOL_NAMES = new Set(["task", "upload_local_file", "code-mirror_upload_local_file"]);
 
 export function messageBlocks(message: MessageBundle, deviceId: string, projectId: string, projectPath: string, registerSubAgentMessageListener: RegisterSubAgentMessageListener, sessionId = "") {
   return messageGroupSegments([message], deviceId, projectId, projectPath, true, registerSubAgentMessageListener, sessionId).map((segment) => segment.node);
@@ -51,7 +53,7 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
   };
   items.forEach((item, index) => {
     const type = stringPartValue(item.part.type);
-    if (type === "tool" && COMPACT_TOOL_NAMES.has(stringPartValue(item.part.tool))) {
+    if (isBatchableToolPart(item.part)) {
       batch.push({ ...item, index });
       return;
     }
@@ -60,7 +62,7 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
     if (rendersNoBlock(item.part)) return;
     // A clean step finish between two compact calls is noise inside a batch, so
     // it is dropped there; failed steps stay visible and end the run.
-    if (type === "step-finish" && stringPartValue(item.part.reason) !== "error" && nextVisiblePartIsCompactTool(items, index + 1)) return;
+    if (type === "step-finish" && stringPartValue(item.part.reason) !== "error" && nextVisiblePartIsBatchedTool(items, index + 1)) return;
     flushBatch();
     segments.push({ messageId: item.messageId, node: render(item, index) });
   });
@@ -75,11 +77,15 @@ function rendersNoBlock(part: MessageBundle["parts"][number]) {
   return false;
 }
 
-function nextVisiblePartIsCompactTool(items: MessagePartItem[], start: number) {
+function isBatchableToolPart(part: MessageBundle["parts"][number]) {
+  return stringPartValue(part.type) === "tool" && !NON_COMPACT_TOOL_NAMES.has(stringPartValue(part.tool));
+}
+
+function nextVisiblePartIsBatchedTool(items: MessagePartItem[], start: number) {
   for (let index = start; index < items.length; index++) {
     const part = items[index].part;
     if (rendersNoBlock(part)) continue;
-    return stringPartValue(part.type) === "tool" && COMPACT_TOOL_NAMES.has(stringPartValue(part.tool));
+    return isBatchableToolPart(part);
   }
   return false;
 }
@@ -150,7 +156,7 @@ function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionI
     setDetailsOpen(true);
   };
 
-  if (COMPACT_TOOL_NAMES.has(tool)) {
+  if (!NON_COMPACT_TOOL_NAMES.has(tool)) {
     return (
       <CompactToolCard
         failed={failed}
@@ -213,9 +219,9 @@ function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionI
   );
 }
 
-// One collapsed row for a run of adjacent bash/read/write/grep calls. Expanding
-// it shows the individual cards with their details already open; each entry can
-// still be collapsed on its own.
+// One collapsed row for a run of adjacent tool calls. Expanding it shows the
+// individual cards with their details already open; each entry can still be
+// collapsed on its own.
 function ToolBatchBlock({ entries }: { entries: { index: number; part: MessageBundle["parts"][number]; node: React.ReactNode }[] }) {
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();

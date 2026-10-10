@@ -178,7 +178,8 @@ describe("desktop hierarchical workspace navigation", () => {
     const { getPathname } = renderApp(chatPath);
 
     await screen.findByText("shell");
-    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    // 移动端折叠工具行不再有 Details 按钮，点击整行跳转工具详情路由。
+    await userEvent.click(screen.getByRole("button", { name: "Open Used shell details" }));
 
     await waitFor(() => expect(getPathname()).toBe(`${chatPath}/tools/msg_tool/part_tool`));
   });

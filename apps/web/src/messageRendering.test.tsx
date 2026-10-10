@@ -93,7 +93,7 @@ describe("messageBlocks attachment tool predicate", () => {
     expect(screen.getByText("src/app.ts:1")).toBeInTheDocument();
   });
 
-  it("splits batches at other parts and leaves single calls ungrouped", () => {
+  it("splits batches at readable text and batches edit with its neighbors", () => {
     const { container } = renderBlocks([
       { id: "pit_bash", type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "ok" } },
       { id: "pit_text", type: "text", text: "First pass finished." },
@@ -101,11 +101,14 @@ describe("messageBlocks attachment tool predicate", () => {
       { id: "pit_edit", type: "tool", tool: "edit", state: { status: "completed", input: { path: "src/a.ts" } } },
       { id: "pit_grep", type: "tool", tool: "grep", state: { status: "completed", input: { pattern: "fn", path: "src" }, output: "src/a.ts:1" } },
     ]);
-    expect(container.querySelectorAll(".tool-batch-card")).toHaveLength(0);
+    expect(container.querySelectorAll(".tool-batch-card")).toHaveLength(1);
+    expect(screen.getByText("First pass finished.")).toBeInTheDocument();
+    // 文本前的单个 bash 仍是独立折叠行。
     expect(screen.getByText("npm test")).toBeInTheDocument();
-    expect(screen.getByText("Read src/a.ts")).toBeInTheDocument();
-    expect(screen.getByText("Edit src/a.ts")).toBeInTheDocument();
-    expect(screen.getByText("Search fn in src")).toBeInTheDocument();
+    // 文本后的 read/edit/grep 合并为一个批次，折叠时不显示各行标题。
+    expect(screen.getByText("3 tool calls")).toBeInTheDocument();
+    expect(screen.getByText("read ×1 · edit ×1 · grep ×1")).toBeInTheDocument();
+    expect(screen.queryByText("Edit src/a.ts")).not.toBeInTheDocument();
   });
 
   it("keeps a batch together across invisible step parts", () => {
@@ -175,7 +178,7 @@ describe("messageBlocks attachment tool predicate", () => {
     expect(await screen.findByText("tool detail route")).toBeInTheDocument();
   });
 
-    it("renders Pi mutation paths and a nonempty redacted command title", () => {
+    it("renders Pi mutation paths and a nonempty redacted command title", async () => {
         const [message] = piChatMessagesToBundles([{
             id: "pim_1", role: "assistant", createdAt: "2026-01-01T00:00:00Z",
             tools: [
@@ -184,18 +187,22 @@ describe("messageBlocks attachment tool predicate", () => {
                 { id: "pit_3", name: "write", input: { external: true }, status: "completed" },
             ],
         }]);
-        renderBlocks(message.parts, "pis_1", message.info);
+        const { container } = renderBlocks(message.parts, "pis_1", message.info);
+        expect(container.querySelectorAll(".tool-batch-card")).toHaveLength(1);
+        expect(screen.getByText("3 tool calls")).toBeInTheDocument();
+        expect(screen.getByText("bash ×1 · edit ×1 · write ×1")).toBeInTheDocument();
+        expect(screen.queryByText("Used edit")).not.toBeInTheDocument();
+        await userEvent.click(screen.getByRole("button", { name: "Expand 3 tool calls" }));
         expect(screen.getByText("npm test")).toBeInTheDocument();
         expect(screen.getByText("Edit src/app.ts")).toBeInTheDocument();
         expect(screen.getByText("Write file (path hidden)")).toBeInTheDocument();
-        expect(screen.queryByText("Used edit")).not.toBeInTheDocument();
     });
 
   it("renders metadata-only apply_patch details and loads its blob with the exact tuple", async () => {
     const blobID = "c".repeat(64);
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => new Response(JSON.stringify({ ok: true, status: 200, body: { blobID, field: "diff", offset: 0, nextOffset: 2, totalBytes: 2, eof: true, encoding: "base64", dataBase64: btoa("ok") } }), { headers: { "Content-Type": "application/json" } })));
     renderBlocks([{ type: "tool", id: "part_1", tool: "apply_patch", state: { status: "completed", metadata: { files: [{ filePath: "src/a.ts", patch: { type: "code-mirror-message-blob-v1", blobID, size: 2, field: "patch", preview: "preview" } }] } } }]);
-    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    await userEvent.click(screen.getByRole("button", { name: "Expand Edited files" }));
     expect(await screen.findByText("Preview")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Load chunk" }));
     expect(await screen.findByText("ok")).toBeInTheDocument();

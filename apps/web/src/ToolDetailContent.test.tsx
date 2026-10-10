@@ -24,7 +24,8 @@ async function renderDetails(mobile: boolean, status = "completed", toolOutput =
         parts: [{
             id: "part_1",
             type: "tool",
-            tool: "shell",
+            // task 未携带子代理会话时仍走通用卡片 + Details 弹窗路径。
+            tool: "task",
             state: {
                 title: "Run command",
                 status,
