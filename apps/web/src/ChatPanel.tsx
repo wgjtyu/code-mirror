@@ -4,7 +4,7 @@ import { ActionIcon, Badge, Box, Button, Card, Group, Popover, Progress, Stack, 
 import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconLoader2, IconPlugConnected, IconPlugConnectedX, IconRefresh, IconPlayerStopFilled, IconTrash } from "@tabler/icons-react";
 import { MessageBundle, ModelInfo, PiThinkingLevel, Session, Todo } from "./api";
 import { Composer } from "./Composer";
-import { MessageList } from "./MessageList";
+import { MessageBlockSegment, MessageList } from "./MessageList";
 import { ModelPickerModal } from "./ModelPickerModal";
 import { SessionApprovalHistoryModal } from "./SessionApprovalHistoryModal";
 import { ContextUsage, ContextUsageBadge } from "./contextUsage";
@@ -82,7 +82,7 @@ export function ChatPanel({
   disabled: boolean;
   eventState: "offline" | "connecting" | "live" | "reconnecting";
   handlePromptKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
-  messageBlocks: (message: MessageBundle) => React.ReactNode[];
+  messageBlocks: (messages: MessageBundle[]) => MessageBlockSegment[];
   /** Render context (device, project, workspace, session) of `messageBlocks`. */
   messageRenderContextKey?: string;
   messageViewport: RefObject<HTMLDivElement | null>;

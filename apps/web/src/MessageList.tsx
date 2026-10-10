@@ -6,6 +6,10 @@ import type { MessageBundle } from "./api";
 import { canonicalPartOrder } from "./messageReducers";
 import { messageTimeValue, printableMessageMarkdown } from "./messageUtils";
 
+/** One rendered block plus the message it belongs to; batches spanning several
+ * messages of a group attach to their first contributing message. */
+export type MessageBlockSegment = { messageId: string; node: ReactNode };
+
 const SCROLL_TO_BOTTOM_THRESHOLD = 160;
 
 function MessageListBase({
@@ -106,7 +110,7 @@ export type MessageListProps = {
   onScrollToBottom?: () => void;
   onViewportScroll?: () => void;
   viewportRef: RefObject<HTMLDivElement | null>;
-  renderBlocks: (message: MessageBundle) => ReactNode[];
+  renderBlocks: (messages: MessageBundle[]) => MessageBlockSegment[];
   /**
    * Identifies everything the bound `renderBlocks` closure depends on besides
    * the message itself (device, project, workspace, session). Cards reuse their
@@ -188,7 +192,7 @@ export type MessageFeedProps = {
   loadingLabel?: string;
   messages: MessageBundle[];
   onPrintMessage?: (message: MessageBundle, contentHTML: string) => void;
-  renderBlocks: (message: MessageBundle) => ReactNode[];
+  renderBlocks: (messages: MessageBundle[]) => MessageBlockSegment[];
   renderContextKey?: string;
 };
 
@@ -196,7 +200,7 @@ type MessageGroupCardProps = {
   canPrintMessage?: (message: MessageBundle) => boolean;
   group: MessageGroup;
   onPrintMessage?: (message: MessageBundle, contentHTML: string) => void;
-  renderBlocks: (message: MessageBundle) => ReactNode[];
+  renderBlocks: (messages: MessageBundle[]) => MessageBlockSegment[];
   renderContextKey: string;
 };
 
@@ -208,8 +212,16 @@ function MessageGroupCardBase({
 }: MessageGroupCardProps) {
   const [copied, setCopied] = useState(false);
   const lastMessage = group.messages[group.messages.length - 1];
-  const renderedMessages = group.messages.map((message) => ({ message, blocks: renderBlocks(message) })).filter((item) => item.blocks.length > 0);
-  if (!lastMessage || renderedMessages.length === 0) return null;
+  // Merge consecutive segments of one message into a single wrapper so the
+  // per-message DOM shape (and the print button's lookup) stays unchanged.
+  const rows: Array<{ messageId: string; nodes: ReactNode[] }> = [];
+  for (const segment of renderBlocks(group.messages)) {
+    if (!segment || !segment.node) continue;
+    const lastRow = rows[rows.length - 1];
+    if (lastRow && lastRow.messageId === segment.messageId) lastRow.nodes.push(segment.node);
+    else rows.push({ messageId: segment.messageId, nodes: [segment.node] });
+  }
+  if (!lastMessage || rows.length === 0) return null;
   const timestamp = formatMessageTimestamp(lastMessage.info.time);
   const markdown = printableMessageMarkdown(lastMessage);
   const canPrint = Boolean(onPrintMessage && (!canPrintMessage || canPrintMessage(lastMessage)));
@@ -220,9 +232,9 @@ function MessageGroupCardBase({
         {timestamp && <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>{timestamp}</Text>}
       </Group>
       <Stack gap="xs">
-        {renderedMessages.map(({ message, blocks }) => (
-          <Stack key={message.info.id} data-message-id={message.info.id} data-group-message-id={message.info.id} gap="xs">
-            {blocks}
+        {rows.map((row) => (
+          <Stack key={row.messageId} data-message-id={row.messageId} data-group-message-id={row.messageId} gap="xs">
+            {row.nodes}
           </Stack>
         ))}
       </Stack>

@@ -24,37 +24,64 @@ export { subAgentMessageListenerKey };
 const COMPACT_TOOL_NAMES = new Set(["bash", "read", "write", "grep"]);
 
 export function messageBlocks(message: MessageBundle, deviceId: string, projectId: string, projectPath: string, registerSubAgentMessageListener: RegisterSubAgentMessageListener, sessionId = "") {
-  const completedTime = formatCompletedTime(message.info.completedTime);
-  return renderMessageParts(safeParts(message), deviceId, projectId, projectPath, true, registerSubAgentMessageListener, message.info.id, sessionId, completedTime);
+  return messageGroupSegments([message], deviceId, projectId, projectPath, true, registerSubAgentMessageListener, sessionId).map((segment) => segment.node);
 }
 
-// A run of adjacent bash/read/write/grep calls collapses into one batch card; any
-// other part ends the run and renders on its own.
-function renderMessageParts(parts: MessageBundle["parts"], deviceId: string, projectId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, messageId: string, sessionId: string, completedTime = "") {
-  const blocks: React.ReactNode[] = [];
-  let batch: { index: number; part: MessageBundle["parts"][number] }[] = [];
-  const render = (part: MessageBundle["parts"][number], index: number, detailsExpanded = false) => renderPartBlock(part, index, deviceId, projectId, projectPath, allowSubAgentModal, registerSubAgentMessageListener, messageId, sessionId, completedTime, detailsExpanded);
+type MessagePartItem = { messageId: string; part: MessageBundle["parts"][number]; completedTime: string };
+
+// A run of bash/read/write/grep calls collapses into one batch card. Runs span
+// the messages of one assistant group, because agent transcripts usually carry
+// a single tool call per assistant message; any visible non-tool part ends the
+// run so text and other cards keep their position.
+export function messageGroupSegments(messages: MessageBundle[], deviceId: string, projectId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, sessionId = "") {
+  const items: MessagePartItem[] = [];
+  for (const message of messages) {
+    const completedTime = formatCompletedTime(message.info.completedTime);
+    for (const part of safeParts(message)) items.push({ messageId: message.info.id, part, completedTime });
+  }
+  const segments: Array<{ messageId: string; node: React.ReactNode }> = [];
+  let batch: Array<MessagePartItem & { index: number }> = [];
+  const render = (item: MessagePartItem, index: number, detailsExpanded = false) => renderPartBlock(item.part, index, deviceId, projectId, projectPath, allowSubAgentModal, registerSubAgentMessageListener, item.messageId, sessionId, item.completedTime, detailsExpanded);
   const flushBatch = () => {
-    if (batch.length === 1) blocks.push(render(batch[0].part, batch[0].index));
+    if (batch.length === 1) segments.push({ messageId: batch[0].messageId, node: render(batch[0], batch[0].index) });
     // Batch contents open already expanded: the batch itself is the single
     // collapse boundary, and each entry can still be collapsed individually.
-    if (batch.length > 1) blocks.push(<ToolBatchBlock key={`batch_${partKey(batch[0].part, batch[0].index)}`} entries={batch.map((entry) => ({ ...entry, node: render(entry.part, entry.index, true) }))} />);
+    if (batch.length > 1) segments.push({ messageId: batch[0].messageId, node: <ToolBatchBlock key={`batch_${partKey(batch[0].part, batch[0].index)}`} entries={batch.map((entry) => ({ index: entry.index, part: entry.part, node: render(entry, entry.index, true) }))} /> });
     batch = [];
   };
-  parts.forEach((part, index) => {
-    if (stringPartValue(part.type) === "tool" && COMPACT_TOOL_NAMES.has(stringPartValue(part.tool))) {
-      batch.push({ index, part });
+  items.forEach((item, index) => {
+    const type = stringPartValue(item.part.type);
+    if (type === "tool" && COMPACT_TOOL_NAMES.has(stringPartValue(item.part.tool))) {
+      batch.push({ ...item, index });
       return;
     }
-    const node = render(part, index);
-    // Parts that render nothing, such as empty reasoning or step markers, do not
-    // visually separate two runs and therefore keep a batch together.
-    if (!node) return;
+    // Parts that render nothing, such as step markers or empty reasoning, do
+    // not visually separate two runs and therefore keep a batch together.
+    if (rendersNoBlock(item.part)) return;
+    // A clean step finish between two compact calls is noise inside a batch, so
+    // it is dropped there; failed steps stay visible and end the run.
+    if (type === "step-finish" && stringPartValue(item.part.reason) !== "error" && nextVisiblePartIsCompactTool(items, index + 1)) return;
     flushBatch();
-    blocks.push(node);
+    segments.push({ messageId: item.messageId, node: render(item, index) });
   });
   flushBatch();
-  return blocks;
+  return segments;
+}
+
+function rendersNoBlock(part: MessageBundle["parts"][number]) {
+  const type = stringPartValue(part.type);
+  if (type === "step-start" || type === "snapshot") return true;
+  if ((type === "reasoning" || type === "text") && !partText(part).trim()) return true;
+  return false;
+}
+
+function nextVisiblePartIsCompactTool(items: MessagePartItem[], start: number) {
+  for (let index = start; index < items.length; index++) {
+    const part = items[index].part;
+    if (rendersNoBlock(part)) continue;
+    return stringPartValue(part.type) === "tool" && COMPACT_TOOL_NAMES.has(stringPartValue(part.tool));
+  }
+  return false;
 }
 
 function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, messageId: string, sessionId: string, completedTime = "", compactDetailsExpanded = false) {
@@ -629,7 +656,7 @@ function SubAgentTaskBlock({ deviceId, projectId, part, projectPath, registerSub
           error={error}
           loading={loading}
           messages={subMessages}
-          renderBlocks={(message) => renderMessageParts(safeParts(message), deviceId, projectId, projectPath, false, undefined, message.info.id, sessionId || "", formatCompletedTime(message.info.completedTime))}
+          renderBlocks={(messages) => messageGroupSegments(messages, deviceId, projectId, projectPath, false, undefined, sessionId || "")}
           sessionId={sessionId}
           status={{ label: statusLabel, tone: failed ? "failed" : completed ? "completed" : "running" }}
           viewportClassName="sub-agent-modal-viewport"

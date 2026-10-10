@@ -1,7 +1,7 @@
 import type { ReactNode, RefObject } from "react";
 import { Alert, Box, Group, Progress, Text, VisuallyHidden } from "@mantine/core";
 import type { MessageBundle } from "./api";
-import { MessageFeed } from "./MessageList";
+import { MessageBlockSegment, MessageFeed } from "./MessageList";
 import { shortSessionID } from "./messageUtils";
 
 export type SubAgentExecutionStatusTone = "running" | "completed" | "failed" | "neutral";
@@ -16,7 +16,7 @@ export type SubAgentMessageViewProps = {
   error?: string;
   loading: boolean;
   messages: MessageBundle[];
-  renderBlocks: (message: MessageBundle) => ReactNode[];
+  renderBlocks: (messages: MessageBundle[]) => MessageBlockSegment[];
   sessionId: string;
   status?: SubAgentCompactStatus;
   viewportClassName?: string;

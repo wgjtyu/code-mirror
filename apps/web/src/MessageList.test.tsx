@@ -5,12 +5,29 @@ import { MantineProvider } from "@mantine/core";
 import { describe, expect, it, vi } from "vitest";
 import { groupMessages, MessageFeed, MessageList, stabilizeMessageGroups } from "./MessageList";
 import { piChatMessagesToBundles } from "./piEvent";
+import { messageGroupSegments } from "./messageRendering";
+import { ConsoleProvider, type ConsoleContextValue } from "./ConsoleContext";
+import { MemoryRouter } from "react-router";
+
+const emptyConsoleContext = {
+  error: "",
+  isMobileConsole: false,
+  consoleLayoutProps: {},
+  headerProps: {},
+  inboxProps: {},
+  sharedProps: {},
+  notificationProps: {},
+  registerSubAgentMessageListener: () => () => undefined,
+  selectedDeviceId: "dev_1",
+  selectedProjectId: "proj_1",
+  activeDirectory: "/tmp/workspace",
+} as unknown as ConsoleContextValue;
 
 describe("MessageList", () => {
     it("shows an explicit history boundary inside the message viewport", () => {
         const viewportRef = createRef<HTMLDivElement>();
         render(<MantineProvider><MessageList loading={false} messages={[{ info: { id: "pim_1" }, parts: [] }]}
-            historyNotice="Pi history snapshot" viewportRef={viewportRef} renderBlocks={() => [<span key="text">Message</span>]} /></MantineProvider>);
+            historyNotice="Pi history snapshot" viewportRef={viewportRef} renderBlocks={() => [{ messageId: "pim_1", node: <span key="text">Message</span> }]} /></MantineProvider>);
         expect(within(viewportRef.current!).getByText("Pi history snapshot")).toBeInTheDocument();
     });
 
@@ -29,11 +46,15 @@ describe("MessageList", () => {
             <MantineProvider>
                 <MessageFeed loading={false} messages={messages} onPrintMessage={onPrintMessage}
                     canPrintMessage={(message) => message.parts.some((part) => part.type === "text")}
-                    renderBlocks={(message) => message.parts.map((part) => (
-                        <div key={String(part.id)} className={part.type === "text" ? "markdown-content" : "tool-card"}>
-                            {part.type === "text" ? String(part.text) : "Tool step"}
-                        </div>
-                    ))} />
+                    renderBlocks={(messages) => messages.flatMap((message) => message.parts.map((part) => ({
+                        messageId: message.info.id,
+                        node: (
+                            <div key={String(part.id)} className={part.type === "text" ? "markdown-content" : "tool-card"}>
+                                {part.type === "text" ? String(part.text) : "Tool step"}
+                            </div>
+                        ),
+                    })))}
+                />
             </MantineProvider>,
         );
         expect(container.querySelectorAll(".message-card")).toHaveLength(2);
@@ -72,7 +93,7 @@ describe("MessageList", () => {
           olderMessagesLoading={false}
           onLoadOlderMessages={onLoadOlderMessages}
           viewportRef={viewportRef}
-          renderBlocks={() => [<span key="text">Hello</span>]}
+          renderBlocks={() => [{ messageId: "msg_1", node: <span key="text">Hello</span> }]}
         />
       </MantineProvider>,
     );
@@ -96,7 +117,7 @@ describe("MessageList", () => {
           olderMessagesLoading
           onLoadOlderMessages={onLoadOlderMessages}
           viewportRef={viewportRef}
-          renderBlocks={() => [<span key="text">Hello</span>]}
+          renderBlocks={() => [{ messageId: "msg_1", node: <span key="text">Hello</span> }]}
         />
       </MantineProvider>,
     );
@@ -120,7 +141,7 @@ describe("MessageList", () => {
           olderMessagesLoading={false}
           onLoadOlderMessages={onLoadOlderMessages}
           viewportRef={viewportRef}
-          renderBlocks={() => [<span key="text">Hello</span>]}
+          renderBlocks={() => [{ messageId: "msg_1", node: <span key="text">Hello</span> }]}
         />
       </MantineProvider>,
     );
@@ -141,7 +162,7 @@ describe("MessageList", () => {
           messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "Hello" }] }]}
           onViewportScroll={onViewportScroll}
           viewportRef={viewportRef}
-          renderBlocks={() => [<span key="text">Hello</span>]}
+          renderBlocks={() => [{ messageId: "msg_1", node: <span key="text">Hello</span> }]}
         />
       </MantineProvider>,
     );
@@ -162,7 +183,7 @@ describe("MessageList", () => {
             { info: { id: "msg_2", role: "user" }, parts: [{ type: "text", text: "Untimed" }] },
           ]}
           viewportRef={createRef<HTMLDivElement>()}
-          renderBlocks={(message) => [<span key="text">{message.parts[0]?.text as string}</span>]}
+          renderBlocks={(messages) => messages.flatMap((message) => [{ messageId: message.info.id, node: <span key="text">{message.parts[0]?.text as string}</span> }])}
         />
       </MantineProvider>,
     );
@@ -181,7 +202,7 @@ describe("MessageList", () => {
           loading={false}
           messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "# Title\n\n**Bold**" }] }]}
           viewportRef={createRef<HTMLDivElement>()}
-          renderBlocks={() => [<div key="text" className="markdown-content"><h1>Title</h1><strong>Bold</strong></div>]}
+          renderBlocks={() => [{ messageId: "msg_1", node: <div key="text" className="markdown-content"><h1>Title</h1><strong>Bold</strong></div> }]}
         />
       </MantineProvider>,
     );
@@ -200,7 +221,7 @@ describe("MessageList", () => {
           messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "Printable" }] }]}
           onPrintMessage={onPrintMessage}
           viewportRef={createRef<HTMLDivElement>()}
-          renderBlocks={() => [<div key="text" className="markdown-content"><p>Printable</p></div>]}
+          renderBlocks={() => [{ messageId: "msg_1", node: <div key="text" className="markdown-content"><p>Printable</p></div> }]}
         />
       </MantineProvider>,
     );
@@ -223,7 +244,7 @@ describe("MessageList", () => {
             { info: { id: "assistant_2", parentID: "user_1", role: "assistant" }, parts: [{ type: "text", text: "Last" }] },
           ]}
           viewportRef={createRef<HTMLDivElement>()}
-          renderBlocks={(message) => [<div key={message.info.id} className="markdown-content"><p>{message.parts[0]?.text as string}</p></div>]}
+          renderBlocks={(messages) => messages.flatMap((message) => [{ messageId: message.info.id, node: <div key={message.info.id} className="markdown-content"><p>{message.parts[0]?.text as string}</p></div> }])}
         />
       </MantineProvider>,
     );
@@ -251,7 +272,7 @@ describe("MessageList", () => {
           loading={false}
           messages={messages}
           viewportRef={createRef<HTMLDivElement>()}
-          renderBlocks={(message) => [<span key="text">{message.parts[0]?.text as string}</span>]}
+          renderBlocks={(messages) => messages.flatMap((message) => [{ messageId: message.info.id, node: <span key="text">{message.parts[0]?.text as string}</span> }])}
         />
       </MantineProvider>,
     );
@@ -267,15 +288,43 @@ describe("MessageList", () => {
         <MessageFeed
           loading={false}
           messages={[{ info: { id: "m1" }, parts: [{ id: "p2" }, { text: "provisional" }, { id: "p1" }] }]}
-          renderBlocks={(message) => {
-            renderedPartIDs.push(message.parts.map((part) => part.id || part.text));
-            return [<span key="parts">parts</span>];
+          renderBlocks={(messages) => {
+            renderedPartIDs.push(messages.map((message) => message.parts.map((part) => part.id || part.text)));
+            return [{ messageId: "m1", node: <span key="parts">parts</span> }];
           }}
         />
       </MantineProvider>,
     );
 
-    expect(renderedPartIDs).toEqual([["p1", "p2", "provisional"]]);
+    expect(renderedPartIDs).toEqual([[["p1", "p2", "provisional"]]]);
+  });
+
+  it("collapses tool calls from consecutive assistant messages into one batch", () => {
+    const createdAt = "2026-01-01T00:00:00Z";
+    const messages = piChatMessagesToBundles([
+      { id: "pim_user", role: "user", text: "Please check the build.", createdAt },
+      { id: "pim_step1", role: "assistant", tools: [{ id: "pit_1", name: "read", input: { path: "src/a.ts" }, status: "completed" }], createdAt },
+      { id: "pim_step2", role: "assistant", tools: [{ id: "pit_2", name: "bash", input: { command: "npm test" }, status: "completed" }], createdAt },
+      { id: "pim_step3", role: "assistant", tools: [{ id: "pit_3", name: "grep", input: { pattern: "useEffect", path: "src" }, status: "completed" }], createdAt },
+      { id: "pim_answer", role: "assistant", text: "Build looks good.", createdAt },
+    ]);
+    render(
+      <MemoryRouter>
+        <MantineProvider>
+          <ConsoleProvider value={emptyConsoleContext}>
+            <MessageFeed
+              loading={false}
+              messages={messages}
+              renderBlocks={(groupMessages) => messageGroupSegments(groupMessages, "dev_1", "proj_1", "/tmp/workspace", true, () => () => undefined, "ses_1")}
+            />
+          </ConsoleProvider>
+        </MantineProvider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText("3 tool calls")).toBeInTheDocument();
+    expect(screen.getByText("read \u00d71 \u00b7 bash \u00d71 \u00b7 grep \u00d71")).toBeInTheDocument();
+    expect(screen.getByText("Build looks good.")).toBeInTheDocument();
   });
 
   it("prints only the last message in an assistant parentID group", () => {
@@ -290,7 +339,7 @@ describe("MessageList", () => {
           ]}
           onPrintMessage={onPrintMessage}
           viewportRef={createRef<HTMLDivElement>()}
-          renderBlocks={(message) => [<div key={message.info.id} className="markdown-content"><p>{message.parts[0]?.text as string}</p></div>]}
+          renderBlocks={(messages) => messages.flatMap((message) => [{ messageId: message.info.id, node: <div key={message.info.id} className="markdown-content"><p>{message.parts[0]?.text as string}</p></div> }])}
         />
       </MantineProvider>,
     );
@@ -311,7 +360,7 @@ describe("MessageList", () => {
           messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "Hello" }] }]}
           onScrollToBottom={onScrollToBottom}
           viewportRef={viewportRef}
-          renderBlocks={() => [<span key="text">Hello</span>]}
+          renderBlocks={() => [{ messageId: "msg_1", node: <span key="text">Hello</span> }]}
         />
       </MantineProvider>,
     );
@@ -338,7 +387,7 @@ describe("MessageList", () => {
           messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "Hello" }] }]}
           onScrollToBottom={vi.fn()}
           viewportRef={viewportRef}
-          renderBlocks={() => [<span key="text">Hello</span>]}
+          renderBlocks={() => [{ messageId: "msg_1", node: <span key="text">Hello</span> }]}
         />
       </MantineProvider>,
     );
@@ -355,9 +404,9 @@ describe("MessageList", () => {
 
   it("re-renders only the group whose message changed", () => {
     const renderedMessageIDs: string[] = [];
-    const renderBlocks = (message: MessageBundle) => {
-      renderedMessageIDs.push(message.info.id);
-      return [<span key="text">{message.info.id}</span>];
+    const renderBlocks = (messages: MessageBundle[]) => {
+      for (const message of messages) renderedMessageIDs.push(message.info.id);
+      return messages.map((message) => ({ messageId: message.info.id, node: <span key="text">{message.info.id}</span> }));
     };
     const messages: MessageBundle[] = [
       { info: { id: "m1", createdTime: 1, role: "user" }, parts: [{ id: "p1", type: "text", text: "one" }] },
@@ -386,9 +435,9 @@ describe("MessageList", () => {
         <MessageFeed
           loading={false}
           messages={messages}
-          renderBlocks={(message) => {
-            renderedMessageIDs.push(`${message.info.id}:${suffix}`);
-            return [<span key="text">{message.info.id}</span>];
+          renderBlocks={(messages) => {
+            renderedMessageIDs.push(`${messages[0]?.info.id}:${suffix}`);
+            return [{ messageId: "m1", node: <span key="text">{messages[0]?.info.id}</span> }];
           }}
         />
       </MantineProvider>
@@ -412,9 +461,9 @@ describe("MessageList", () => {
         <MessageFeed
           loading={false}
           messages={messages}
-          renderBlocks={(message) => {
+          renderBlocks={(messages) => {
             renderedContextKeys.push(renderContextKey);
-            return [<span key="text">{message.info.id}</span>];
+            return [{ messageId: "m1", node: <span key="text">{messages[0]?.info.id}</span> }];
           }}
           renderContextKey={renderContextKey}
         />

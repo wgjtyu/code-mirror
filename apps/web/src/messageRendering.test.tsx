@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { messageBlocks } from "./messageRendering";
+import { messageBlocks, messageGroupSegments } from "./messageRendering";
 import { codeMirrorAttachmentType } from "./api";
 import { ConsoleProvider, type ConsoleContextValue } from "./ConsoleContext";
 import { piChatMessagesToBundles } from "./piEvent";
@@ -117,6 +117,35 @@ describe("messageBlocks attachment tool predicate", () => {
     ]);
     expect(container.querySelectorAll(".tool-batch-card")).toHaveLength(1);
     expect(screen.getByText("2 tool calls")).toBeInTheDocument();
+  });
+
+  it("drops a clean step finish between two compact calls", () => {
+    const { container } = renderBlocks([
+      { id: "pit_bash", type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "ok" } },
+      { id: "psf_1", type: "step-finish", reason: "completed", tokens: { total: 1200 } },
+      { id: "pit_read", type: "tool", tool: "read", state: { status: "completed", input: { path: "src/a.ts" }, output: "content" } },
+    ]);
+    expect(container.querySelectorAll(".tool-batch-card")).toHaveLength(1);
+    expect(screen.queryByText(/context tokens/)).not.toBeInTheDocument();
+  });
+
+  it("keeps a failed step finish visible and splits the batch", () => {
+    const { container } = renderBlocks([
+      { id: "pit_bash", type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "ok" } },
+      { id: "psf_1", type: "step-finish", reason: "error" },
+      { id: "pit_read", type: "tool", tool: "read", state: { status: "completed", input: { path: "src/a.ts" }, output: "content" } },
+    ]);
+    expect(container.querySelectorAll(".tool-batch-card")).toHaveLength(0);
+    expect(screen.getByText("Step failed")).toBeInTheDocument();
+  });
+
+  it("keeps the final step finish of a run", () => {
+    renderBlocks([
+      { id: "pit_read", type: "tool", tool: "read", state: { status: "completed", input: { path: "src/a.ts" }, output: "content" } },
+      { id: "pit_text", type: "text", text: "Done." },
+      { id: "psf_1", type: "step-finish", reason: "completed", tokens: { total: 900 } },
+    ]);
+    expect(screen.getByText(/context tokens/)).toBeInTheDocument();
   });
 
   it("keeps the tool detail route for compact cards on the mobile console", async () => {
@@ -494,5 +523,35 @@ describe("step finish metadata", () => {
     expect(screen.getByText("Step failed")).toBeInTheDocument();
     expect(screen.queryByText(/^Step failed · /)).toBeNull();
     expect(screen.getByText("Assistant step failed after 143K context tokens · $0.1234 · 昨天 18:23")).toBeInTheDocument();
+  });
+});
+
+describe("messageGroupSegments cross-message batching", () => {
+  it("bashes tool calls that span several assistant messages of one group", () => {
+    const segments = messageGroupSegments(
+      [
+        { info: { id: "msg_1", role: "assistant" }, parts: [{ id: "pit_1", type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "ok" } }] },
+        { info: { id: "msg_2", role: "assistant" }, parts: [{ id: "pit_2", type: "tool", tool: "read", state: { status: "completed", input: { path: "src/a.ts" }, output: "content" } }] },
+        { info: { id: "msg_3", role: "assistant" }, parts: [{ id: "p_3", type: "text", text: "Done." }] },
+      ],
+      "dev_1",
+      "proj_1",
+      "/tmp/workspace",
+      true,
+      () => () => undefined,
+      "ses_1",
+    );
+    // The batch attaches to its first contributing message; text keeps its own.
+    expect(segments.map((segment) => segment.messageId)).toEqual(["msg_1", "msg_3"]);
+    render(
+      <MemoryRouter>
+        <MantineProvider>
+          <ConsoleProvider value={emptyConsoleContext}>{segments.map((segment) => segment.node)}</ConsoleProvider>
+        </MantineProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("2 tool calls")).toBeInTheDocument();
+    expect(screen.getByText("bash ×1 · read ×1")).toBeInTheDocument();
+    expect(screen.getByText("Done.")).toBeInTheDocument();
   });
 });

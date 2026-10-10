@@ -18,7 +18,7 @@ import {
 import { ConsoleLayoutProps } from "./ConsoleLayout";
 import {
   RegisterSubAgentMessageListener,
-  messageBlocks,
+  messageGroupSegments,
 } from "./messageRendering";
 import {
   InboxHistoryItem,
@@ -389,12 +389,13 @@ export function buildConsoleLayoutProps({
           : (!prompt.trim() && promptAttachments.length === 0) || !attachmentsReady),
       eventState,
       handlePromptKeyDown,
-      messageBlocks: (message: MessageBundle) =>
-        messageBlocks(
-          message,
+      messageBlocks: (messages: MessageBundle[]) =>
+        messageGroupSegments(
+          messages,
           selectedDeviceId,
           sessionProjectId,
           sessionDirectory,
+          true,
           registerSubAgentMessageListener,
           selectedSessionId,
         ),

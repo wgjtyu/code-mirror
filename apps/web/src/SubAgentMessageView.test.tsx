@@ -5,17 +5,17 @@ import { describe, expect, it } from "vitest";
 import type { MessageBundle } from "./api";
 import { SubAgentMessageView } from "./SubAgentMessageView";
 
-function defaultRenderBlocks(message: MessageBundle) {
-  return message.parts
+function defaultRenderBlocks(messages: MessageBundle[]) {
+  return messages.flatMap((message) => message.parts
     .map((part, index) => {
       const type = (part as { type?: unknown }).type;
       const text = (part as { text?: unknown }).text;
       if (type === "text" && typeof text === "string" && text) {
-        return <span key={`${message.info.id}-${index}`}>{text}</span>;
+        return { messageId: message.info.id, node: <span key={`${message.info.id}-${index}`}>{text}</span> as React.ReactNode };
       }
       return null;
     })
-    .filter((node) => node !== null);
+    .filter((segment) => segment !== null));
 }
 
 function renderView(props: Partial<ComponentProps<typeof SubAgentMessageView>> & { messages: MessageBundle[] }) {
@@ -101,7 +101,7 @@ describe("SubAgentMessageView", () => {
     renderView({
       loading: false,
       messages,
-      renderBlocks: (message) => [<span key={message.info.id} data-testid={`block-${message.info.id}`}>{message.info.id}</span>],
+      renderBlocks: (messages) => messages.map((message) => ({ messageId: message.info.id, node: <span key={message.info.id} data-testid={`block-${message.info.id}`}>{message.info.id}</span> })),
     });
     const cards = document.querySelectorAll(".message-card");
     expect(cards.length).toBe(2);

@@ -20,7 +20,7 @@ describe("ChatPanel", () => {
           disabled={false}
           eventState="live"
           handlePromptKeyDown={vi.fn()}
-          messageBlocks={() => [<span key="text">Hello</span>]}
+          messageBlocks={() => [{ messageId: "msg_1", node: <span key="text">Hello</span> }]}
           messageViewport={createRef<HTMLDivElement>()}
           hasOlderMessages={false}
           messagesLoading

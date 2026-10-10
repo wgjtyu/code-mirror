@@ -3,7 +3,7 @@ import { useParams } from "react-router";
 import { StandalonePage } from "./StandalonePage";
 import { useConsoleContext } from "./ConsoleContext";
 import { useSubAgentMessages } from "./useSubAgentMessages";
-import { messageBlocks } from "./messageRendering";
+import { messageGroupSegments } from "./messageRendering";
 import { SubAgentMessageView } from "./SubAgentMessageView";
 import { useWebStore } from "./store";
 
@@ -30,7 +30,7 @@ export function SubAgentPage() {
           error={error}
           loading={loading}
           messages={messages}
-          renderBlocks={(message) => messageBlocks(message, selectedDeviceId, selectedProjectId, activeDirectory, registerSubAgentMessageListener, subAgentSessionId)}
+          renderBlocks={(messages) => messageGroupSegments(messages, selectedDeviceId, selectedProjectId, activeDirectory, true, registerSubAgentMessageListener, subAgentSessionId)}
           sessionId={subAgentSessionId}
         />
       </Box>
