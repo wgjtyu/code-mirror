@@ -334,7 +334,10 @@ export function groupMessages(messages: MessageBundle[]): MessageGroup[] {
   for (const message of messages) {
     const parentID = message.info.parentID;
     const lastGroup = groups[groups.length - 1];
-    if (message.info.role === "assistant" && parentID && lastGroup?.role === "assistant" && lastGroup.messages[0]?.info.parentID === parentID) {
+    // parentID can be undefined for every assistant message: pi compaction drops
+    // the user message that started the turn. Keep merging those messages into
+    // one group, otherwise each renders alone and adjacent tools stop batching.
+    if (message.info.role === "assistant" && lastGroup?.role === "assistant" && lastGroup.messages[0]?.info.parentID === parentID) {
       lastGroup.messages.push(message);
       continue;
     }

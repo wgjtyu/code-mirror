@@ -179,6 +179,7 @@ describe("MessageList", () => {
           loading={false}
           messages={[
             { info: { id: "msg_1", role: "assistant", time: new Date(2026, 6, 9, 18, 23).getTime() }, parts: [{ type: "text", text: "Timed" }] },
+            { info: { id: "msg_user", role: "user" }, parts: [{ type: "text", text: "Ask" }] },
             { info: { id: "msg_3", role: "assistant", time: { created: new Date(2026, 6, 8, 9, 5).getTime() } as never }, parts: [{ type: "text", text: "Timed object" }] },
             { info: { id: "msg_2", role: "user" }, parts: [{ type: "text", text: "Untimed" }] },
           ]}
@@ -308,6 +309,37 @@ describe("MessageList", () => {
       { id: "pim_step3", role: "assistant", tools: [{ id: "pit_3", name: "grep", input: { pattern: "useEffect", path: "src" }, status: "completed" }], createdAt },
       { id: "pim_answer", role: "assistant", text: "Build looks good.", createdAt },
     ]);
+    render(
+      <MemoryRouter>
+        <MantineProvider>
+          <ConsoleProvider value={emptyConsoleContext}>
+            <MessageFeed
+              loading={false}
+              messages={messages}
+              renderBlocks={(groupMessages) => messageGroupSegments(groupMessages, "dev_1", "proj_1", "/tmp/workspace", true, () => () => undefined, "ses_1")}
+            />
+          </ConsoleProvider>
+        </MantineProvider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText("3 tool calls")).toBeInTheDocument();
+    expect(screen.getByText("read \u00d71 \u00b7 bash \u00d71 \u00b7 grep \u00d71")).toBeInTheDocument();
+    expect(screen.getByText("Build looks good.")).toBeInTheDocument();
+  });
+
+  it("collapses tool calls that pi compaction left without a parent user message", () => {
+    const createdAt = "2026-01-01T00:00:00Z";
+    // After pi compaction the session state starts with assistant messages: the
+    // parent user message is gone, so no parentID exists to group them.
+    const messages = piChatMessagesToBundles([
+      { id: "pim_step1", role: "assistant", tools: [{ id: "pit_1", name: "read", input: { path: "src/a.ts" }, status: "completed" }], createdAt },
+      { id: "pim_step2", role: "assistant", tools: [{ id: "pit_2", name: "bash", input: { command: "npm test" }, status: "completed" }], createdAt },
+      { id: "pim_step3", role: "assistant", tools: [{ id: "pit_3", name: "grep", input: { pattern: "useEffect", path: "src" }, status: "completed" }], createdAt },
+      { id: "pim_answer", role: "assistant", text: "Build looks good.", createdAt },
+    ]);
+    expect(groupMessages(messages)).toHaveLength(1);
+
     render(
       <MemoryRouter>
         <MantineProvider>
