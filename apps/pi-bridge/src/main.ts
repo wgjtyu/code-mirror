@@ -1291,7 +1291,9 @@ export class SidecarSessionCatalog {
           }],
         }, {
           signal: params.signal,
-          maxTokens: 80,
+          // 该路径的模型可能忽略 reasoning: 'off'，思考内容会占用 maxTokens 预算。
+          // 给足空间让思考与正文共存，避免正文被截断为空。
+          maxTokens: 1024,
           reasoning: 'off',
           ...(extensionRunner ? { transformHeaders: (headers: Record<string, string | null>) => extensionRunner.emitBeforeProviderHeaders(headers) } : {}),
         })
