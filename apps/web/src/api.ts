@@ -632,6 +632,31 @@ export function reportPushActivity(endpoint: string, options: RequestSignalOptio
   });
 }
 
+export type ServerChanConfig = {
+  configured: boolean;
+  enabled: boolean;
+  sendkeyHint?: string;
+};
+
+export function getServerChanConfig(options: RequestSignalOptions = {}) {
+  return request<ServerChanConfig>("/api/notifications/serverchan", { signal: options.signal });
+}
+
+export function updateServerChanConfig(payload: { sendkey?: string; enabled?: boolean }) {
+  return request<ServerChanConfig>("/api/notifications/serverchan", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteServerChanConfig() {
+  return request<ServerChanConfig>("/api/notifications/serverchan", { method: "DELETE" });
+}
+
+export function sendServerChanTestPush() {
+  return request<{ ok: true }>("/api/notifications/serverchan/test", { method: "POST" });
+}
+
 export async function listAdminUsers() {
   return request<{ users: AdminUser[] }>("/api/admin/users");
 }

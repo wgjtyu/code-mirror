@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
-import { ActionIcon, AppShell, Box, Button, FloatingIndicator, Group, Menu, Title } from "@mantine/core";
+import { ActionIcon, AppShell, Box, Button, FloatingIndicator, Group, Menu, Switch, Text, Title, Tooltip } from "@mantine/core";
 import { deviceListDevicesPath, deviceListPath, isDeviceListDevicesSearch, recentSessionsPath, projectListPath, parseRoute } from "./routes";
 import { useDisclosure } from "@mantine/hooks";
 import { IconArrowLeft, IconBell, IconLayoutDashboard, IconLock, IconLogout, IconMenu2, IconSettings } from "@tabler/icons-react";
@@ -11,6 +11,7 @@ import type { ApprovingPiApprovalAction } from "./usePiApprovalResponses";
 import { NavbarNotificationsPopover } from "./NavbarNotifications";
 import { NavbarSharedPopover } from "./NavbarShared";
 import { BrowserNotificationPermission } from "./useNotifications";
+import { ServerChanController } from "./useServerChan";
 
 export function ConsoleHeader({
   answeringQuestionId,
@@ -55,6 +56,7 @@ export function ConsoleHeader({
   notificationHistory,
   inboxHistory,
   notificationUnreadCount,
+  serverChan,
 }: {
   answeringQuestionId: string;
   approvingPermissionAction: ApprovingPermissionAction;
@@ -94,6 +96,7 @@ export function ConsoleHeader({
   notificationHistory: NotificationHistoryItem[];
   inboxHistory: InboxHistoryItem[];
   notificationUnreadCount: number;
+  serverChan?: ServerChanController;
   ownedProjects: ProjectResource[];
   ownedSessions: SessionResource[];
   sharedProjects: ProjectResource[];
@@ -228,6 +231,17 @@ export function ConsoleHeader({
                     >
                       <span>Notifications ({notificationUnreadCount > 0 ? notificationUnreadCount : notificationHistory.length})</span>
                     </Button>
+                  {serverChan?.config?.configured && (
+                    <Group justify="space-between" gap="sm" className="mobile-header-phone-push-switch">
+                      <Text size="sm" fw={700}>Phone push</Text>
+                      <Switch
+                        aria-label="Phone push"
+                        checked={serverChan.config.enabled}
+                        disabled={serverChan.busy}
+                        onChange={(event) => { void serverChan.setEnabled(event.currentTarget.checked); }}
+                      />
+                    </Group>
+                  )}
                   {currentUser?.role === "admin" && (
                     <Button component={Link} fullWidth justify="flex-start" leftSection={<IconLayoutDashboard size={18} stroke={2.1} />} to="/admin" variant="light" onClick={menuHandlers.close}>
                       Admin
@@ -252,6 +266,19 @@ export function ConsoleHeader({
             <NavbarSharedPopover {...sharedProps} />
             {desktopPermission === "default" && <Button variant="light" onClick={onRequestNotifications}>Enable notifications</Button>}
             <NavbarNotificationsPopover {...notificationProps} />
+            {serverChan?.config?.configured && (
+              <Tooltip label={serverChan.config.enabled ? "Phone push is on" : "Phone push is muted"}>
+                <Switch
+                  aria-label="Phone push"
+                  checked={serverChan.config.enabled}
+                  className="navbar-phone-push-switch"
+                  disabled={serverChan.busy}
+                  label="Phone push"
+                  onChange={(event) => { void serverChan.setEnabled(event.currentTarget.checked); }}
+                  size="sm"
+                />
+              </Tooltip>
+            )}
             {currentUser?.role === "admin" && <Button component={Link} to="/admin" variant="light">后台管理</Button>}
             {currentUser && (
               <Menu position="bottom-end" shadow="md" width={200}>

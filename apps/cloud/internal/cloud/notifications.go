@@ -227,6 +227,12 @@ SELECT id FROM notifications WHERE user_id = ? AND deleted_at IS NULL ORDER BY c
 )`, now.Format(time.RFC3339Nano), userID, userID, notificationHistoryLimit); err != nil {
 		return Notification{}, false, 0, err
 	}
+	// Snapshot the new notification into the ServerChan³ phone push outbox in
+	// the same transaction, but only while the user's channel is enabled
+	// (ADR-0082). Duplicate notifications never reach this point.
+	if _, err := enqueueServerChanTx(tx, userID, notification); err != nil {
+		return Notification{}, false, 0, err
+	}
 	return notification, true, revision, nil
 }
 
@@ -410,6 +416,7 @@ func (s *Server) handleCreateNotification(w http.ResponseWriter, r *http.Request
 	}
 	if created {
 		s.notificationEvents.publish(user.ID)
+		s.wakeServerChanDispatcher()
 	}
 	status := http.StatusOK
 	if created {

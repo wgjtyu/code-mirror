@@ -211,6 +211,7 @@ describe("App auth interactions", () => {
       { path: "/api/auth/register/verify", body: { ok: true, user: user("alice", "member", "alice@example.com") } },
       { path: "/api/me", body: user("alice", "member", "alice@example.com") },
       { path: "/api/devices", body: { devices: [] } },
+      { path: "/api/notifications/serverchan", body: { configured: false, enabled: false } },
     ]);
 
     renderApp();
@@ -235,6 +236,7 @@ describe("App auth interactions", () => {
       "/api/auth/register/start",
       "/api/auth/register/verify",
       "/api/me",
+      "/api/notifications/serverchan",
       "/api/devices",
       "/api/notifications",
     ]);

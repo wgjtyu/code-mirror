@@ -123,6 +123,8 @@ type Server struct {
 	promptWatchStore       *promptWatchStore
 	promptWatchCoordinator *promptWatchCoordinator
 	pushDispatcher         *pushDispatcher
+	serverChan             *serverChanStore
+	serverChanDispatcher   *serverChanDispatcher
 	deviceLifecycleMu      sync.Mutex
 	deviceLocks            *deviceLockRegistry
 	// piOperationLocks serializes authoritative Pi session operations and
@@ -201,6 +203,7 @@ func newServer(config Config, directCloseWorkers int) *Server {
 		directCloseQueue:      make(chan directCloseJob, directGlobalLeaseCap),
 		pushDB:                db,
 		promptWatchStore:      newPromptWatchStore(db),
+		serverChan:            newServerChanStore(db),
 		deviceLocks:           newDeviceLockRegistry(),
 		piOperationLocks:      newDeviceLockRegistry(),
 		userOpLocks:           newDeviceLockRegistry(),
@@ -210,6 +213,7 @@ func newServer(config Config, directCloseWorkers int) *Server {
 	}
 	server.promptWatchCoordinator = newPromptWatchCoordinator(server)
 	server.pushDispatcher = newPushDispatcher(server)
+	server.serverChanDispatcher = newServerChanDispatcher(server)
 	auth.sessionPushInvalidator = server.invalidateSessionAndPush
 	auth.userPushInvalidatorTx = server.invalidateUserPushStateTx
 	for range directCloseWorkers {
@@ -222,6 +226,9 @@ func newServer(config Config, directCloseWorkers int) *Server {
 		server.promptWatchCoordinator.start()
 		if server.pushDispatcher != nil {
 			server.pushDispatcher.start()
+		}
+		if server.serverChanDispatcher != nil {
+			server.serverChanDispatcher.start()
 		}
 	}
 	server.routes()
@@ -275,6 +282,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/notifications", s.requireAuth(s.handleListNotifications))
 	s.mux.HandleFunc("POST /api/notifications", s.requireAuth(s.handleCreateNotification))
 	s.mux.HandleFunc("POST /api/notifications/read", s.requireAuth(s.handleReadNotifications))
+	s.mux.HandleFunc("GET /api/notifications/serverchan", s.requireAuth(s.handleGetServerChanConfig))
+	s.mux.HandleFunc("PUT /api/notifications/serverchan", s.requireAuth(s.handleUpdateServerChanConfig))
+	s.mux.HandleFunc("DELETE /api/notifications/serverchan", s.requireAuth(s.handleDeleteServerChanConfig))
+	s.mux.HandleFunc("POST /api/notifications/serverchan/test", s.requireAuth(s.handleTestServerChanPush))
 	s.mux.HandleFunc("DELETE /api/notifications/{id}", s.requireAuth(s.handleDeleteNotification))
 	s.mux.HandleFunc("DELETE /api/notifications", s.requireAuth(s.handleClearNotifications))
 	s.mux.HandleFunc("GET /api/notifications/events", s.requireAuth(s.handleNotificationEvents))

@@ -45,6 +45,7 @@ import { useProjectSessions } from "./useProjectSessions";
 import { useNotifications } from "./useNotifications";
 import { useCloudNotifications } from "./useCloudNotifications";
 import { useWebPush } from "./useWebPush";
+import { useServerChan } from "./useServerChan";
 import { useColorSchemeThemeColor } from "./useColorSchemeTheme";
 import { BusyAction } from "./appTypes";
 import { useAuthForms } from "./useAuthForms";
@@ -346,6 +347,7 @@ export function App() {
       void refreshCloudNotifications();
     },
   });
+  const serverChan = useServerChan({ currentUserId: currentUser?.id || "" });
   const sseAuthCheckInFlightRef = useRef(false);
   const preferenceAwareProjectRef = useRef(false);
   const preferenceAwareProjectPathsRef = useRef(new Set<string>());
@@ -1946,6 +1948,7 @@ export function App() {
       printMarginMm,
       printLayout,
       sendShortcut,
+      serverChan,
       soundAlertVolume,
       soundAlertsEnabled,
       storageBusy,
@@ -2064,6 +2067,7 @@ export function App() {
     desktopPermission: notificationPermission,
     notificationHistory,
     notificationUnreadCount,
+    serverChan,
     onChangePassword: () => setPasswordModalOpen(true),
     onClearNotifications: clearNotificationHistory,
     onDeleteNotification: removeNotificationHistory,

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Badge, Button, Code, Group, Modal, SegmentedControl, Select, Slider, Stack, Switch, Tabs, Text, TextInput, Title, useMantineColorScheme, type MantineColorScheme } from "@mantine/core";
 import { BrowserNotificationPermission } from "./useNotifications";
 import { PrintFontPreset, PrintLayout, SendShortcut } from "./store";
@@ -5,6 +6,7 @@ import { buildInfo, formatBuildTime } from "./buildInfo";
 import { canUseIndexedDB } from "./indexedDbStorage";
 import { useMobileOverlay } from "./useMobileOverlayHistory";
 import { WebPushStatus } from "./useWebPush";
+import { ServerChanController } from "./useServerChan";
 import { formatLocalDateTime } from "./timeUtils";
 
 export function SettingsModal({
@@ -37,6 +39,7 @@ export function SettingsModal({
   printMarginMm,
   printLayout,
   sendShortcut,
+  serverChan,
   soundAlertVolume,
   soundAlertsEnabled,
   storageBusy,
@@ -73,6 +76,7 @@ export function SettingsModal({
   printMarginMm: number;
   printLayout: PrintLayout;
   sendShortcut: SendShortcut;
+  serverChan: ServerChanController;
   soundAlertVolume: number;
   soundAlertsEnabled: boolean;
   storageBusy: boolean;
@@ -82,6 +86,18 @@ export function SettingsModal({
 }) {
   const { handleClose } = useMobileOverlay("settings", opened, onClose);
   const { colorScheme, setColorScheme } = useMantineColorScheme();
+  const [sendkeyDraft, setSendkeyDraft] = useState("");
+
+  async function saveServerChanSendKey() {
+    const value = sendkeyDraft.trim();
+    if (!value) return;
+    if (await serverChan.saveSendKey(value)) setSendkeyDraft("");
+  }
+
+  async function removeServerChanSendKey() {
+    if (!window.confirm("Remove the ServerChan³ SendKey? Phone push will stop.")) return;
+    await serverChan.removeSendKey();
+  }
   return (
     <Modal opened={opened} onClose={handleClose} title="Settings" centered size="lg" closeButtonProps={{ "aria-label": "Close settings" }}>
       <Tabs defaultValue="general" keepMounted={false}>
@@ -176,6 +192,46 @@ export function SettingsModal({
               {webPushStatus.state === "error" && (
                 <Text size="sm" c="red">Push notification setup failed: {webPushStatus.message || "unknown error"}</Text>
               )}
+            </Stack>
+            <Stack gap="xs">
+              <Title order={3} size="h5">Phone push (ServerChan³)</Title>
+              <Text size="sm" c="dimmed">Send notifications to your phone through ServerChan³. Paste the SendKey from your ServerChan account.</Text>
+              <Group align="flex-end" gap="xs" wrap="nowrap">
+                <TextInput
+                  aria-label="ServerChan³ SendKey"
+                  label="SendKey"
+                  placeholder={serverChan.config?.configured ? serverChan.config.sendkeyHint || "configured" : "sctp1234t..."}
+                  value={sendkeyDraft}
+                  onChange={(event) => setSendkeyDraft(event.currentTarget.value)}
+                  style={{ flex: 1 }}
+                />
+                <Button variant="light" disabled={!sendkeyDraft.trim() || serverChan.busy} onClick={() => { void saveServerChanSendKey(); }}>
+                  {serverChan.config?.configured ? "Replace" : "Save"}
+                </Button>
+                {serverChan.config?.configured && (
+                  <Button variant="light" color="red" disabled={serverChan.busy} onClick={() => { void removeServerChanSendKey(); }}>Remove</Button>
+                )}
+              </Group>
+              <Switch
+                label="Push notifications to phone"
+                description="Approvals, questions, and task completions are pushed to your phone. Use the header switch to mute it quickly."
+                checked={Boolean(serverChan.config?.enabled)}
+                disabled={!serverChan.config?.configured || serverChan.busy}
+                onChange={(event) => { void serverChan.setEnabled(event.currentTarget.checked); }}
+              />
+              <Group gap="xs" align="center">
+                <Button
+                  variant="light"
+                  disabled={!serverChan.config?.configured}
+                  loading={serverChan.testState === "sending"}
+                  onClick={() => { void serverChan.sendTest(); }}
+                >
+                  Send test push
+                </Button>
+                {serverChan.testState === "sent" && <Text size="sm" c="green">Test push sent.</Text>}
+                {serverChan.testState === "failed" && <Text size="sm" c="red">Test push failed.</Text>}
+              </Group>
+              {serverChan.error && <Text size="sm" c="red" data-testid="serverchan-error">{serverChan.error}</Text>}
             </Stack>
             <Stack gap="xs">
               <Title order={3} size="h5">Sound alerts</Title>

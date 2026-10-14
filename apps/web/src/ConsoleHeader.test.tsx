@@ -4,8 +4,25 @@ import { AppShell, MantineProvider } from "@mantine/core";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { ConsoleHeader } from "./ConsoleHeader";
+import { ServerChanController } from "./useServerChan";
 
 const noop = () => {};
+
+function serverChanStub(overrides: Partial<ServerChanController> = {}): ServerChanController {
+  return {
+    config: { configured: true, enabled: false, sendkeyHint: "sctp1...3456" },
+    loading: false,
+    busy: false,
+    error: "",
+    testState: "idle",
+    saveSendKey: vi.fn(async () => true),
+    removeSendKey: vi.fn(async () => true),
+    setEnabled: vi.fn(async () => true),
+    sendTest: vi.fn(async () => true),
+    refresh: vi.fn(async () => undefined),
+    ...overrides,
+  };
+}
 
 function renderHeader(overrides: Partial<{
   mobile: boolean;
@@ -23,6 +40,7 @@ function renderHeader(overrides: Partial<{
   pendingInteractionCount: number;
   initialRoute: string;
   onMobileBack: () => void;
+  serverChan: ServerChanController;
 }> = {}) {
   const props = {
     answeringQuestionId: "",
@@ -61,6 +79,7 @@ function renderHeader(overrides: Partial<{
     ownedSessions: [],
     sharedProjects: overrides.sharedProjects ?? [],
     sharedSessions: overrides.sharedSessions ?? [],
+    ...(overrides.serverChan ? { serverChan: overrides.serverChan } : {}),
   };
   return render(
     <MantineProvider env="test">
@@ -142,6 +161,26 @@ describe("ConsoleHeader desktop popovers", () => {
   it("renders the notifications popover button on desktop", () => {
     renderHeader({ mobile: false, notificationHistory: [], notificationUnreadCount: 0 });
     expect(screen.getByRole("button", { name: /Notifications \(0\)/ })).toBeInTheDocument();
+  });
+
+  it("hides the phone push switch until a SendKey is configured", () => {
+    renderHeader({ mobile: false });
+    expect(screen.queryByLabelText("Phone push")).not.toBeInTheDocument();
+  });
+
+  it("toggles phone push from the desktop header", async () => {
+    const setEnabled = vi.fn(async () => true);
+    renderHeader({ mobile: false, serverChan: serverChanStub({ setEnabled }) });
+    await userEvent.click(screen.getByLabelText("Phone push"));
+    expect(setEnabled).toHaveBeenCalledWith(true);
+  });
+
+  it("toggles phone push from the mobile menu", async () => {
+    const setEnabled = vi.fn(async () => true);
+    renderHeader({ mobile: true, serverChan: serverChanStub({ setEnabled }) });
+    await userEvent.click(screen.getByRole("button", { name: "Open menu" }));
+    await userEvent.click(await screen.findByLabelText("Phone push"));
+    expect(setEnabled).toHaveBeenCalledWith(true);
   });
 });
 

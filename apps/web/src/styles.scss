@@ -392,6 +392,19 @@ body {
   line-height: 1 !important;
 }
 
+.navbar-phone-push-switch {
+  flex: 0 0 auto;
+  padding-inline: 8px;
+  border-radius: 14px;
+}
+
+.mobile-header-phone-push-switch {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgb(var(--cm-rgb-blue-tint) / 0.85);
+}
+
 .mobile-back-button {
   flex: 0 0 auto;
   width: 36px !important;

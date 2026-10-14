@@ -1166,6 +1166,7 @@ func (s *Server) completeWatchAndNotify(watch promptWatch, reason string) (bool,
 		s.notificationEvents.publish(watch.UserID)
 	}
 	s.wakeDispatcher()
+	s.wakeServerChanDispatcher()
 	zap.L().Info("idle watch completed",
 		zap.String("watchID", watch.ID),
 		zap.String("deviceID", watch.DeviceID),
