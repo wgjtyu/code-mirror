@@ -22,10 +22,17 @@ func newServerChanTestServer(t *testing.T) *Server {
 }
 
 // stopServerChanDispatcherForTest stops the background dispatcher loop so tests
-// that drive dispatchOnce manually are deterministic.
+// that drive dispatchOnce manually are deterministic. It also stops the
+// interaction observer so tests drive envelope handling directly.
 func stopServerChanDispatcherForTest(t *testing.T, server *Server) {
 	t.Helper()
-	if server == nil || server.serverChanDispatcher == nil {
+	if server == nil {
+		return
+	}
+	if server.serverChanInteractions != nil {
+		server.serverChanInteractions.stopCoordinator()
+	}
+	if server.serverChanDispatcher == nil {
 		return
 	}
 	server.serverChanDispatcher.stopDispatcher()

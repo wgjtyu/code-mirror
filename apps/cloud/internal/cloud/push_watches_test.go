@@ -147,6 +147,9 @@ func stopTestCloudServer(t *testing.T, server *Server) {
 	if server.promptWatchCoordinator != nil {
 		server.promptWatchCoordinator.stopCoordinator()
 	}
+	if server.serverChanInteractions != nil {
+		server.serverChanInteractions.stopCoordinator()
+	}
 	stopDispatcherForTest(t, server)
 	if server.pushDB != nil {
 		_ = server.pushDB.Close()

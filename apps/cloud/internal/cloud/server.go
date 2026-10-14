@@ -125,6 +125,7 @@ type Server struct {
 	pushDispatcher         *pushDispatcher
 	serverChan             *serverChanStore
 	serverChanDispatcher   *serverChanDispatcher
+	serverChanInteractions *serverChanInteractionCoordinator
 	deviceLifecycleMu      sync.Mutex
 	deviceLocks            *deviceLockRegistry
 	// piOperationLocks serializes authoritative Pi session operations and
@@ -214,6 +215,7 @@ func newServer(config Config, directCloseWorkers int) *Server {
 	server.promptWatchCoordinator = newPromptWatchCoordinator(server)
 	server.pushDispatcher = newPushDispatcher(server)
 	server.serverChanDispatcher = newServerChanDispatcher(server)
+	server.serverChanInteractions = newServerChanInteractionCoordinator(server)
 	auth.sessionPushInvalidator = server.invalidateSessionAndPush
 	auth.userPushInvalidatorTx = server.invalidateUserPushStateTx
 	for range directCloseWorkers {
@@ -229,6 +231,9 @@ func newServer(config Config, directCloseWorkers int) *Server {
 		}
 		if server.serverChanDispatcher != nil {
 			server.serverChanDispatcher.start()
+		}
+		if server.serverChanInteractions != nil {
+			server.serverChanInteractions.start()
 		}
 	}
 	server.routes()

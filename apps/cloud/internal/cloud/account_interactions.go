@@ -884,15 +884,31 @@ func (s *Server) canAccessOpencodeInteractionProjectPath(scope opencodeEventScop
 	return false
 }
 
+// opencodeInteractionParse is the canonical form of one OpenCode interaction
+// envelope: the trusted scope plus the permission/question object that carries
+// the client-visible identity.
+type opencodeInteractionParse struct {
+	EventType   string
+	Resource    opencodeEventResource
+	Body        any
+	Interaction map[string]any
+}
+
 func (s *Server) canonicalOpencodeInteractionResource(deviceID string, envelope protocol.Envelope) (string, opencodeEventResource, any, bool) {
+	parsed, ok := s.parseOpencodeInteractionResource(deviceID, envelope)
+	return parsed.EventType, parsed.Resource, parsed.Body, ok
+}
+
+func (s *Server) parseOpencodeInteractionResource(deviceID string, envelope protocol.Envelope) (opencodeInteractionParse, bool) {
 	resource := opencodeEventResource{ProjectID: envelope.ProjectID, ProjectPath: cleanDirectory(envelope.ProjectPath)}
+	parsed := opencodeInteractionParse{Resource: resource}
 	var body any
 	if len(envelope.Body) == 0 || json.Unmarshal(envelope.Body, &body) != nil {
-		return "", resource, nil, false
+		return parsed, false
 	}
 	root, ok := body.(map[string]any)
 	if !ok {
-		return "", resource, nil, false
+		return parsed, false
 	}
 	payload := root
 	if nested, ok := root["payload"].(map[string]any); ok {
@@ -903,7 +919,7 @@ func (s *Server) canonicalOpencodeInteractionResource(deviceID string, envelope 
 		eventType = envelope.Event
 	}
 	if !isOpencodeInteractionEvent(eventType) {
-		return "", resource, nil, false
+		return parsed, false
 	}
 	properties := payload
 	if nested, ok := payload["properties"].(map[string]any); ok {
@@ -922,13 +938,13 @@ func (s *Server) canonicalOpencodeInteractionResource(deviceID string, envelope 
 		resource.SessionID = consistentStringAliases(properties, "sessionID", "sessionId")
 	}
 	if resource.SessionID == "" {
-		return "", resource, nil, false
+		return parsed, false
 	}
 	var sessionIDs []string
 	collectStringFields(body, map[string]bool{"sessionID": true, "sessionId": true}, &sessionIDs)
 	for _, sessionID := range sessionIDs {
 		if sessionID != resource.SessionID {
-			return "", resource, nil, false
+			return parsed, false
 		}
 	}
 	if resource.ProjectPath == "" {
@@ -944,12 +960,16 @@ func (s *Server) canonicalOpencodeInteractionResource(deviceID string, envelope 
 	}
 	if session, err := s.resources.sessionByID(resource.SessionID); err == nil {
 		if session.DeviceID != deviceID || (resource.ProjectPath != "" && resource.ProjectPath != session.Directory) || (resource.ProjectID != "" && resource.ProjectID != session.ProjectID && resource.ProjectID != session.OpencodeProjectID) {
-			return "", resource, nil, false
+			return parsed, false
 		}
 		resource.ProjectPath = session.Directory
 		resource.ProjectID = session.ProjectID
 	}
-	return eventType, resource, body, true
+	parsed.EventType = eventType
+	parsed.Resource = resource
+	parsed.Body = body
+	parsed.Interaction = interaction
+	return parsed, true
 }
 
 func consistentStringAliases(value map[string]any, keys ...string) string {
