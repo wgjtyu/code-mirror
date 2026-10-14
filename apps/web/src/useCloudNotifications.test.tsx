@@ -133,6 +133,18 @@ describe("useCloudNotifications", () => {
     expect(present).toHaveBeenCalledTimes(1);
   });
 
+  it("suppresses presentation for a locally presented create", async () => {
+    listNotifications.mockResolvedValue(snapshot(1));
+    createNotification.mockResolvedValue({ created: true, revision: 2, notification: remote("n", "task:x", 2) });
+    const present = vi.fn();
+    const { result } = renderHook(() => useCloudNotifications({ currentUser: userA, presentRef: { current: present } }));
+    await waitFor(() => expect(streams).toHaveLength(1));
+    await act(() => result.current.createNotification({ sourceKey: "task:x", kind: "success", title: "x", message: "" }, { suppressPresent: true }));
+    expect(createNotification).toHaveBeenCalledTimes(1);
+    expect(useWebStore.getState().notificationHistory).toHaveLength(1);
+    expect(present).not.toHaveBeenCalled();
+  });
+
   it("reconciles an SSE revision already returned by a POST against the last snapshot", async () => {
     const local = remote("local", "task:local", 3);
     const remoteItem = remote("remote", "task:remote", 2);

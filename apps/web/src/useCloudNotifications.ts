@@ -242,14 +242,14 @@ export function useCloudNotifications({ currentUser, presentRef }: { currentUser
   }, [currentUserID, flushPendingCreates, flushPendingDeletes, isActive, refresh, retryPendingRead]);
 
   const { userID: createUserID, epoch: createEpoch } = active.current;
-  const createNotification = useCallback(async (payload: CreateCloudNotification) => {
+  const createNotification = useCallback(async (payload: CreateCloudNotification, options?: { suppressPresent?: boolean }) => {
     const entry = { payload, userID: createUserID, epoch: createEpoch };
     if (!entry.userID || !isActive(entry)) return;
     const item = localItem(payload);
     if (!knownSourceKeys.current.has(payload.sourceKey)) {
       remember(item);
       useWebStore.getState().upsertNotificationHistory(item);
-      present(item);
+      if (!options?.suppressPresent) present(item);
     }
     if (!await sendCreate(entry) && isActive(entry) && !pendingCreates.current.some((pending) => pending.payload.sourceKey === payload.sourceKey && pending.epoch === entry.epoch)) pendingCreates.current.push(entry);
   }, [createEpoch, createUserID, isActive, present, remember, sendCreate]);

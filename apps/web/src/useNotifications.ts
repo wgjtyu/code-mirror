@@ -1,6 +1,6 @@
 import { type MouseEvent, type RefObject, useEffect, useRef, useState } from "react";
 import { notifications } from "@mantine/notifications";
-import { logFrontend, Session } from "./api";
+import { type CreateCloudNotification, logFrontend, Session } from "./api";
 import { NotificationTarget, PendingPermission, PendingPiApproval, PendingQuestion, useWebStore } from "./store";
 import { interactionCompositeKeyForItem } from "./interactionIdentity";
 
@@ -15,6 +15,7 @@ export function useNotifications({
   scrollMessagesToEnd,
   sessionsRef,
   isTaskPushActive,
+  createCloudNotification,
 }: {
   notifiedPermissionIdsRef: RefObject<Set<string>>;
   notifiedQuestionIdsRef: RefObject<Set<string>>;
@@ -24,6 +25,7 @@ export function useNotifications({
   scrollMessagesToEnd: () => void;
   sessionsRef: RefObject<Session[]>;
   isTaskPushActive?: () => Promise<boolean>;
+  createCloudNotification?: (notification: CreateCloudNotification, options?: { suppressPresent?: boolean }) => Promise<void>;
 }) {
   const toastNotificationsEnabled = useWebStore((state) => state.toastNotificationsEnabled);
   const desktopNotificationsEnabled = useWebStore((state) => state.desktopNotificationsEnabled);
@@ -109,7 +111,11 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     const context = resolveNotificationContext(permission.sessionID, permission.projectPath);
     const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs approval.`;
     const target = notificationTarget({ deviceId: permission.deviceId, projectPath: permission.projectPath, sessionID: permission.sessionID, messageID: permission.messageID });
-    presentNotification({ sourceKey: sourceKey(key), kind: "warning", title: "opencode needs approval", message, color: "orange", target });
+    // 本地立即提示；同时写入 Cloud 通知历史，以触发 ServerChan³ 手机推送（ADR-0082）。
+    // Cloud 按 sourceKey 去重，多页面同时打开不会重复推送。
+    const payload: CreateCloudNotification = { sourceKey: sourceKey(key), kind: "warning", title: "opencode needs approval", message, color: "orange", target };
+    presentNotification(payload);
+    void createCloudNotification?.(payload, { suppressPresent: true });
   }
 
   function notifyPiApprovalRequested(approval: PendingPiApproval) {
@@ -119,7 +125,10 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     const context = resolveNotificationContext(approval.sessionId, approval.projectPath);
     const message = `${notificationSubject(context.projectName, context.sessionName)}: Pi needs tool approval.`;
     const target = notificationTarget({ deviceId: approval.deviceId, projectPath: approval.projectPath, sessionID: approval.sessionId });
-    presentNotification({ sourceKey: sourceKey(key), kind: "warning", title: "Pi needs approval", message, color: "orange", target });
+    // 本地立即提示；同时写入 Cloud 通知历史，以触发 ServerChan³ 手机推送（ADR-0082）。
+    const payload: CreateCloudNotification = { sourceKey: sourceKey(key), kind: "warning", title: "Pi needs approval", message, color: "orange", target };
+    presentNotification(payload);
+    void createCloudNotification?.(payload, { suppressPresent: true });
   }
 
   function notifyQuestionRequested(question: PendingQuestion) {
@@ -130,7 +139,10 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     const context = resolveNotificationContext(question.sessionID, question.projectPath);
     const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs your input.`;
     const target = notificationTarget({ deviceId: question.deviceId, projectPath: question.projectPath, sessionID: question.sessionID, messageID: question.tool?.messageID });
-    presentNotification({ sourceKey: sourceKey(key), kind: "warning", title: "opencode needs input", message, color: "orange", target });
+    // 本地立即提示；同时写入 Cloud 通知历史，以触发 ServerChan³ 手机推送（ADR-0082）。
+    const payload: CreateCloudNotification = { sourceKey: sourceKey(key), kind: "warning", title: "opencode needs input", message, color: "orange", target };
+    presentNotification(payload);
+    void createCloudNotification?.(payload, { suppressPresent: true });
   }
 
   function playAlertSound(kind: "done" | "input") {

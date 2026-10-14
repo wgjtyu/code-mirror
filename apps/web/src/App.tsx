@@ -451,6 +451,7 @@ export function App() {
     scrollMessagesToEnd,
     sessionsRef,
     isTaskPushActive: webPush.isSubscriptionActive,
+    createCloudNotification: createNotification,
   });
   notifyPiApprovalRequestedRef.current = notifyPiApprovalRequested;
   presentNotificationRef.current = presentNotification;
