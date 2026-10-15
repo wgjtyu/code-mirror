@@ -933,7 +933,7 @@ func TestPushDeliverySerializedWithSessionInvalidation(t *testing.T) {
 }
 
 func TestLogoutTerminatesWatchesAndPushState(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "macbook")
@@ -1280,8 +1280,7 @@ func TestOldSameUserSessionCannotDeleteReassociatedEndpoint(t *testing.T) {
 
 func TestPushSlowEndpointDoesNotBlockOtherSessionsRevocation(t *testing.T) {
 	config := vapidConfig(t)
-	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
-	server := NewServer(config)
+	server := newTestCloudServer(t, config)
 	cookieA := login(t, server)
 	cookieB := login(t, server)
 	user := currentUser(t, server, cookieA)
