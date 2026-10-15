@@ -183,7 +183,7 @@ describe("NavbarInboxPopover", () => {
     await userEvent.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
 
-    await userEvent.click(await screen.findByRole("button", { name: "View details", hidden: true }));
+    await userEvent.click(await screen.findByText("Approve write"));
     expect(onOpenHistory).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"));
   });
@@ -416,21 +416,22 @@ describe("NavbarInboxContent history details", () => {
     );
   }
 
-  it("opens the previous approval dialog from the card and the details button", async () => {
+  it("opens the previous approval dialog from a card click and from the keyboard", async () => {
     const onOpenHistory = vi.fn();
     renderHistory(onOpenHistory);
 
     await userEvent.click(screen.getByText("Approve write"));
     expect(onOpenHistory).toHaveBeenCalledWith(historyEntry);
 
-    await userEvent.click(screen.getByRole("button", { name: "View details" }));
+    // 卡片本身是键盘可激活的按钮，Enter 也能打开历史弹窗。
+    fireEvent.keyDown(screen.getByRole("button", { name: /Approve write/ }), { key: "Enter" });
     expect(onOpenHistory).toHaveBeenCalledTimes(2);
   });
 
-  it("does not render a details entry point without an onOpenHistory handler", () => {
+  it("does not make the card openable without an onOpenHistory handler", () => {
     renderHistory();
 
-    expect(screen.queryByRole("button", { name: "View details" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Approve write/ })).not.toBeInTheDocument();
   });
 });
 

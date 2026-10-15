@@ -4,10 +4,13 @@ import {
   InboxInteraction,
   inboxInteractionKey,
   inboxInteractionKeyForItem,
+  matchPiApprovalHistory,
   queueInteractions,
   resolveInboxOperability,
   sortInboxInteractions,
 } from "./inboxPresentation";
+import type { InboxHistoryItem } from "./store";
+import type { PiApprovalHistoryItem } from "./api";
 
 function makePermission(id: string, deviceId: string, createdAt: number): PendingPermission {
   return {
@@ -159,5 +162,53 @@ describe("resolveInboxOperability", () => {
   it("marks isCurrentDevice false when deviceIds differ", () => {
     const result = resolveInboxOperability({ selectedDeviceId: "dev_1", itemDeviceId: "dev_2", role: "owner", devices: [{ id: "dev_2" } as any] });
     expect(result.isCurrentDevice).toBe(false);
+  });
+});
+
+describe("matchPiApprovalHistory", () => {
+  const entry: Extract<InboxHistoryItem, { kind: "pi-approval" }> = {
+    id: "pi-history:dev_1:ses_1:1",
+    kind: "pi-approval",
+    item: { deviceId: "dev_1", sessionId: "ses_1", tool: "bash" },
+    response: "session",
+    respondedAt: Date.parse("2026-01-01T00:00:10.000Z"),
+  };
+
+  function historyItem(overrides: Partial<PiApprovalHistoryItem> = {}): PiApprovalHistoryItem {
+    return {
+      id: "pia_1",
+      sessionId: "ses_1",
+      tool: "bash",
+      decision: "session",
+      status: "succeeded",
+      requestedAt: "2026-01-01T00:00:09.000Z",
+      decidedAt: "2026-01-01T00:00:10.100Z",
+      ...overrides,
+    };
+  }
+
+  it("picks the approval with the closest decision time", () => {
+    const match = matchPiApprovalHistory([
+      historyItem({ id: "far", decidedAt: "2026-01-01T00:00:12.000Z" }),
+      historyItem({ id: "near", decidedAt: "2026-01-01T00:00:10.100Z" }),
+    ], entry);
+    expect(match?.id).toBe("near");
+  });
+
+  it("ignores approvals with a different tool or decision", () => {
+    expect(matchPiApprovalHistory([historyItem({ tool: "edit" })], entry)).toBeNull();
+    expect(matchPiApprovalHistory([historyItem({ decision: "once" })], entry)).toBeNull();
+  });
+
+  it("ignores approvals decided outside the clock window", () => {
+    expect(matchPiApprovalHistory([historyItem({ decidedAt: "2026-01-01T01:00:00.000Z" })], entry)).toBeNull();
+  });
+
+  it("ignores approvals without a decision time", () => {
+    expect(matchPiApprovalHistory([historyItem({ decidedAt: undefined })], entry)).toBeNull();
+  });
+
+  it("returns null for an empty history", () => {
+    expect(matchPiApprovalHistory([], entry)).toBeNull();
   });
 });

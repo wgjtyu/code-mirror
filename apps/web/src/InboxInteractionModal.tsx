@@ -1,9 +1,9 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Badge, Box, Button, Group, Modal, Stack, Text, Title } from "@mantine/core";
 import { IconInbox } from "@tabler/icons-react";
 import { InboxSingleInteraction, type NavbarInboxContentProps } from "./NavbarInbox";
-import { InboxInteraction, InboxHistorySettlement, historyInteraction, historySettlement, inboxInteractionKeyForItem } from "./inboxPresentation";
-import { OpencodeProject, ProjectResource, type PiApprovalDecision } from "./api";
+import { InboxInteraction, InboxHistorySettlement, historyInteraction, historySettlement, inboxInteractionKeyForItem, matchPiApprovalHistory } from "./inboxPresentation";
+import { listPiApprovalHistory, OpencodeProject, PiApprovalHistoryItem, ProjectResource, type PiApprovalDecision } from "./api";
 import { InboxHistoryItem, PendingPermission, PendingPiApproval, PendingQuestion, SessionProjectInfo } from "./store";
 import { ApprovingPermissionAction, PermissionResponse } from "./NavbarInbox";
 import type { ApprovingPiApprovalAction } from "./usePiApprovalResponses";
@@ -31,6 +31,8 @@ export type InboxInteractionModalProps = {
   readOnly?: boolean;
     // 已处理条目的结论；存在时弹窗为只读的历史明细视图。
     settled?: InboxHistorySettlement;
+    // 历史明细的补充说明（例如 Pi 审批命令加载状态）。
+    settledNote?: ReactNode;
 };
 
 export function InboxInteractionModal({
@@ -52,6 +54,7 @@ export function InboxInteractionModal({
   dismissDisabled = false,
   readOnly = false,
     settled,
+    settledNote,
 }: InboxInteractionModalProps) {
   const question = interaction?.kind === "question" ? interaction.item : null;
   const permission = interaction?.kind === "permission" ? interaction.item : null;
@@ -112,6 +115,7 @@ export function InboxInteractionModal({
           <Stack gap={2}>
             {settled.detail && <Text size="sm">Answer: {settled.detail}</Text>}
             <Text size="xs" c="dimmed">Handled {formatCalendarTime(settled.respondedAt)}</Text>
+            {settledNote && <Text size="xs" c="dimmed">{settledNote}</Text>}
           </Stack>
         )}
         <InboxSingleInteraction
@@ -213,8 +217,48 @@ export function InboxHistoryApprovalDialog({ entry, inboxProps, onClose }: {
   inboxProps: NavbarInboxContentProps;
   onClose: () => void;
 }) {
-  const interaction = useMemo<InboxInteraction | null>(() => (entry ? historyInteraction(entry) : null), [entry]);
+  const [piDetail, setPiDetail] = useState<PiApprovalHistoryItem | null>(null);
+  const [piDetailState, setPiDetailState] = useState<"idle" | "loading" | "unavailable">("idle");
+
+  useEffect(() => {
+    setPiDetail(null);
+    if (!entry || entry.kind !== "pi-approval") {
+      setPiDetailState("idle");
+      return;
+    }
+    const controller = new AbortController();
+    setPiDetailState("loading");
+    // 历史记录只存摘要；命令和路径从 Agent 的审批历史按需读取，不落入浏览器存储。
+    listPiApprovalHistory(entry.item.deviceId, entry.item.sessionId, 0, 100, { signal: controller.signal })
+      .then((history) => {
+        if (controller.signal.aborted) return;
+        const match = matchPiApprovalHistory(history.items, entry);
+        setPiDetail(match);
+        setPiDetailState(match ? "idle" : "unavailable");
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted || (error as { name?: string })?.name === "AbortError") return;
+        setPiDetailState("unavailable");
+      });
+    return () => controller.abort();
+  }, [entry]);
+
+  const interaction = useMemo<InboxInteraction | null>(() => {
+    if (!entry) return null;
+    const base = historyInteraction(entry);
+    if (base.kind === "pi-approval" && piDetail) {
+      return { kind: "pi-approval", item: { ...base.item, path: piDetail.path, command: piDetail.command } };
+    }
+    return base;
+  }, [entry, piDetail]);
   const settled = useMemo<InboxHistorySettlement | undefined>(() => (entry ? historySettlement(entry) : undefined), [entry]);
+  const settledNote = entry?.kind !== "pi-approval"
+    ? undefined
+    : piDetailState === "loading"
+      ? "Loading the original command and path…"
+      : piDetailState === "unavailable"
+        ? "The original command and path are unavailable."
+        : undefined;
   return (
     <InboxInteractionModal
       mode="manual"
@@ -233,6 +277,7 @@ export function InboxHistoryApprovalDialog({ entry, inboxProps, onClose }: {
       onRespondPiApproval={inboxProps.onRespondPiApproval}
       onLater={onClose}
       settled={settled}
+      settledNote={settledNote}
       readOnly
     />
   );

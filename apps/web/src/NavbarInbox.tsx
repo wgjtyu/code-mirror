@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { ActionIcon, Alert, Badge, Box, Button, Card, Code, Group, Kbd, Popover, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
 import { IconChevronRight, IconInbox } from "@tabler/icons-react";
 import { isEditableTarget } from "./appHelpers";
@@ -331,7 +331,7 @@ function QuestionHistoryCard({ sessionName, item, onOpen }: { sessionName: strin
       className={onOpen ? "question-card inbox-history-card--openable" : "question-card"}
       withBorder
       data-openable={onOpen ? "" : undefined}
-      onClick={onOpen ? (event) => handleHistoryCardClick(event, onOpen) : undefined}
+      {...historyCardBehavior(onOpen)}
     >
       <Group justify="space-between" align="flex-start" gap="sm">
         <Box>
@@ -357,7 +357,6 @@ function QuestionHistoryCard({ sessionName, item, onOpen }: { sessionName: strin
           </Card>
         ))}
       </Stack>
-      {onOpen && <HistoryDetailsButton onOpen={onOpen} />}
     </Card>
   );
 }
@@ -369,7 +368,7 @@ function PiApprovalHistoryCard({ item, onOpen }: { item: Extract<InboxHistoryIte
       className={onOpen ? "permission-card inbox-history-card--openable" : "permission-card"}
       withBorder
       data-openable={onOpen ? "" : undefined}
-      onClick={onOpen ? (event) => handleHistoryCardClick(event, onOpen) : undefined}
+      {...historyCardBehavior(onOpen)}
     >
       <Group justify="space-between" align="flex-start" gap="sm">
         <Box>
@@ -383,7 +382,6 @@ function PiApprovalHistoryCard({ item, onOpen }: { item: Extract<InboxHistoryIte
         </Box>
         <Text size="xs" c="dimmed">{formatCalendarTime(item.respondedAt)}</Text>
       </Group>
-      {onOpen && <HistoryDetailsButton onOpen={onOpen} />}
     </Card>
   );
 }
@@ -395,7 +393,7 @@ function PermissionHistoryCard({ context, item, onOpen }: { context: Interaction
       className={onOpen ? "permission-card inbox-history-card--openable" : "permission-card"}
       withBorder
       data-openable={onOpen ? "" : undefined}
-      onClick={onOpen ? (event) => handleHistoryCardClick(event, onOpen) : undefined}
+      {...historyCardBehavior(onOpen)}
     >
       <Group justify="space-between" align="flex-start" gap="sm">
         <Box>
@@ -415,36 +413,33 @@ function PermissionHistoryCard({ context, item, onOpen }: { context: Interaction
         <Text size="sm" mt="sm">Pattern: <Code>{Array.isArray(permission.pattern) ? permission.pattern.join(", ") : permission.pattern}</Code></Text>
       )}
       <PermissionRequestSummary permission={permission} />
-      {onOpen && <HistoryDetailsButton onOpen={onOpen} />}
     </Card>
   );
 }
 
-// 历史卡片整体可点击，但按钮、链接、表单控件和 details 展开区域保留自身交互。
-function handleHistoryCardClick(event: MouseEvent<HTMLDivElement>, onOpen: () => void) {
-  const target = event.target;
-  if (target instanceof Element && target.closest("button, a, input, textarea, select, summary, details, [role='button'], [role='link']")) return;
-  onOpen();
-}
-
-function HistoryDetailsButton({ onOpen }: { onOpen: () => void }) {
-  return (
-    <Button
-      className="permission-review-button"
-      fullWidth
-      mt="sm"
-      radius="xl"
-      size="sm"
-      variant="light"
-      rightSection={<IconChevronRight size={16} stroke={2.2} aria-hidden="true" />}
-      onClick={(event) => {
-        event.stopPropagation();
-        onOpen();
-      }}
-    >
-      View details
-    </Button>
-  );
+// 历史卡片整体可点击并支持键盘打开；按钮、链接、表单控件和 details 展开区域保留自身交互。
+function historyCardBehavior(onOpen?: () => void): {
+  role?: "button";
+  tabIndex?: number;
+  onClick?: (event: MouseEvent<HTMLDivElement>) => void;
+  onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+} {
+  if (!onOpen) return {};
+  return {
+    role: "button",
+    tabIndex: 0,
+    onClick: (event) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest("button, a, input, textarea, select, summary, details, [role='link']")) return;
+      onOpen();
+    },
+    onKeyDown: (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      if (event.target !== event.currentTarget) return;
+      event.preventDefault();
+      onOpen();
+    },
+  };
 }
 
 function QuestionInbox({

@@ -6,6 +6,29 @@ import { describe, expect, it, vi } from "vitest";
 import { InboxHistoryApprovalDialog, InboxInteractionModal, InboxManualApprovalDialog } from "./InboxInteractionModal";
 import { InboxInteraction } from "./inboxPresentation";
 import type { NavbarInboxContentProps } from "./NavbarInbox";
+import { listPiApprovalHistory } from "./api";
+
+const piApprovalHistoryItem = vi.hoisted(() => ({
+  id: "pia_1",
+  sessionId: "s1",
+  tool: "bash" as const,
+  path: "/workspace/app/script.sh",
+  command: "npm run deploy",
+  decision: "session" as const,
+  decisionSource: "user" as const,
+  status: "succeeded" as const,
+  requestedAt: "2026-01-01T00:00:01.000Z",
+  decidedAt: "2026-01-01T00:00:02.000Z",
+}));
+
+// Pi 审批的命令和路径不存浏览器，弹窗打开时从 Agent 审批历史按需读取。
+vi.mock("./api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./api")>();
+  return {
+    ...actual,
+    listPiApprovalHistory: vi.fn().mockResolvedValue({ items: [piApprovalHistoryItem], offset: 0, total: 1 }),
+  };
+});
 
 describe("InboxInteractionModal", () => {
   const interaction = { kind: "permission" as const, item: { id: "p1", deviceId: "d1", projectPath: "/p", sessionID: "s1", title: "Approve", createdAt: 1 } };
@@ -287,11 +310,11 @@ describe("InboxHistoryApprovalDialog", () => {
     expect(screen.queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();
   });
 
-  it("shows the Pi approval summary without action buttons", () => {
+  it("shows the fetched Pi approval command and path read-only", async () => {
     render(
       <MantineProvider>
         <InboxHistoryApprovalDialog
-          entry={{ id: "pi-approval:pia_1", kind: "pi-approval", item: { deviceId: "d1", sessionId: "s1", tool: "bash" }, response: "session", respondedAt: 4 }}
+          entry={{ id: "pi-approval:pia_1", kind: "pi-approval", item: { deviceId: "d1", sessionId: "s1", tool: "bash" }, response: "session", respondedAt: Date.parse("2026-01-01T00:00:02.000Z") }}
           inboxProps={inboxProps}
           onClose={vi.fn()}
         />
@@ -300,7 +323,25 @@ describe("InboxHistoryApprovalDialog", () => {
 
     expect(screen.getAllByText("Pi requests tool approval").length).toBeGreaterThan(0);
     expect(screen.getByText("Allowed for session")).toBeInTheDocument();
+    expect(await screen.findByText("npm run deploy")).toBeInTheDocument();
+    expect(screen.getByText("/workspace/app/script.sh")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
+  });
+
+  it("notes when the original Pi approval details are unavailable", async () => {
+    vi.mocked(listPiApprovalHistory).mockResolvedValueOnce({ items: [], offset: 0, total: 0 });
+    render(
+      <MantineProvider>
+        <InboxHistoryApprovalDialog
+          entry={{ id: "pi-approval:pia_2", kind: "pi-approval", item: { deviceId: "d1", sessionId: "s1", tool: "bash" }, response: "reject", respondedAt: Date.parse("2026-01-01T00:00:20.000Z") }}
+          inboxProps={inboxProps}
+          onClose={vi.fn()}
+        />
+      </MantineProvider>,
+    );
+
+    expect(await screen.findByText("The original command and path are unavailable.")).toBeInTheDocument();
+    expect(screen.queryByText("npm run deploy")).not.toBeInTheDocument();
   });
 
   it("closes from the footer button", async () => {

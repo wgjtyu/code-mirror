@@ -1,6 +1,6 @@
 import { InboxHistoryItem, PendingPermission, PendingPiApproval, PendingQuestion } from "./store";
 import { canOperate, effectiveAccessRole, AccessRole } from "./accessRoles";
-import { Device, ProjectResource, SessionResource } from "./api";
+import { Device, PiApprovalHistoryItem, ProjectResource, SessionResource } from "./api";
 import { interactionCompositeKey, interactionCompositeKeyForItem } from "./interactionIdentity";
 
 export type InboxInteractionKind = "permission" | "pi-approval" | "question";
@@ -192,4 +192,29 @@ export function historySettlement(entry: InboxHistoryItem): InboxHistorySettleme
   if (entry.response === "always") return { label: "Always allowed", rejected: false, respondedAt: entry.respondedAt };
   if (entry.response === "session") return { label: "Allowed for session", rejected: false, respondedAt: entry.respondedAt };
   return { label: "Rejected", rejected: true, respondedAt: entry.respondedAt };
+}
+
+// 审批历史匹配的时间窗口：本地记录时间与 Agent 判定时间的时钟偏差应在此范围内。
+const PI_APPROVAL_MATCH_WINDOW_MS = 10 * 60 * 1000;
+
+// 将 Inbox 历史记录与 Agent 审批历史匹配：同一工具、同一结论，且判定时间
+// 与本地记录时间最接近。超出窗口或时间无效时不匹配，避免串到另一次审批。
+export function matchPiApprovalHistory(
+  items: readonly PiApprovalHistoryItem[],
+  entry: Extract<InboxHistoryItem, { kind: "pi-approval" }>,
+): PiApprovalHistoryItem | null {
+  let best: PiApprovalHistoryItem | null = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const item of items) {
+    if (item.tool !== entry.item.tool || item.decision !== entry.response) continue;
+    const decidedAt = item.decidedAt ? Date.parse(item.decidedAt) : Number.NaN;
+    if (!Number.isFinite(decidedAt)) continue;
+    const distance = Math.abs(decidedAt - entry.respondedAt);
+    if (distance > PI_APPROVAL_MATCH_WINDOW_MS) continue;
+    if (distance < bestDistance) {
+      best = item;
+      bestDistance = distance;
+    }
+  }
+  return best;
 }
