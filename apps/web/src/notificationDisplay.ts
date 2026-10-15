@@ -67,7 +67,7 @@ function notificationKind(title: string, sourceKey: string | undefined): Notific
 }
 
 // Inbox 交互通知（opencode 审批、opencode 提问、Pi 审批）只在 Inbox 处理，
-// 不进入通知中心历史；Cloud 写入保留，用于触发推送（ADR-0090）。
+// 不进入通知中心历史；Cloud 写入保留，用于触发推送（ADR-0091）。
 export function isInboxInteractionNotification(item: Pick<NotificationHistoryItem, "title" | "sourceKey">): boolean {
     const kind = notificationKind(item.title, item.sourceKey);
     return kind === "permission" || kind === "question" || kind === "pi-approval";
