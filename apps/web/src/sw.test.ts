@@ -13,8 +13,9 @@ describe("apps/web/public/sw.js", () => {
     expect(SW_SOURCE).toMatch(/addEventListener\(\s*['"]notificationclick['"]/);
   });
 
-  it("strictly validates the push payload shape and only displays for task:* source keys", () => {
-    expect(SW_SOURCE).toMatch(/payload\.sourceKey\.startsWith\(SOURCE_PREFIX\)/);
+  it("strictly validates the push payload shape and only displays for trusted source key prefixes", () => {
+    expect(SW_SOURCE).toMatch(/SOURCE_PREFIXES\.some\(\(prefix\)\s*=>\s*payload\.sourceKey\.startsWith\(prefix\)\)/);
+    expect(SW_SOURCE).toMatch(/const SOURCE_PREFIXES = \["task:", "opencode:", "pi:"\]/);
     expect(SW_SOURCE).toMatch(/payload\.v\s*!==\s*PUSH_VERSION/);
     expect(SW_SOURCE).toMatch(/typeof payload\.notificationId\s*!==\s*["']string["']/);
     expect(SW_SOURCE).toMatch(/typeof payload\.title\s*!==\s*["']string["']/);

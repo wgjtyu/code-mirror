@@ -188,7 +188,7 @@ Set `code_mirror_stun_enabled=false` to stop and disable `coturn.service` and re
 
 ## Optional Idle Web Push (VAPID)
 
-Cloud can send Web Push notifications when a task the user started through Cloud with `prompt_async` reaches idle, so an installed Web application receives the completion even when its page is suspended or closed. The feature is opt-in and requires a VAPID key pair plus a subscriber contact. All three values must be supplied together; the playbook and Cloud both reject a partial set, so Web Push either runs with a working signing setup or stays disabled.
+Cloud can send Web Push notifications when a task the user started through Cloud with `prompt_async` reaches idle, so an installed Web application receives the completion even when its page is suspended or closed. The same browser channel also delivers interaction notifications (OpenCode permission requests and questions, and Pi approvals) even when no page is open; interaction pushes are exempt from the per-device suppression rule below. The feature is opt-in and requires a VAPID key pair plus a subscriber contact. All three values must be supplied together; the playbook and Cloud both reject a partial set, so Web Push either runs with a working signing setup or stays disabled.
 
 Supply these inventory or Ansible Vault variables (documented in `deploy/hosts.ini.example`):
 
@@ -220,11 +220,11 @@ Rotation is a new key pair plus a redeploy: update all three variables (keep the
 
 ### Verification
 
-After deployment, confirm the summary line reports idle Web Push enabled and Cloud started cleanly. In the Web UI, enable push notifications in Settings (the "Push idle notifications" panel); this requires the browser notification permission and, on iOS/iPadOS, an installed home-screen app (below). Then start a task from Cloud and let it run to idle while the page is closed or suspended. The completion should arrive as a native notification via the push-only service worker. Cloud's durable notification history remains authoritative regardless of whether any device displays a native notification.
+After deployment, confirm the summary line reports idle Web Push enabled and Cloud started cleanly. In the Web UI, enable push notifications in Settings (the "Push notifications" panel); this requires the browser notification permission and, on iOS/iPadOS, an installed home-screen app (below). Then start a task from Cloud and let it run to idle while the page is closed or suspended. The completion should arrive as a native notification via the push-only service worker. An approval or question raised while the page is closed should arrive the same way. Cloud's durable notification history remains authoritative regardless of whether any device displays a native notification.
 
 ### Per-device suppression of unopened pushes
 
-Each Web Push subscription (one device or session) pauses its future native pushes after three distinct task-idle notifications have been accepted by the push service without later visible, authenticated PWA activity. A push-service `2xx` is only acceptance, never proof that the device displayed or opened the notification. Opening or foregrounding the bound PWA resets only that device's counter and resumes its future pushes; other subscriptions are unaffected.
+Each Web Push subscription (one device or session) pauses its future native idle pushes after three distinct task-idle notifications have been accepted by the push service without later visible, authenticated PWA activity. Interaction pushes (approvals and questions) are exempt; they neither advance the counter nor stop while it is saturated, because they require user action. A push-service `2xx` is only acceptance, never proof that the device displayed or opened the notification. Opening or foregrounding the bound PWA resets only that device's counter and resumes its future idle pushes; other subscriptions are unaffected.
 
 Suppressed and old native pushes are not replayed: older pending rows are discarded on activity, and a suppressed subscription creates no new pending row. The durable Cloud notification history remains available the whole time and is authoritative; the visible client reconciles it through the HTTP snapshot plus SSE invalidation stream, not over WSS. See ADR-0040 for the threshold, reset, and failure semantics.
 

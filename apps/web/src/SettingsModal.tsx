@@ -161,7 +161,7 @@ export function SettingsModal({
               {notificationPermission === "granted" && <Badge color="green" variant="light">browser notifications allowed</Badge>}
             </Stack>
             <Stack gap="xs">
-              <Title order={3} size="h5">Push idle notifications</Title>
+              <Title order={3} size="h5">Push notifications</Title>
               {webPushStatus.state === "subscribed" && (
                 <Group gap="xs" align="center">
                   <Badge color="green" variant="light">Push notifications enabled</Badge>
@@ -170,7 +170,7 @@ export function SettingsModal({
               )}
               {webPushStatus.state === "default" && (
                 <Stack gap={6}>
-                  <Text size="sm" c="dimmed">Receive a notification when a watched task reaches idle, even when this page is closed.</Text>
+                  <Text size="sm" c="dimmed">Receive notifications for task completions, approvals, and questions, even when this page is closed.</Text>
                   <Button variant="light" onClick={onWebPushSubscribe}>Enable push</Button>
                 </Stack>
               )}

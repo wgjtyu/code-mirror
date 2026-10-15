@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -187,7 +188,7 @@ func TestServerChanInteractionNotificationPreservesClientRow(t *testing.T) {
 	// A page posts the same interaction first. Cloud must keep that row and
 	// must not enqueue a second push.
 	sourceKey := interactionPushSourceKey(interactionPushCompositeKey("opencode", device.ID, "", "ses_1", "permission", "per_1"))
-	if _, created, _, err := server.notifications.create(admin.ID, createNotificationRequest{SourceKey: sourceKey, Kind: "warning", Title: "opencode needs approval", Message: "page row", Color: "orange"}); err != nil || !created {
+	if _, created, _, err := server.notifications.create(admin.ID, createNotificationRequest{SourceKey: sourceKey, Kind: "warning", Title: "opencode needs approval", Message: "page row", Color: "orange"}, createNotificationOptions{}); err != nil || !created {
 		t.Fatalf("client notification create = %v created=%t", err, created)
 	}
 	coordinator.handleEnvelope(accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionOpencode}, newServerChanInteractionEnvelope(t, "permission.asked", "permission", "per_1", "ses_1"))
@@ -477,5 +478,143 @@ func TestServerChanInteractionReleasesDisabledSources(t *testing.T) {
 	coordinator = primeServerChanInteractionScopes(t, server)
 	if sources := coordinator.currentScopes().sources; len(sources) != 0 {
 		t.Fatalf("sources after disable = %#v", sources)
+	}
+}
+
+// TestInteractionPushObservesWebPushOnlyUsers pins ADR-0083: a user whose only
+// push channel is a browser subscription must be observed, and the interaction
+// notification must enqueue one Web Push outbox row per subscription with the
+// interaction kind and no initiating watch.
+func TestInteractionPushObservesWebPushOnlyUsers(t *testing.T) {
+	config := vapidConfig(t)
+	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
+	server := NewServer(config)
+	stopServerChanDispatcherForTest(t, server)
+	stopDispatcherForTest(t, server)
+	cookie := login(t, server)
+	admin := currentUser(t, server, cookie)
+	device := createDeviceForTestBackend(t, server, cookie, "opencode", string(protocol.BackendKindOpencode)).Device
+	seedDispatchedSubscription(t, server, admin, cookie.Value, "https://push.example.com/sub/interaction")
+
+	userIDs, err := server.interactionObservedUserIDs()
+	if err != nil || len(userIDs) != 1 || userIDs[0] != admin.ID {
+		t.Fatalf("observed users = %#v err=%v", userIDs, err)
+	}
+	coordinator := primeServerChanInteractionScopes(t, server)
+	key := accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionOpencode}
+	if !coordinator.currentScopes().sources[key] {
+		t.Fatalf("web push only source missing: %#v", coordinator.currentScopes().sources)
+	}
+
+	coordinator.handleEnvelope(key, newServerChanInteractionEnvelope(t, "permission.asked", "permission", "per_1", "ses_1"))
+
+	notifications := serverChanNotifications(t, server, admin.ID)
+	if len(notifications) != 1 {
+		t.Fatalf("notifications = %#v", notifications)
+	}
+	var kind, watchID, sourceKey string
+	if err := server.pushDB.QueryRow("SELECT kind, watch_id, substr(payload_json, instr(payload_json, '\"sourceKey\"')) FROM push_outbox WHERE user_id = ?", admin.ID).Scan(&kind, &watchID, &sourceKey); err != nil {
+		t.Fatalf("read web push outbox: %v", err)
+	}
+	if kind != pushOutboxKindInteraction || watchID != "" {
+		t.Fatalf("outbox kind=%q watch=%q", kind, watchID)
+	}
+	if !strings.Contains(sourceKey, notifications[0].SourceKey) {
+		t.Fatalf("payload sourceKey = %q, want %q", sourceKey, notifications[0].SourceKey)
+	}
+	if count := serverChanOutboxCount(t, server, admin.ID); count != 0 {
+		t.Fatalf("serverchan outbox rows = %d, want 0", count)
+	}
+}
+
+// TestInteractionPushBypassesUnopenedSuppression pins ADR-0083 delivery: an
+// interaction row is delivered (and does not advance the counter) even when the
+// subscription is at the ADR-0040 suppression threshold, while an idle row for
+// the same subscription is still dropped.
+func TestInteractionPushBypassesUnopenedSuppression(t *testing.T) {
+	config := vapidConfig(t)
+	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
+	server := NewServer(config)
+	stopServerChanDispatcherForTest(t, server)
+	stopDispatcherForTest(t, server)
+	cookie := login(t, server)
+	admin := currentUser(t, server, cookie)
+	subscription := seedDispatchedSubscription(t, server, admin, cookie.Value, "https://push.example.com/sub/suppressed")
+	if _, err := server.pushDB.Exec("UPDATE web_push_subscriptions SET accepted_since_last_activity = ? WHERE id = ?", pushSuppressionThreshold, subscription.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// An idle completion enqueued while suppressed must never reach the sender.
+	idleID := insertOutboxEntry(t, server, subscription, admin)
+	// An interaction notification enqueues its own row with the interaction
+	// kind, independent of the initiating session.
+	notification, created, _, err := server.notifications.create(admin.ID, createNotificationRequest{
+		SourceKey: "opencode:dev_abc123:ses_1:permission:per_1",
+		Kind:      "warning",
+		Title:     "opencode needs approval",
+		Message:   "Session ses_1: Bash command needs approval.",
+	}, createNotificationOptions{interactionWebPush: true})
+	if err != nil || !created {
+		t.Fatalf("interaction notification = %v created=%t", err, created)
+	}
+
+	sends := 0
+	server.pushDispatcher.sender = pushSenderFunc(func(context.Context, pushSubscription, pushOutboxEntry) (int, error) {
+		sends++
+		return http.StatusCreated, nil
+	})
+	server.pushDispatcher.dispatchOnce()
+
+	if sends != 1 {
+		t.Fatalf("sender calls = %d, want 1 (interaction only)", sends)
+	}
+	var idleCount int
+	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE id = ?", idleID).Scan(&idleCount); err != nil || idleCount != 0 {
+		t.Fatalf("suppressed idle row count = %d err=%v", idleCount, err)
+	}
+	var interactionID string
+	if err := server.pushDB.QueryRow("SELECT id FROM push_outbox WHERE notification_id = ?", notification.ID).Scan(&interactionID); err != nil {
+		t.Fatalf("interaction outbox gone: %v", err)
+	}
+	if state := outboxState(t, server, interactionID); state != string(pushOutboxDelivered) {
+		t.Fatalf("interaction state = %q", state)
+	}
+	var accepted int
+	if err := server.pushDB.QueryRow("SELECT accepted_since_last_activity FROM web_push_subscriptions WHERE id = ?", subscription.ID).Scan(&accepted); err != nil {
+		t.Fatal(err)
+	}
+	if accepted != pushSuppressionThreshold {
+		t.Fatalf("accepted counter = %d, want %d", accepted, pushSuppressionThreshold)
+	}
+}
+
+// TestInteractionPushEnqueuesFromClientNotificationAPI pins ADR-0083 for the
+// page-wins-the-race path: an interaction notification posted by an open page
+// must still enqueue Web Push rows, so other subscribed browsers and phones get
+// the same event. Non-interaction Cloud keys stay out of Web Push.
+func TestInteractionPushEnqueuesFromClientNotificationAPI(t *testing.T) {
+	config := vapidConfig(t)
+	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
+	server := NewServer(config)
+	stopServerChanDispatcherForTest(t, server)
+	stopDispatcherForTest(t, server)
+	cookie := login(t, server)
+	admin := currentUser(t, server, cookie)
+	seedDispatchedSubscription(t, server, admin, cookie.Value, "https://push.example.com/sub/client")
+
+	createTestNotification(t, server, cookie, "opencode:dev_1:ses_1:permission:per_1")
+	var kind string
+	if err := server.pushDB.QueryRow("SELECT kind FROM push_outbox WHERE user_id = ?", admin.ID).Scan(&kind); err != nil {
+		t.Fatalf("client interaction outbox: %v", err)
+	}
+	if kind != pushOutboxKindInteraction {
+		t.Fatalf("client interaction kind = %q", kind)
+	}
+
+	// Share and restart notifications still use only the durable history.
+	createTestNotification(t, server, cookie, "share:bundle_1")
+	var count int
+	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE user_id = ?", admin.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("outbox rows = %d err=%v, want 1", count, err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -32,6 +33,11 @@ const (
 	pushTopicMaxLength       = 32
 	pushIdleTopicPrefix      = "task:"
 	pushEndpointPrefixLength = 24
+	// push_outbox.kind values: idle completion rows keep the ADR-0040
+	// unopened-PWA suppression rule, interaction rows are always delivered
+	// (ADR-0083).
+	pushOutboxKindIdle        = "idle"
+	pushOutboxKindInteraction = "interaction"
 	// pushSuppressionThreshold is the number of accepted deliveries (push
 	// service 2xx whose pending outbox row atomically became delivered) that a
 	// subscription may accumulate since its last foreground activity
@@ -93,6 +99,7 @@ type pushOutboxEntry struct {
 	AuthSessionID  string
 	EndpointPrefix string
 	Topic          string
+	Kind           string
 	PayloadJSON    string
 	TTLSeconds     int
 	AttemptCount   int
@@ -297,7 +304,7 @@ func (d *pushDispatcher) dispatchOnce() {
 	}
 	now := time.Now().UTC()
 	nowText := now.Format(time.RFC3339Nano)
-	rows, err := d.server.pushDB.Query(`SELECT o.id, o.notification_id, o.user_id, o.subscription_id, o.watch_id, o.auth_session_token, o.endpoint_prefix, o.topic, o.payload_json, o.ttl_seconds, o.attempt_count, o.next_attempt_at, o.state, o.last_status, COALESCE(o.last_error, ''), o.created_at, o.updated_at, s.endpoint, s.p256dh_key, s.auth_key
+	rows, err := d.server.pushDB.Query(`SELECT o.id, o.notification_id, o.user_id, o.subscription_id, o.watch_id, o.auth_session_token, o.endpoint_prefix, o.topic, o.kind, o.payload_json, o.ttl_seconds, o.attempt_count, o.next_attempt_at, o.state, o.last_status, COALESCE(o.last_error, ''), o.created_at, o.updated_at, s.endpoint, s.p256dh_key, s.auth_key
 FROM push_outbox o
 JOIN web_push_subscriptions s ON s.id = o.subscription_id AND o.user_id = s.user_id AND o.auth_session_token = s.auth_session_token
 JOIN auth_sessions a ON a.token = s.auth_session_token AND a.user_id = s.user_id
@@ -319,7 +326,7 @@ ORDER BY o.next_attempt_at LIMIT 32`, string(pushOutboxPending), nowText, nowTex
 		var lastStatus sql.NullInt64
 		var attemptCount int
 		var nextAttemptAt, createdAt, updatedAt string
-		if err := rows.Scan(&joined.entry.ID, &joined.entry.NotificationID, &joined.entry.UserID, &joined.entry.SubscriptionID, &joined.entry.WatchID, &joined.entry.AuthSessionID, &joined.entry.EndpointPrefix, &joined.entry.Topic, &joined.entry.PayloadJSON, &joined.entry.TTLSeconds, &attemptCount, &nextAttemptAt, &joined.entry.State, &lastStatus, &joined.entry.LastError, &createdAt, &updatedAt, &joined.subscription.Endpoint, &joined.subscription.P256DHKey, &joined.subscription.AuthKey); err != nil {
+		if err := rows.Scan(&joined.entry.ID, &joined.entry.NotificationID, &joined.entry.UserID, &joined.entry.SubscriptionID, &joined.entry.WatchID, &joined.entry.AuthSessionID, &joined.entry.EndpointPrefix, &joined.entry.Topic, &joined.entry.Kind, &joined.entry.PayloadJSON, &joined.entry.TTLSeconds, &attemptCount, &nextAttemptAt, &joined.entry.State, &lastStatus, &joined.entry.LastError, &createdAt, &updatedAt, &joined.subscription.Endpoint, &joined.subscription.P256DHKey, &joined.subscription.AuthKey); err != nil {
 			zap.L().Warn("push dispatcher could not scan outbox row", zap.Error(err))
 			continue
 		}
@@ -413,9 +420,13 @@ WHERE o.id = ? AND o.state = ? AND a.expires_at > ? AND (s.expiration_time IS NU
 	// invoking the sender. Such rows exist only for completions enqueued while
 	// the subscription was still under the threshold (or rows that survived a
 	// race); the authoritative record is the durable notification history, which
-	// the visible client reconciles over HTTP plus SSE.
-	if subscription.AcceptedSinceLastActivity >= pushSuppressionThreshold {
-		_, _ = s.pushDB.Exec("DELETE FROM push_outbox WHERE subscription_id = ? AND state = ?", subscription.ID, string(pushOutboxPending))
+	// the visible client reconciles over HTTP plus SSE. Interaction pushes are
+	// exempt from the cutoff (ADR-0083): they require user action and stay
+	// deliverable while the idle counter is saturated.
+	if entry.Kind != pushOutboxKindInteraction && subscription.AcceptedSinceLastActivity >= pushSuppressionThreshold {
+		// Only idle rows are cancelled. Interaction rows stay deliverable while
+		// the counter is saturated (ADR-0083).
+		_, _ = s.pushDB.Exec("DELETE FROM push_outbox WHERE subscription_id = ? AND state = ? AND kind = ?", subscription.ID, string(pushOutboxPending), pushOutboxKindIdle)
 		return pushSubscription{}, false
 	}
 	return subscription, true
@@ -505,17 +516,22 @@ func (d *pushDispatcher) recordSuccessfulDelivery(entry pushOutboxEntry, attempt
 		"pushdlv_"+token[:16], entry.ID, attempt, nullableIntFromInt(status), boolToInt(true), string(pushOutcomeSuccess), now, message); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE web_push_subscriptions SET accepted_since_last_activity = MIN(accepted_since_last_activity + 1, ?), updated_at = ? WHERE id = ?`,
-		pushSuppressionThreshold, now, entry.SubscriptionID); err != nil {
-		return err
-	}
-	var count int
-	if err := tx.QueryRow("SELECT accepted_since_last_activity FROM web_push_subscriptions WHERE id = ?", entry.SubscriptionID).Scan(&count); err != nil {
-		return err
-	}
-	if count >= pushSuppressionThreshold {
-		if _, err := tx.Exec("DELETE FROM push_outbox WHERE subscription_id = ? AND state = ? AND id != ?", entry.SubscriptionID, string(pushOutboxPending), entry.ID); err != nil {
+	// Interaction deliveries are exempt from the ADR-0040 counter (ADR-0083):
+	// they keep their durable history but neither advance the idle cutoff nor
+	// cancel other pending rows.
+	if entry.Kind != pushOutboxKindInteraction {
+		if _, err := tx.Exec(`UPDATE web_push_subscriptions SET accepted_since_last_activity = MIN(accepted_since_last_activity + 1, ?), updated_at = ? WHERE id = ?`,
+			pushSuppressionThreshold, now, entry.SubscriptionID); err != nil {
 			return err
+		}
+		var count int
+		if err := tx.QueryRow("SELECT accepted_since_last_activity FROM web_push_subscriptions WHERE id = ?", entry.SubscriptionID).Scan(&count); err != nil {
+			return err
+		}
+		if count >= pushSuppressionThreshold {
+			if _, err := tx.Exec("DELETE FROM push_outbox WHERE subscription_id = ? AND state = ? AND kind = ? AND id != ?", entry.SubscriptionID, string(pushOutboxPending), pushOutboxKindIdle, entry.ID); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -1035,6 +1051,70 @@ func pushTopicFromSourceKey(sourceKey string) string {
 	return encoded[:pushTopicMaxLength]
 }
 
+// isInteractionNotificationSourceKey reports whether a notification carries an
+// interaction identity (OpenCode permission or question, Pi approval) instead
+// of a Cloud completion key. Interaction notifications are the Web Push class
+// added by ADR-0083.
+func isInteractionNotificationSourceKey(sourceKey string) bool {
+	return strings.HasPrefix(sourceKey, "opencode:") || strings.HasPrefix(sourceKey, "pi:")
+}
+
+// enqueueInteractionOutboxTx snapshots an interaction notification into the Web
+// Push outbox for every subscription of the user, independent of an initiating
+// browser session (ADR-0083). Each row carries its subscription's own auth
+// session token so delivery still revalidates that session. Interaction rows
+// bypass the ADR-0040 suppression rule and do not advance its counter.
+func enqueueInteractionOutboxTx(tx *sql.Tx, userID string, notification Notification) ([]string, error) {
+	if tx == nil {
+		return nil, errors.New("push outbox unavailable")
+	}
+	rows, err := tx.Query(`SELECT id, auth_session_token, endpoint_prefix FROM web_push_subscriptions WHERE user_id = ? ORDER BY created_at`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type subscriptionRow struct {
+		ID            string
+		AuthSessionID string
+		EndpointPref  string
+	}
+	subscriptions := make([]subscriptionRow, 0)
+	for rows.Next() {
+		var row subscriptionRow
+		if err := rows.Scan(&row.ID, &row.AuthSessionID, &row.EndpointPref); err != nil {
+			return nil, err
+		}
+		subscriptions = append(subscriptions, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(subscriptions) == 0 {
+		return nil, nil
+	}
+	payload := pushPayloadFromNotification(notification)
+	payloadJSON, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	topic := pushTopicFromSourceKey(notification.SourceKey)
+	ids := make([]string, 0, len(subscriptions))
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, subscription := range subscriptions {
+		token, err := randomToken()
+		if err != nil {
+			return nil, err
+		}
+		outboxID := "pushout_" + token[:16]
+		if _, err := tx.Exec(`INSERT INTO push_outbox (id, notification_id, user_id, subscription_id, watch_id, auth_session_token, endpoint_prefix, topic, kind, payload_json, ttl_seconds, attempt_count, next_attempt_at, state, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+			outboxID, notification.ID, userID, subscription.ID, subscription.AuthSessionID, subscription.EndpointPref, topic, pushOutboxKindInteraction, string(payloadJSON), pushOutboxTTLSeconds, now, string(pushOutboxPending), now, now); err != nil {
+			return nil, err
+		}
+		ids = append(ids, outboxID)
+	}
+	return ids, nil
+}
+
 func validatePushSubscriptionRequest(request pushSubscriptionRequest) error {
 	endpoint := strings.TrimSpace(request.Endpoint)
 	if endpoint == "" {
@@ -1131,6 +1211,9 @@ func (s *Server) handlePutPushSubscription(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusServiceUnavailable, "push_subscription_unavailable", "could not store push subscription")
 		return
 	}
+	// A new subscription changes which upstream streams Cloud observes
+	// (ADR-0083).
+	s.wakeInteractionObserver()
 	writeJSON(w, http.StatusOK, pushSubscriptionResponse{OK: true})
 }
 
@@ -1171,6 +1254,7 @@ func (s *Server) handleDeletePushSubscription(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusServiceUnavailable, "push_subscription_unavailable", "could not delete push subscription")
 		return
 	}
+	s.wakeInteractionObserver()
 	writeJSON(w, http.StatusOK, pushSubscriptionDeleteResponse{Deleted: true})
 }
 
@@ -1441,7 +1525,11 @@ func (s *Server) invalidateSessionAndPush(token string) bool {
 			return false
 		}
 	}
-	return tx.Commit() == nil
+	if err := tx.Commit(); err != nil {
+		return false
+	}
+	s.wakeInteractionObserver()
+	return true
 }
 
 // invalidateUserPushStateTx removes every push subscription, outbox row, and
@@ -1651,6 +1739,7 @@ func (s *Server) removeSubscriptionByID(entry pushOutboxEntry) {
 	if _, err := s.pushDB.Exec("DELETE FROM web_push_subscriptions WHERE id = ? AND user_id = ? AND auth_session_token = ?", entry.SubscriptionID, entry.UserID, entry.AuthSessionID); err != nil {
 		zap.L().Warn("could not remove invalid push subscription", zap.String("subscriptionID", entry.SubscriptionID), zap.Error(err))
 	}
+	s.wakeInteractionObserver()
 }
 
 type pushPayload struct {

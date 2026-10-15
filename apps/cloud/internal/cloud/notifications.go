@@ -57,6 +57,14 @@ type createNotificationRequest struct {
 	Target    *notificationTarget `json:"target"`
 }
 
+// createNotificationOptions carries delivery decisions that never come from a
+// request body, so clients cannot widen their own delivery scope.
+type createNotificationOptions struct {
+	// interactionWebPush enqueues browser Web Push delivery for interaction
+	// notifications inside the same transaction (ADR-0083).
+	interactionWebPush bool
+}
+
 type notificationRevisionRequest struct {
 	ThroughRevision *int64 `json:"throughRevision"`
 }
@@ -153,7 +161,7 @@ func (s *notificationStore) revision(userID string) (int64, error) {
 	return revision, err
 }
 
-func (s *notificationStore) create(userID string, request createNotificationRequest) (Notification, bool, int64, error) {
+func (s *notificationStore) create(userID string, request createNotificationRequest, options createNotificationOptions) (Notification, bool, int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
@@ -161,7 +169,7 @@ func (s *notificationStore) create(userID string, request createNotificationRequ
 		return Notification{}, false, 0, err
 	}
 	defer tx.Rollback()
-	notification, created, revision, err := s.createTx(tx, userID, request)
+	notification, created, revision, err := s.createTx(tx, userID, request, options)
 	if err != nil {
 		return Notification{}, false, 0, err
 	}
@@ -182,7 +190,7 @@ func (s *notificationStore) create(userID string, request createNotificationRequ
 // transaction. Callers that need to bundle the notification with additional
 // state (for example the idle Web Push outbox) pass an open transaction here so
 // the notification, revision bump, collapse, and outbox row commit together.
-func (s *notificationStore) createTx(tx *sql.Tx, userID string, request createNotificationRequest) (Notification, bool, int64, error) {
+func (s *notificationStore) createTx(tx *sql.Tx, userID string, request createNotificationRequest, options createNotificationOptions) (Notification, bool, int64, error) {
 	if s.db == nil {
 		return Notification{}, false, 0, errors.New("notifications unavailable")
 	}
@@ -232,6 +240,13 @@ SELECT id FROM notifications WHERE user_id = ? AND deleted_at IS NULL ORDER BY c
 	// (ADR-0082). Duplicate notifications never reach this point.
 	if _, err := enqueueServerChanTx(tx, userID, notification); err != nil {
 		return Notification{}, false, 0, err
+	}
+	// Interaction notifications also reach browser Web Push subscriptions,
+	// independent of any initiating session (ADR-0083).
+	if options.interactionWebPush && isInteractionNotificationSourceKey(notification.SourceKey) {
+		if _, err := enqueueInteractionOutboxTx(tx, userID, notification); err != nil {
+			return Notification{}, false, 0, err
+		}
 	}
 	return notification, true, revision, nil
 }
@@ -409,7 +424,7 @@ func (s *Server) handleCreateNotification(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid_notification", "invalid notification request")
 		return
 	}
-	notification, created, revision, err := s.notifications.create(user.ID, request)
+	notification, created, revision, err := s.notifications.create(user.ID, request, createNotificationOptions{interactionWebPush: s.config.WebPushEnabled()})
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "notifications_unavailable", "notifications are temporarily unavailable")
 		return
@@ -417,6 +432,7 @@ func (s *Server) handleCreateNotification(w http.ResponseWriter, r *http.Request
 	if created {
 		s.notificationEvents.publish(user.ID)
 		s.wakeServerChanDispatcher()
+		s.wakeDispatcher()
 	}
 	status := http.StatusOK
 	if created {

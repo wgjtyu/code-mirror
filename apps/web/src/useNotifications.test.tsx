@@ -148,7 +148,7 @@ describe("useNotifications", () => {
         resolveSessionTitle: () => "Fallback title",
         scrollMessagesToEnd: vi.fn(),
         sessionsRef: { current: [] },
-        isTaskPushActive: async () => true,
+        isPushSubscriptionActive: async () => true,
       }));
 
       await result.current.presentNotification({ sourceKey: "task:watch_1", kind: "success", title: "app / Build checkout flow is idle", message: "" });
@@ -178,7 +178,7 @@ describe("useNotifications", () => {
         resolveSessionTitle: () => "Fallback title",
         scrollMessagesToEnd: vi.fn(),
         sessionsRef: { current: [] },
-        isTaskPushActive: async () => false,
+        isPushSubscriptionActive: async () => false,
       }));
 
       await result.current.presentNotification({ sourceKey: "task:watch_1", kind: "success", title: "app / Build checkout flow is idle", message: "" });
@@ -207,13 +207,73 @@ describe("useNotifications", () => {
         resolveSessionTitle: () => "Fallback title",
         scrollMessagesToEnd: vi.fn(),
         sessionsRef: { current: [] },
-        isTaskPushActive: async () => true,
+        isPushSubscriptionActive: async () => true,
       }));
 
       await result.current.presentNotification({ sourceKey: "permission:dev_1:perm_1", kind: "warning", title: "opencode needs approval", message: "app: Approve deploy needs approval." });
 
       expect(NotificationMock.instances).toHaveLength(1);
       expect(NotificationMock.instances[0]?.options?.tag).toBeUndefined();
+    } finally {
+      NotificationMock.permission = originalPermission;
+    }
+  });
+
+  it("shows an interaction native notification with the stable source key tag when push is not active", async () => {
+    useWebStore.setState({ desktopNotificationsEnabled: true, soundAlertsEnabled: false });
+    const NotificationMock = window.Notification as unknown as {
+      instances: Array<{ title: string; options?: NotificationOptions & { renotify?: boolean } }>;
+      permission: NotificationPermission;
+    };
+    const originalPermission = NotificationMock.permission;
+    NotificationMock.instances = [];
+    NotificationMock.permission = "granted";
+    try {
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      const { result } = renderHook(() => useNotifications({
+        notifiedPermissionIdsRef: { current: new Set() },
+        notifiedQuestionIdsRef: { current: new Set() },
+        resolveNotificationContext: () => ({ projectName: "app" }),
+        resolveSessionTitle: () => "Fallback title",
+        scrollMessagesToEnd: vi.fn(),
+        sessionsRef: { current: [] },
+        isPushSubscriptionActive: async () => false,
+      }));
+
+      await result.current.presentNotification({ sourceKey: "opencode:dev_1:ses_1:permission:per_1", kind: "warning", title: "opencode needs approval", message: "app: Approve deploy needs approval." });
+
+      expect(NotificationMock.instances).toHaveLength(1);
+      expect(NotificationMock.instances[0]?.options?.tag).toBe("opencode:dev_1:ses_1:permission:per_1");
+      expect(NotificationMock.instances[0]?.options?.renotify).toBe(false);
+    } finally {
+      NotificationMock.permission = originalPermission;
+    }
+  });
+
+  it("suppresses the interaction native notification while an active push subscription exists (ADR-0083)", async () => {
+    useWebStore.setState({ desktopNotificationsEnabled: true, soundAlertsEnabled: false });
+    const NotificationMock = window.Notification as unknown as { instances: Array<{ title: string; options?: NotificationOptions }>; permission: NotificationPermission };
+    const originalPermission = NotificationMock.permission;
+    NotificationMock.instances = [];
+    NotificationMock.permission = "granted";
+    try {
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      const { result } = renderHook(() => useNotifications({
+        notifiedPermissionIdsRef: { current: new Set() },
+        notifiedQuestionIdsRef: { current: new Set() },
+        resolveNotificationContext: () => ({ projectName: "app" }),
+        resolveSessionTitle: () => "Fallback title",
+        scrollMessagesToEnd: vi.fn(),
+        sessionsRef: { current: [] },
+        isPushSubscriptionActive: async () => true,
+      }));
+
+      await result.current.presentNotification({ sourceKey: "pi:dev_1:pi-approval:appr_1", kind: "warning", title: "Pi needs approval", message: "app: Pi wants to edit README.md." });
+
+      // The service worker owns the native notification; the page still shows
+      // its toast.
+      expect(NotificationMock.instances).toEqual([]);
+      expect(showNotification).toHaveBeenCalled();
     } finally {
       NotificationMock.permission = originalPermission;
     }

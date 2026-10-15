@@ -10,7 +10,7 @@ self.addEventListener("activate", (event) => {
 });
 
 const PUSH_VERSION = 1;
-const SOURCE_PREFIX = "task:";
+const SOURCE_PREFIXES = ["task:", "opencode:", "pi:"];
 
 function isVisibleClient(client) {
   if (!client || typeof client !== "object") return false;
@@ -61,7 +61,7 @@ function validatePushPayload(raw) {
   if (payload.v !== PUSH_VERSION) return null;
   if (typeof payload.notificationId !== "string" || !payload.notificationId) return null;
   if (typeof payload.sourceKey !== "string" || !payload.sourceKey) return null;
-  if (!payload.sourceKey.startsWith(SOURCE_PREFIX)) return null;
+  if (!SOURCE_PREFIXES.some((prefix) => payload.sourceKey.startsWith(prefix))) return null;
   if (typeof payload.title !== "string" || !payload.title) return null;
   if (typeof payload.body !== "string") return null;
   if (!isTrustedSameOriginPath(payload.url || "/notifications")) return null;

@@ -106,7 +106,7 @@ func TestNotificationCreateIsConcurrentAndDoesNotConsumeDuplicateRevisions(t *te
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			_, created, revision, err := server.notifications.create("usr_admin", request)
+			_, created, revision, err := server.notifications.create("usr_admin", request, createNotificationOptions{})
 			results <- struct {
 				created  bool
 				revision int64
@@ -184,17 +184,17 @@ func TestNotificationDeleteAndClearTombstonesSuppressReplays(t *testing.T) {
 
 func TestNotificationCreatePrunesExpiredTombstones(t *testing.T) {
 	server := notificationTestServer(t)
-	notification, created, _, err := server.notifications.create("usr_admin", createNotificationRequest{SourceKey: "expired:replay", Kind: "info", Title: "Old", Message: "one"})
+	notification, created, _, err := server.notifications.create("usr_admin", createNotificationRequest{SourceKey: "expired:replay", Kind: "info", Title: "Old", Message: "one"}, createNotificationOptions{})
 	if err != nil || !created {
 		t.Fatalf("create notification: created=%t err=%v", created, err)
 	}
 	if _, err := server.notifications.db.Exec("UPDATE notifications SET deleted_at = ? WHERE id = ?", time.Now().UTC().Add(-notificationTombstoneRetention-time.Second).Format(time.RFC3339Nano), notification.ID); err != nil {
 		t.Fatalf("age tombstone: %v", err)
 	}
-	if _, created, _, err := server.notifications.create("usr_admin", createNotificationRequest{SourceKey: "prune:trigger", Kind: "info", Title: "Trigger", Message: "one"}); err != nil || !created {
+	if _, created, _, err := server.notifications.create("usr_admin", createNotificationRequest{SourceKey: "prune:trigger", Kind: "info", Title: "Trigger", Message: "one"}, createNotificationOptions{}); err != nil || !created {
 		t.Fatalf("trigger tombstone prune: created=%t err=%v", created, err)
 	}
-	if _, created, _, err := server.notifications.create("usr_admin", createNotificationRequest{SourceKey: "expired:replay", Kind: "info", Title: "New", Message: "two"}); err != nil || !created {
+	if _, created, _, err := server.notifications.create("usr_admin", createNotificationRequest{SourceKey: "expired:replay", Kind: "info", Title: "New", Message: "two"}, createNotificationOptions{}); err != nil || !created {
 		t.Fatalf("expected expired tombstone to be pruned: created=%t err=%v", created, err)
 	}
 }
@@ -329,7 +329,7 @@ func TestNotificationCreateConcurrentSameScopeCollapsesToOneActive(t *testing.T)
 		group.Add(1)
 		go func(request createNotificationRequest) {
 			defer group.Done()
-			_, created, revision, err := server.notifications.create("usr_admin", request)
+			_, created, revision, err := server.notifications.create("usr_admin", request, createNotificationOptions{})
 			results <- struct {
 				created  bool
 				revision int64

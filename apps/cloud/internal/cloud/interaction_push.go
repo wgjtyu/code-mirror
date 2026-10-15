@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -296,6 +297,31 @@ func (c *serverChanInteractionCoordinator) reconcile() {
 	}
 }
 
+// interactionObservedUserIDs lists every user with at least one enabled push
+// channel: a ServerChan³ phone push configuration (ADR-0082) or a browser Web
+// Push subscription (ADR-0083). Only these users need Cloud-side upstream
+// observers for interaction notifications. The union is safe against a user
+// present in both tables (OR semantics).
+func (s *Server) interactionObservedUserIDs() ([]string, error) {
+	if s == nil || s.pushDB == nil {
+		return nil, errors.New("push store unavailable")
+	}
+	rows, err := s.pushDB.Query(`SELECT user_id FROM serverchan_push_configs WHERE enabled = 1 UNION SELECT user_id FROM web_push_subscriptions ORDER BY user_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	userIDs := make([]string, 0)
+	for rows.Next() {
+		var userID string
+		if err := rows.Scan(&userID); err != nil {
+			return nil, err
+		}
+		userIDs = append(userIDs, userID)
+	}
+	return userIDs, rows.Err()
+}
+
 // buildScopes resolves the enabled users, their per-device interaction access,
 // and the upstream sources Cloud must observe. It runs on the reconcile
 // goroutine only, so event handling always reads a consistent snapshot.
@@ -307,9 +333,11 @@ func (c *serverChanInteractionCoordinator) buildScopes() *serverChanInteractionS
 	if c.server.serverChan == nil || c.server.auth == nil {
 		return result
 	}
-	enabledUserIDs, err := c.server.serverChan.enabledUserIDs()
+	// Observe for every user with an enabled push channel: ServerChan³ phone
+	// push (ADR-0082) or a browser Web Push subscription (ADR-0083).
+	enabledUserIDs, err := c.server.interactionObservedUserIDs()
 	if err != nil {
-		zap.L().Warn("serverchan interaction enabled users unavailable", zap.Error(err))
+		zap.L().Warn("interaction push observed users unavailable", zap.Error(err))
 		return result
 	}
 	if len(enabledUserIDs) == 0 {
@@ -809,7 +837,7 @@ func (c *serverChanInteractionCoordinator) createInteractionNotification(userID 
 		zap.L().Warn("serverchan interaction notification rejected", zap.String("sourceKey", request.SourceKey))
 		return
 	}
-	_, created, _, err := c.server.notifications.create(userID, request)
+	_, created, _, err := c.server.notifications.create(userID, request, createNotificationOptions{interactionWebPush: c.server.config.WebPushEnabled()})
 	if err != nil {
 		zap.L().Warn("serverchan interaction notification failed", zap.String("userID", userID), zap.Error(err))
 		return
@@ -817,6 +845,7 @@ func (c *serverChanInteractionCoordinator) createInteractionNotification(userID 
 	if created {
 		c.server.notificationEvents.publish(userID)
 		c.server.wakeServerChanDispatcher()
+		c.server.wakeDispatcher()
 	}
 }
 

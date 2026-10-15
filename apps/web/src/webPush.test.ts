@@ -27,8 +27,15 @@ describe("validatePushPayload", () => {
     expect(validatePushPayload({ v: 99, notificationId: "n", sourceKey: "task:x", title: "t", body: "", url: "/" })).toBeNull();
   });
 
-  it("rejects payloads with non-task source keys", () => {
+  it("rejects payloads with untrusted source keys", () => {
     expect(validatePushPayload({ v: PUSH_VERSION, notificationId: "n", sourceKey: "permission:x", title: "t", body: "", url: "/" })).toBeNull();
+    expect(validatePushPayload({ v: PUSH_VERSION, notificationId: "n", sourceKey: "share:x", title: "t", body: "", url: "/" })).toBeNull();
+  });
+
+  it("accepts interaction source keys (ADR-0083)", () => {
+    for (const sourceKey of ["opencode:dev_1:ses_1:permission:per_1", "pi:dev_1:pi-approval:appr_1"]) {
+      expect(validatePushPayload({ v: PUSH_VERSION, notificationId: "n", sourceKey, title: "t", body: "", url: "/" })).toMatchObject({ sourceKey });
+    }
   });
 
   it("rejects payloads with empty title or notificationId", () => {

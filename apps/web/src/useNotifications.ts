@@ -14,7 +14,7 @@ export function useNotifications({
   openNotificationTarget,
   scrollMessagesToEnd,
   sessionsRef,
-  isTaskPushActive,
+  isPushSubscriptionActive,
   createCloudNotification,
 }: {
   notifiedPermissionIdsRef: RefObject<Set<string>>;
@@ -24,7 +24,7 @@ export function useNotifications({
   openNotificationTarget?: (target: NotificationTarget) => void;
   scrollMessagesToEnd: () => void;
   sessionsRef: RefObject<Session[]>;
-  isTaskPushActive?: () => Promise<boolean>;
+  isPushSubscriptionActive?: () => Promise<boolean>;
   createCloudNotification?: (notification: CreateCloudNotification, options?: { suppressPresent?: boolean }) => Promise<void>;
 }) {
   const toastNotificationsEnabled = useWebStore((state) => state.toastNotificationsEnabled);
@@ -230,12 +230,14 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     playAlertSound(item.kind === "success" ? "done" : "input");
     if (!desktopNotificationsEnabled || document.hasFocus() || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;
     if (item.suppressNative) return;
-    if (item.sourceKey?.startsWith("task:")) {
-      // ADR-0039: when an active push subscription exists the service worker is
-      // the sole native producer for Cloud task notifications. Query the actual
-      // PushManager state (not the async hook status) so the page does not also
-      // surface the same task during startup reconciliation.
-      const pushActive = isTaskPushActive ? await isTaskPushActive() : false;
+    // ADR-0039/ADR-0083: when an active push subscription exists the service
+    // worker is the sole native producer for Cloud task and interaction
+    // notifications. Query the actual PushManager state (not the async hook
+    // status) so the page does not also surface the same event during startup
+    // reconciliation.
+    const cloudPushHandled = !!item.sourceKey && (item.sourceKey.startsWith("task:") || item.sourceKey.startsWith("opencode:") || item.sourceKey.startsWith("pi:"));
+    if (cloudPushHandled) {
+      const pushActive = isPushSubscriptionActive ? await isPushSubscriptionActive() : false;
       if (pushActive) return;
       showNativeNotification(item, { tag: item.sourceKey, renotify: false });
       return;

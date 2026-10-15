@@ -185,29 +185,6 @@ ON CONFLICT(user_id) DO UPDATE SET sendkey = excluded.sendkey, updated_at = excl
 	return config, nil
 }
 
-// enabledUserIDs lists every user whose phone push channel is enabled. The
-// interaction observer only subscribes upstream streams for these users
-// (ADR-0082).
-func (s *serverChanStore) enabledUserIDs() ([]string, error) {
-	if s == nil || s.db == nil {
-		return nil, errors.New("serverchan store unavailable")
-	}
-	rows, err := s.db.Query("SELECT user_id FROM serverchan_push_configs WHERE enabled = 1 ORDER BY user_id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	userIDs := make([]string, 0)
-	for rows.Next() {
-		var userID string
-		if err := rows.Scan(&userID); err != nil {
-			return nil, err
-		}
-		userIDs = append(userIDs, userID)
-	}
-	return userIDs, rows.Err()
-}
-
 func (s *serverChanStore) delete(userID string) error {
 	if s == nil || s.db == nil {
 		return errors.New("serverchan store unavailable")
@@ -327,9 +304,11 @@ func (s *Server) wakeServerChanDispatcher() {
 	}
 }
 
-// wakeServerChanInteractions asks the interaction observer to rebuild its
-// upstream subscriptions after a phone push configuration change.
-func (s *Server) wakeServerChanInteractions() {
+// wakeInteractionObserver asks the interaction observer to rebuild its upstream
+// subscriptions after a push channel change (ServerChan³ configuration or a
+// Web Push subscription). Without the nudge the change waits for the reconcile
+// interval.
+func (s *Server) wakeInteractionObserver() {
 	if s == nil || s.serverChanInteractions == nil {
 		return
 	}
@@ -615,7 +594,7 @@ func (s *Server) handleUpdateServerChanConfig(w http.ResponseWriter, r *http.Req
 	}
 	// Enabling or disabling changes which upstream streams Cloud observes
 	// (ADR-0082).
-	s.wakeServerChanInteractions()
+	s.wakeInteractionObserver()
 	writeJSON(w, http.StatusOK, serverChanConfigPayload(config, true))
 }
 
@@ -628,7 +607,7 @@ func (s *Server) handleDeleteServerChanConfig(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusServiceUnavailable, "serverchan_unavailable", "phone push is temporarily unavailable")
 		return
 	}
-	s.wakeServerChanInteractions()
+	s.wakeInteractionObserver()
 	writeJSON(w, http.StatusOK, serverChanConfigPayload(serverChanConfig{}, false))
 }
 

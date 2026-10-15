@@ -23,8 +23,8 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 27 {
-		t.Fatalf("expected 27 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 28 {
+		t.Fatalf("expected 28 applied migrations, got %d", count)
 	}
 	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at", "idx_web_push_subscriptions_user", "idx_web_push_subscriptions_session", "idx_prompt_watches_confirmed_device", "idx_prompt_watches_user_unconfirmed", "idx_prompt_watches_backend_device", "idx_push_outbox_pending", "idx_push_outbox_subscription", "idx_push_outbox_notification", "idx_push_outbox_deliveries_outbox", "idx_prompt_watches_session", "idx_prompt_watches_user", "idx_push_outbox_state_updated", "idx_push_outbox_deliveries_created", "idx_push_outbox_subscription_session", "idx_push_outbox_pending_created", "idx_pi_sessions_device_id", "idx_pi_sessions_project_id", "idx_pi_sessions_native_id", "idx_serverchan_push_outbox_pending", "idx_serverchan_push_outbox_user"} {
 		if !testIndexExists(t, db, index) {
@@ -44,8 +44,8 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 27 {
-		t.Fatalf("expected 27 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 28 {
+		t.Fatalf("expected 28 applied migrations after rerun, got %d", count)
 	}
 }
 
@@ -114,8 +114,8 @@ func TestFixOpencodeMetadataOwnerMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	if len(migrations) != 27 {
-		t.Fatalf("expected 27 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 28 {
+		t.Fatalf("expected 28 embedded migrations, got %d", len(migrations))
 	}
 	if err := runCloudMigrationList(context.Background(), db, migrations[:11]); err != nil {
 		t.Fatalf("run base migrations: %v", err)
@@ -290,8 +290,8 @@ func TestDeviceBackendKindMigrationDefaultsLegacyRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 27 {
-		t.Fatalf("expected 27 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 28 {
+		t.Fatalf("expected 28 embedded migrations, got %d", len(migrations))
 	}
 
 	if err := runCloudMigrationList(context.Background(), db, migrations[:22]); err != nil {
@@ -424,8 +424,8 @@ func TestHybridBackendMigrationPreservesSeededData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 27 {
-		t.Fatalf("expected 27 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 28 {
+		t.Fatalf("expected 28 embedded migrations, got %d", len(migrations))
 	}
 
 	// Apply migrations through 024 (index 23, 0-based).

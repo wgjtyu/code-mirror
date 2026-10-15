@@ -1143,7 +1143,7 @@ func (s *Server) completeWatchAndNotify(watch promptWatch, reason string) (bool,
 			SessionID:   truncateRunes(watch.SessionID, 256),
 		},
 	}
-	notification, created, _, err := s.notifications.createTx(tx, watch.UserID, request)
+	notification, created, _, err := s.notifications.createTx(tx, watch.UserID, request, createNotificationOptions{})
 	if err != nil {
 		return false, err
 	}
@@ -1438,8 +1438,8 @@ func (s *Server) enqueueOutboxTx(tx *sql.Tx, watch promptWatch, notification Not
 			return nil, err
 		}
 		outboxID := "pushout_" + token[:16]
-		if _, err := tx.Exec(`INSERT INTO push_outbox (id, notification_id, user_id, subscription_id, watch_id, auth_session_token, endpoint_prefix, topic, payload_json, ttl_seconds, attempt_count, next_attempt_at, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-			outboxID, notification.ID, watch.UserID, sub.ID, watch.ID, sub.AuthSessionID, sub.EndpointPref, topic, string(payloadJSON), pushOutboxTTLSeconds, now, string(pushOutboxPending), now, now); err != nil {
+		if _, err := tx.Exec(`INSERT INTO push_outbox (id, notification_id, user_id, subscription_id, watch_id, auth_session_token, endpoint_prefix, topic, kind, payload_json, ttl_seconds, attempt_count, next_attempt_at, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+			outboxID, notification.ID, watch.UserID, sub.ID, watch.ID, sub.AuthSessionID, sub.EndpointPref, topic, pushOutboxKindIdle, string(payloadJSON), pushOutboxTTLSeconds, now, string(pushOutboxPending), now, now); err != nil {
 			return nil, err
 		}
 		ids = append(ids, outboxID)
