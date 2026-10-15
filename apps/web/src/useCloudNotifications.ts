@@ -75,7 +75,7 @@ export function useCloudNotifications({ currentUser, presentRef }: { currentUser
     snapshotRevision.current = snapshot.revision;
     revision.current = Math.max(revision.current, snapshot.revision);
     const items = snapshot.notifications.map(historyItem).filter((item) => !removedIDs.current.has(item.id) && !removedSourceKeys.current.has(item.sourceKey || ""));
-    // 交互通知只保留 Cloud 记录用于推送，不进入通知中心历史与未读计数（ADR-0089）。
+    // 交互通知只保留 Cloud 记录用于推送，不进入通知中心历史与未读计数（ADR-0090）。
     const storedItems = items.filter((item) => !isInboxInteractionNotification(item));
     const newItems = live ? items.filter((item) => !knownIDs.current.has(item.id) && !knownSourceKeys.current.has(item.sourceKey || "")) : [];
     for (const item of items) remember(item);
@@ -129,7 +129,7 @@ export function useCloudNotifications({ currentUser, presentRef }: { currentUser
       const result = await createCloudNotification(entry.payload);
       if (!isActive(entry)) return false;
       const item = historyItem(result.notification);
-      // 交互通知跳过本地历史写入；Cloud 创建已完成，推送不受影响（ADR-0089）。
+      // 交互通知跳过本地历史写入；Cloud 创建已完成，推送不受影响（ADR-0090）。
       if (isInboxInteractionNotification(item)) {
         remember(item);
         return true;

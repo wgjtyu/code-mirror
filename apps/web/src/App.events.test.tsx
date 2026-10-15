@@ -641,7 +641,7 @@ describe("App event subscriptions", () => {
     expect(await screen.findByText("Inbox(1)")).toBeInTheDocument();
     expect(await screen.findByText(/Approve deploy needs approval\./)).toBeInTheDocument();
     // 审批提醒仍写入 Cloud（触发 ServerChan³ 推送，ADR-0082），
-    // 但不再进入通知中心历史（ADR-0089）；未注册的路由被 mockFetch 拒绝，由创建方内部重试。
+    // 但不再进入通知中心历史（ADR-0090）；未注册的路由被 mockFetch 拒绝，由创建方内部重试。
     expect(fetchMock.mock.calls.some(([input, init]) => String(input) === "/api/notifications" && init?.method === "POST")).toBe(true);
     expect(useWebStore.getState().notificationHistory).toEqual([]);
   });
