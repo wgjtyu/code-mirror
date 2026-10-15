@@ -188,7 +188,7 @@ Set `code_mirror_stun_enabled=false` to stop and disable `coturn.service` and re
 
 ## Optional Idle Web Push (VAPID)
 
-Cloud can send Web Push notifications when a task the user started through Cloud with `prompt_async` reaches idle, so an installed Web application receives the completion even when its page is suspended or closed. The same browser channel also delivers interaction notifications (OpenCode permission requests and questions, and Pi approvals) even when no page is open; interaction pushes are exempt from the per-device suppression rule below. The feature is opt-in and requires a VAPID key pair plus a subscriber contact. All three values must be supplied together; the playbook and Cloud both reject a partial set, so Web Push either runs with a working signing setup or stays disabled.
+Cloud can send Web Push notifications when a task the user started through Cloud with `prompt_async` reaches idle, so every Web Push subscription of the account receives the completion even when the page is suspended or closed, including a phone that did not start the task. The same browser channel also delivers interaction notifications (OpenCode permission requests and questions, and Pi approvals) even when no page is open; interaction pushes are exempt from the per-device suppression rule below. The feature is opt-in and requires a VAPID key pair plus a subscriber contact. All three values must be supplied together; the playbook and Cloud both reject a partial set, so Web Push either runs with a working signing setup or stays disabled.
 
 Supply these inventory or Ansible Vault variables (documented in `deploy/hosts.ini.example`):
 
@@ -220,7 +220,7 @@ Rotation is a new key pair plus a redeploy: update all three variables (keep the
 
 ### Verification
 
-After deployment, confirm the summary line reports idle Web Push enabled and Cloud started cleanly. In the Web UI, enable push notifications in Settings (the "Push notifications" panel); this requires the browser notification permission and, on iOS/iPadOS, an installed home-screen app (below). Then start a task from Cloud and let it run to idle while the page is closed or suspended. The completion should arrive as a native notification via the push-only service worker. An approval or question raised while the page is closed should arrive the same way. Cloud's durable notification history remains authoritative regardless of whether any device displays a native notification.
+After deployment, confirm the summary line reports idle Web Push enabled and Cloud started cleanly. In the Web UI, enable push notifications in Settings (the "Push notifications" panel); this requires the browser notification permission and, on iOS/iPadOS, an installed home-screen app (below). Then start a task from Cloud and let it run to idle while the page is closed or suspended. The completion should arrive as a native notification via the push-only service worker on every subscribed device, not only the browser that started the task. An approval or question raised while the page is closed should arrive the same way. Cloud's durable notification history remains authoritative regardless of whether any device displays a native notification.
 
 ### Per-device suppression of unopened pushes
 

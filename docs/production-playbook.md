@@ -88,7 +88,7 @@ The Cloud build script defaults to `GOOS=linux`, `GOARCH=amd64`, and `CGO_ENABLE
 
 ## Optional Idle Web Push (VAPID)
 
-Cloud can send a Web Push notification when a task started through Cloud with `prompt_async` reaches idle, reaching an installed Web app whose page is suspended or closed. It is opt-in and all-or-none: set all three of these inventory or Vault variables together, or leave all three unset to keep Web Push disabled. The playbook rejects a partial set before any deployment write, and Cloud repeats the check at startup, where it also validates that the public key is an uncompressed P-256 point, the private key is a matching 32-byte scalar, and the subject is a `mailto:` or `https:` URL.
+Cloud can send a Web Push notification when a task started through Cloud with `prompt_async` reaches idle, reaching every subscribed device of the account whose page is suspended or closed, including a phone that did not start the task. It is opt-in and all-or-none: set all three of these inventory or Vault variables together, or leave all three unset to keep Web Push disabled. The playbook rejects a partial set before any deployment write, and Cloud repeats the check at startup, where it also validates that the public key is an uncompressed P-256 point, the private key is a matching 32-byte scalar, and the subject is a `mailto:` or `https:` URL.
 
 Generate a fresh key pair:
 

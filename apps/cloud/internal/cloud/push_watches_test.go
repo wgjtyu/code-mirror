@@ -2067,3 +2067,61 @@ func TestIdleWatchCompletionNeverLogsTitleOrContent(t *testing.T) {
 		t.Fatal("no `idle watch completed` log entry was captured")
 	}
 }
+
+// TestWatchCompletionTargetsEverySubscription pins ADR-0084: an idle completion
+// for a watch created in one session enqueues one pending row for every
+// subscription of the user, not only the initiating session's. Each row carries
+// its own subscription's auth session token so delivery revalidates that
+// session, and the durable notification stays single.
+func TestWatchCompletionTargetsEverySubscription(t *testing.T) {
+	config := vapidConfig(t)
+	server := newTestCloudServer(t, config)
+	stopDispatcherForTest(t, server)
+	cookie := login(t, server)
+	user := currentUser(t, server, cookie)
+	created := createDeviceForTest(t, server, cookie, "macbook")
+	initiating := seedDispatchedSubscription(t, server, user, cookie.Value, "https://push.example.com/sub/initiating")
+	otherCookie := loginWithCredentials(t, server, "admin", "secret", http.StatusOK)
+	other := seedDispatchedSubscription(t, server, user, otherCookie.Value, "https://push.example.com/sub/other")
+	if initiating.AuthSessionID == other.AuthSessionID {
+		t.Fatal("test requires two distinct sessions")
+	}
+
+	watch := insertWatchForTest(t, server, user.ID, cookie.Value, created.Device.ID, "ses_fanout", true)
+	if _, err := server.completeWatchAndNotify(watch, "test-fanout"); err != nil {
+		t.Fatalf("complete watch: %v", err)
+	}
+	if count := watchNotificationCount(t, server, user.ID, watch.SourceKey); count != 1 {
+		t.Fatalf("notifications = %d, want 1", count)
+	}
+	if count := watchOutboxCount(t, server, user.ID, watch.ID); count != 2 {
+		t.Fatalf("outbox rows = %d, want 2", count)
+	}
+
+	rows, err := server.pushDB.Query(`SELECT o.subscription_id, o.auth_session_token, s.auth_session_token, o.kind
+FROM push_outbox o JOIN web_push_subscriptions s ON s.id = o.subscription_id WHERE o.watch_id = ?`, watch.ID)
+	if err != nil {
+		t.Fatalf("read outbox rows: %v", err)
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var subscriptionID, rowToken, subscriptionToken, kind string
+		if err := rows.Scan(&subscriptionID, &rowToken, &subscriptionToken, &kind); err != nil {
+			t.Fatalf("scan outbox row: %v", err)
+		}
+		if rowToken != subscriptionToken {
+			t.Fatalf("row session %q does not match subscription %q", rowToken, subscriptionToken)
+		}
+		if kind != pushOutboxKindIdle {
+			t.Fatalf("row kind = %q, want %q", kind, pushOutboxKindIdle)
+		}
+		seen[subscriptionID] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate outbox rows: %v", err)
+	}
+	if !seen[initiating.ID] || !seen[other.ID] {
+		t.Fatalf("outbox subscriptions = %#v, want both %s and %s", seen, initiating.ID, other.ID)
+	}
+}
