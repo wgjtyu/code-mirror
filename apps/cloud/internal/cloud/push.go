@@ -33,9 +33,9 @@ const (
 	pushTopicMaxLength       = 32
 	pushIdleTopicPrefix      = "task:"
 	pushEndpointPrefixLength = 24
-	// push_outbox.kind values: idle completion rows keep the ADR-0040
-	// unopened-PWA suppression rule, interaction rows are always delivered
-	// (ADR-0083).
+	// push_outbox.kind records the row's origin (idle completion or interaction)
+	// for diagnostics. Delivery and suppression no longer differ by kind: both
+	// classes share the ADR-0040 unopened-push limit (ADR-0092).
 	pushOutboxKindIdle        = "idle"
 	pushOutboxKindInteraction = "interaction"
 	// pushSuppressionThreshold is the number of accepted deliveries (push
@@ -417,16 +417,17 @@ WHERE o.id = ? AND o.state = ? AND a.expires_at > ? AND (s.expiration_time IS NU
 	subscription.AcceptedSinceLastActivity = acceptedSinceLastActivity
 	// Pre-send eligibility (ADR-0040): a subscription at or past the suppression
 	// threshold must never be delivered, and its pending work is removed without
-	// invoking the sender. Such rows exist only for completions enqueued while
+	// invoking the sender. Such rows exist only for notifications enqueued while
 	// the subscription was still under the threshold (or rows that survived a
 	// race); the authoritative record is the durable notification history, which
-	// the visible client reconciles over HTTP plus SSE. Interaction pushes are
-	// exempt from the cutoff (ADR-0083): they require user action and stay
-	// deliverable while the idle counter is saturated.
-	if entry.Kind != pushOutboxKindInteraction && subscription.AcceptedSinceLastActivity >= pushSuppressionThreshold {
-		// Only idle rows are cancelled. Interaction rows stay deliverable while
-		// the counter is saturated (ADR-0083).
-		_, _ = s.pushDB.Exec("DELETE FROM push_outbox WHERE subscription_id = ? AND state = ? AND kind = ?", subscription.ID, string(pushOutboxPending), pushOutboxKindIdle)
+	// the visible client reconciles over HTTP plus SSE. Both push classes share
+	// this limit (ADR-0092): after three accepted deliveries without a later
+	// foreground activity acknowledgement the subscription pauses until the app
+	// is opened again.
+	if subscription.AcceptedSinceLastActivity >= pushSuppressionThreshold {
+		// Every pending row is cancelled, not only idle rows: a paused
+		// subscription must not receive a queued backlog when it resumes.
+		_, _ = s.pushDB.Exec("DELETE FROM push_outbox WHERE subscription_id = ? AND state = ?", subscription.ID, string(pushOutboxPending))
 		return pushSubscription{}, false
 	}
 	return subscription, true
@@ -516,22 +517,23 @@ func (d *pushDispatcher) recordSuccessfulDelivery(entry pushOutboxEntry, attempt
 		"pushdlv_"+token[:16], entry.ID, attempt, nullableIntFromInt(status), boolToInt(true), string(pushOutcomeSuccess), now, message); err != nil {
 		return err
 	}
-	// Interaction deliveries are exempt from the ADR-0040 counter (ADR-0083):
-	// they keep their durable history but neither advance the idle cutoff nor
-	// cancel other pending rows.
-	if entry.Kind != pushOutboxKindInteraction {
-		if _, err := tx.Exec(`UPDATE web_push_subscriptions SET accepted_since_last_activity = MIN(accepted_since_last_activity + 1, ?), updated_at = ? WHERE id = ?`,
-			pushSuppressionThreshold, now, entry.SubscriptionID); err != nil {
+	// Every accepted delivery advances the ADR-0040 counter, regardless of kind
+	// (ADR-0092): interaction pushes and idle completions share one unopened
+	// push budget. Reaching the threshold cancels the subscription's other
+	// pending rows so they can never be replayed or burst-delivered; the durable
+	// notification history remains authoritative and a visible app resets the
+	// counter.
+	if _, err := tx.Exec(`UPDATE web_push_subscriptions SET accepted_since_last_activity = MIN(accepted_since_last_activity + 1, ?), updated_at = ? WHERE id = ?`,
+		pushSuppressionThreshold, now, entry.SubscriptionID); err != nil {
+		return err
+	}
+	var count int
+	if err := tx.QueryRow("SELECT accepted_since_last_activity FROM web_push_subscriptions WHERE id = ?", entry.SubscriptionID).Scan(&count); err != nil {
+		return err
+	}
+	if count >= pushSuppressionThreshold {
+		if _, err := tx.Exec("DELETE FROM push_outbox WHERE subscription_id = ? AND state = ? AND id != ?", entry.SubscriptionID, string(pushOutboxPending), entry.ID); err != nil {
 			return err
-		}
-		var count int
-		if err := tx.QueryRow("SELECT accepted_since_last_activity FROM web_push_subscriptions WHERE id = ?", entry.SubscriptionID).Scan(&count); err != nil {
-			return err
-		}
-		if count >= pushSuppressionThreshold {
-			if _, err := tx.Exec("DELETE FROM push_outbox WHERE subscription_id = ? AND state = ? AND kind = ? AND id != ?", entry.SubscriptionID, string(pushOutboxPending), pushOutboxKindIdle, entry.ID); err != nil {
-				return err
-			}
 		}
 	}
 	return tx.Commit()
@@ -1062,13 +1064,14 @@ func isInteractionNotificationSourceKey(sourceKey string) bool {
 // enqueueInteractionOutboxTx snapshots an interaction notification into the Web
 // Push outbox for every subscription of the user, independent of an initiating
 // browser session (ADR-0083). Each row carries its subscription's own auth
-// session token so delivery still revalidates that session. Interaction rows
-// bypass the ADR-0040 suppression rule and do not advance its counter.
+// session token so delivery still revalidates that session. Subscriptions at or
+// past the ADR-0040 unopened-push threshold are skipped: interaction and idle
+// pushes share one budget (ADR-0092).
 func enqueueInteractionOutboxTx(tx *sql.Tx, userID string, notification Notification) ([]string, error) {
 	if tx == nil {
 		return nil, errors.New("push outbox unavailable")
 	}
-	rows, err := tx.Query(`SELECT id, auth_session_token, endpoint_prefix FROM web_push_subscriptions WHERE user_id = ? ORDER BY created_at`, userID)
+	rows, err := tx.Query(`SELECT id, auth_session_token, endpoint_prefix FROM web_push_subscriptions WHERE user_id = ? AND accepted_since_last_activity < ? ORDER BY created_at`, userID, pushSuppressionThreshold)
 	if err != nil {
 		return nil, err
 	}

@@ -527,64 +527,82 @@ func TestInteractionPushObservesWebPushOnlyUsers(t *testing.T) {
 	}
 }
 
-// TestInteractionPushBypassesUnopenedSuppression pins ADR-0083 delivery: an
-// interaction row is delivered (and does not advance the counter) even when the
-// subscription is at the ADR-0040 suppression threshold, while an idle row for
-// the same subscription is still dropped.
-func TestInteractionPushBypassesUnopenedSuppression(t *testing.T) {
+// TestInteractionPushHonorsUnopenedSuppression pins ADR-0092: interaction and
+// idle pushes share the ADR-0040 limit. At the threshold an interaction
+// notification is still recorded in history but enqueues no push, a pending
+// interaction row is dropped before send, foreground activity resets the
+// budget, and an accepted interaction delivery advances the counter again.
+func TestInteractionPushHonorsUnopenedSuppression(t *testing.T) {
 	config := vapidConfig(t)
-	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
-	server := NewServer(config)
+	server := newTestCloudServer(t, config)
 	stopServerChanDispatcherForTest(t, server)
 	stopDispatcherForTest(t, server)
 	cookie := login(t, server)
 	admin := currentUser(t, server, cookie)
-	subscription := seedDispatchedSubscription(t, server, admin, cookie.Value, "https://push.example.com/sub/suppressed")
+	endpoint := "https://push.example.com/sub/unified"
+	subscription := seedDispatchedSubscription(t, server, admin, cookie.Value, endpoint)
 	if _, err := server.pushDB.Exec("UPDATE web_push_subscriptions SET accepted_since_last_activity = ? WHERE id = ?", pushSuppressionThreshold, subscription.ID); err != nil {
 		t.Fatal(err)
 	}
+	interactionRequest := func(sourceKey string) createNotificationRequest {
+		return createNotificationRequest{
+			SourceKey: sourceKey,
+			Kind:      "warning",
+			Title:     "opencode needs approval",
+			Message:   "Session ses_1: Bash command needs approval.",
+		}
+	}
 
-	// An idle completion enqueued while suppressed must never reach the sender.
-	idleID := insertOutboxEntry(t, server, subscription, admin)
-	// An interaction notification enqueues its own row with the interaction
-	// kind, independent of the initiating session.
-	notification, created, _, err := server.notifications.create(admin.ID, createNotificationRequest{
-		SourceKey: "opencode:dev_abc123:ses_1:permission:per_1",
-		Kind:      "warning",
-		Title:     "opencode needs approval",
-		Message:   "Session ses_1: Bash command needs approval.",
-	}, createNotificationOptions{interactionWebPush: true})
+	// At the threshold the enqueue is skipped but the durable notification is
+	// still created for the in-app history.
+	notification, created, _, err := server.notifications.create(admin.ID, interactionRequest("opencode:dev_abc123:ses_1:permission:per_1"), createNotificationOptions{interactionWebPush: true})
 	if err != nil || !created {
 		t.Fatalf("interaction notification = %v created=%t", err, created)
 	}
+	var enqueued int
+	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE notification_id = ?", notification.ID).Scan(&enqueued); err != nil || enqueued != 0 {
+		t.Fatalf("suppressed interaction enqueued %d rows err=%v", enqueued, err)
+	}
 
+	// A pending interaction row that raced the threshold is cancelled before it
+	// reaches the sender.
+	raced := insertKindOutboxEntry(t, server, subscription, admin, pushOutboxKindInteraction)
 	sends := 0
 	server.pushDispatcher.sender = pushSenderFunc(func(context.Context, pushSubscription, pushOutboxEntry) (int, error) {
 		sends++
 		return http.StatusCreated, nil
 	})
 	server.pushDispatcher.dispatchOnce()
+	if sends != 0 {
+		t.Fatalf("suppressed interaction reached the sender: %d sends", sends)
+	}
+	var racedCount int
+	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE id = ?", raced).Scan(&racedCount); err != nil || racedCount != 0 {
+		t.Fatalf("raced interaction row count = %d err=%v", racedCount, err)
+	}
 
+	// Opening the app resets the budget. The next accepted interaction delivery
+	// advances the counter again.
+	if err := server.acknowledgeWebPushActivity(admin.ID, cookie.Value, endpoint); err != nil {
+		t.Fatalf("acknowledge activity: %v", err)
+	}
+	second, created, _, err := server.notifications.create(admin.ID, interactionRequest("pi:dev_abc123:pi-approval:appr_1"), createNotificationOptions{interactionWebPush: true})
+	if err != nil || !created {
+		t.Fatalf("second interaction notification = %v created=%t", err, created)
+	}
+	server.pushDispatcher.dispatchOnce()
 	if sends != 1 {
-		t.Fatalf("sender calls = %d, want 1 (interaction only)", sends)
+		t.Fatalf("sender calls = %d, want 1 after reset", sends)
 	}
-	var idleCount int
-	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE id = ?", idleID).Scan(&idleCount); err != nil || idleCount != 0 {
-		t.Fatalf("suppressed idle row count = %d err=%v", idleCount, err)
+	var secondID string
+	if err := server.pushDB.QueryRow("SELECT id FROM push_outbox WHERE notification_id = ?", second.ID).Scan(&secondID); err != nil {
+		t.Fatalf("second interaction outbox: %v", err)
 	}
-	var interactionID string
-	if err := server.pushDB.QueryRow("SELECT id FROM push_outbox WHERE notification_id = ?", notification.ID).Scan(&interactionID); err != nil {
-		t.Fatalf("interaction outbox gone: %v", err)
+	if state := outboxState(t, server, secondID); state != string(pushOutboxDelivered) {
+		t.Fatalf("second interaction state = %q", state)
 	}
-	if state := outboxState(t, server, interactionID); state != string(pushOutboxDelivered) {
-		t.Fatalf("interaction state = %q", state)
-	}
-	var accepted int
-	if err := server.pushDB.QueryRow("SELECT accepted_since_last_activity FROM web_push_subscriptions WHERE id = ?", subscription.ID).Scan(&accepted); err != nil {
-		t.Fatal(err)
-	}
-	if accepted != pushSuppressionThreshold {
-		t.Fatalf("accepted counter = %d, want %d", accepted, pushSuppressionThreshold)
+	if accepted := subscriptionAcceptedCount(t, server, subscription.ID); accepted != 1 {
+		t.Fatalf("accepted counter after interaction delivery = %d, want 1", accepted)
 	}
 }
 

@@ -303,14 +303,21 @@ func seedDispatchedSubscription(t *testing.T, server *Server, user User, session
 
 func insertOutboxEntry(t *testing.T, server *Server, subscription pushSubscription, user User) string {
 	t.Helper()
+	return insertKindOutboxEntry(t, server, subscription, user, pushOutboxKindIdle)
+}
+
+// insertKindOutboxEntry inserts a pending outbox row with an explicit kind so
+// tests can exercise both push classes with one helper.
+func insertKindOutboxEntry(t *testing.T, server *Server, subscription pushSubscription, user User, kind string) string {
+	t.Helper()
 	token, err := randomToken()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := "pushout_" + token[:16]
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err = server.pushDB.Exec(`INSERT INTO push_outbox (id, notification_id, user_id, subscription_id, watch_id, auth_session_token, endpoint_prefix, topic, payload_json, ttl_seconds, attempt_count, next_attempt_at, state, created_at, updated_at) VALUES (?, 'notif_1', ?, ?, 'watch_1', ?, 'ep', 'topic', '{}', 300, 0, ?, 'pending', ?, ?)`,
-		id, user.ID, subscription.ID, subscription.AuthSessionID, now, now, now)
+	_, err = server.pushDB.Exec(`INSERT INTO push_outbox (id, notification_id, user_id, subscription_id, watch_id, auth_session_token, endpoint_prefix, topic, kind, payload_json, ttl_seconds, attempt_count, next_attempt_at, state, created_at, updated_at) VALUES (?, 'notif_1', ?, ?, 'watch_1', ?, 'ep', 'topic', ?, '{}', 300, 0, ?, 'pending', ?, ?)`,
+		id, user.ID, subscription.ID, subscription.AuthSessionID, kind, now, now, now)
 	if err != nil {
 		t.Fatalf("insert outbox: %v", err)
 	}
