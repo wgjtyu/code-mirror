@@ -112,6 +112,72 @@ describe("NavbarNotificationsPopover", () => {
   });
 });
 
+describe("NavbarNotificationsContent session names", () => {
+  it("shows the latest session name resolved by session id instead of the frozen name", () => {
+    render(
+      <MantineProvider>
+        <NavbarNotificationsContent
+          notifications={[
+            {
+              id: "n_1",
+              title: "app / Session ses_abcd...mnop is idle",
+              message: "",
+              color: "green",
+              createdAt: 1,
+              target: { deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1" },
+            },
+            {
+              id: "n_2",
+              title: "opencode needs approval",
+              message: "app / Session ses_abcd...mnop: Bash needs approval.",
+              color: "orange",
+              createdAt: 2,
+              target: { deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1" },
+            },
+          ]}
+          unreadCount={2}
+          onClear={vi.fn()}
+          onDeleteNotification={vi.fn()}
+          onOpen={vi.fn()}
+          showHeader
+          sessionTitles={{ "dev_1:ses_1": "Build checkout flow" }}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("app / Build checkout flow is idle")).toBeInTheDocument();
+    expect(screen.getByText("app / Build checkout flow: Bash needs approval.")).toBeInTheDocument();
+    expect(screen.queryByText(/ses_abcd/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete notification: app / Build checkout flow is idle" })).toBeInTheDocument();
+  });
+
+  it("keeps the frozen text when no latest session name is available", () => {
+    render(
+      <MantineProvider>
+        <NavbarNotificationsContent
+          notifications={[
+            {
+              id: "n_1",
+              title: "app / Old name is idle",
+              message: "",
+              color: "green",
+              createdAt: 1,
+              target: { deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1" },
+            },
+          ]}
+          unreadCount={1}
+          onClear={vi.fn()}
+          onDeleteNotification={vi.fn()}
+          onOpen={vi.fn()}
+          showHeader
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("app / Old name is idle")).toBeInTheDocument();
+  });
+});
+
 describe("NavbarNotificationsContent pagination", () => {
   afterEach(() => vi.useRealTimers());
 

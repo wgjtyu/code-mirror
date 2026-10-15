@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { ActionIcon, Badge, Box, Button, Card, Group, Popover, ScrollArea, Stack, Text, UnstyledButton } from "@mantine/core";
 import { IconBell, IconTrash } from "@tabler/icons-react";
-import { NotificationHistoryItem } from "./store";
+import { NotificationHistoryItem, SessionProjectInfo } from "./store";
+import { resolveNotificationDisplayText, NotificationDisplayText } from "./notificationDisplay";
 import { formatCalendarTime } from "./timeUtils";
 
 const NOTIFICATION_PAGE_SIZE = 50;
@@ -15,6 +16,9 @@ export type NavbarNotificationsContentProps = {
   onOpenNotification?: (item: NotificationHistoryItem) => void;
   onItemActivated?: () => void;
   showHeader?: boolean;
+    // 展示时按会话 id 解析最新会话名所需的索引（可选；缺省时保留冻结文本）。
+    sessionProjectIndex?: Record<string, SessionProjectInfo>;
+    sessionTitles?: Record<string, string>;
 };
 
 export function NavbarNotificationsContent({
@@ -26,6 +30,8 @@ export function NavbarNotificationsContent({
   onOpenNotification,
   onItemActivated,
   showHeader = true,
+    sessionProjectIndex,
+    sessionTitles,
 }: NavbarNotificationsContentProps) {
   const [visibleCount, setVisibleCount] = useState(NOTIFICATION_PAGE_SIZE);
   const isPriority = (item: NotificationHistoryItem) => item.color === "orange" || item.color === "red";
@@ -58,7 +64,10 @@ export function NavbarNotificationsContent({
         </div>
       ) : (
         <Stack gap="xs" className="notifications-content-list">
-          {visibleNotifications.map((item) => (
+          {visibleNotifications.map((item) => {
+            // 展示时按会话 id 解析最新会话名；aria-label 与正文保持同一份文本。
+            const display = resolveNotificationDisplayText(item, { sessionProjectIndex, sessionTitles });
+            return (
             <Card
               key={item.id}
               className={`notification-history-card ${notificationToneClass(item.color)}`}
@@ -70,15 +79,15 @@ export function NavbarNotificationsContent({
                     className="notification-history-content"
                     onClick={() => { onOpenNotification(item); onItemActivated?.(); }}
                   >
-                    <NotificationHistoryDetails item={item} />
+                    <NotificationHistoryDetails item={item} display={display} />
                   </UnstyledButton>
                 ) : (
                   <Box className="notification-history-content">
-                    <NotificationHistoryDetails item={item} />
+                    <NotificationHistoryDetails item={item} display={display} />
                   </Box>
                 )}
                 <ActionIcon
-                  aria-label={`Delete notification: ${item.title}`}
+                  aria-label={`Delete notification: ${display.title}`}
                   color="red"
                   variant="subtle"
                   size="lg"
@@ -89,7 +98,8 @@ export function NavbarNotificationsContent({
                 </ActionIcon>
               </Group>
             </Card>
-          ))}
+            );
+          })}
           {hasMore && (
             <Button
               variant="light"
@@ -114,6 +124,8 @@ export function NavbarNotificationsPopover({
   onOpen,
   onOpenNotification,
   compact = false,
+  sessionProjectIndex,
+  sessionTitles,
 }: NavbarNotificationsContentProps & { compact?: boolean }) {
   const [opened, setOpened] = useState(false);
   const count = notifications.length;
@@ -158,6 +170,8 @@ export function NavbarNotificationsPopover({
             onOpen={onOpen}
             onOpenNotification={onOpenNotification}
             onItemActivated={() => setOpened(false)}
+            sessionProjectIndex={sessionProjectIndex}
+            sessionTitles={sessionTitles}
           />
         </ScrollArea.Autosize>
       </Popover.Dropdown>
@@ -165,12 +179,12 @@ export function NavbarNotificationsPopover({
   );
 }
 
-function NotificationHistoryDetails({ item }: { item: NotificationHistoryItem }) {
+function NotificationHistoryDetails({ item, display }: { item: NotificationHistoryItem; display: NotificationDisplayText }) {
   return (
     <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
       <Box className="notification-history-details">
-        <Text fw={800} size="sm" mb={4}>{item.title}</Text>
-        {item.message && <Text size="sm">{item.message}</Text>}
+        <Text fw={800} size="sm" mb={4}>{display.title}</Text>
+        {display.message && <Text size="sm">{display.message}</Text>}
       </Box>
       <Text size="xs" c="dimmed" style={{ flexShrink: 0, whiteSpace: "nowrap" }}>{formatCalendarTime(item.createdAt)}</Text>
     </Group>

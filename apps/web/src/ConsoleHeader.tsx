@@ -151,6 +151,9 @@ export function ConsoleHeader({
     onDeleteNotification,
     onOpen: onOpenNotifications,
     onOpenNotification,
+    // 通知列表按会话 id 解析最新会话名，避免显示产生时冻结的旧名称。
+    sessionProjectIndex,
+    sessionTitles,
   };
 
   return (
