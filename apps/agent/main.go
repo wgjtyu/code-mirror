@@ -255,7 +255,7 @@ func (a *DesktopApp) SaveConfig(config agent.Config) (bool, error) {
 	if reviewerOnly {
 		a.mu.Unlock()
 		if router != nil {
-			applied, err := router.SetPiApprovalReviewer(next.PiApprovalReviewerEnabled, next.PiApprovalReviewerProviderID, next.PiApprovalReviewerModelID, next.PiApprovalReviewerTimeoutSeconds)
+			applied, err := router.SetPiApprovalReviewer(next.PiApprovalReviewerEnabled, next.PiApprovalReviewerProviderID, next.PiApprovalReviewerModelID, next.PiApprovalReviewerTimeoutSeconds, next.PiApprovalReviewerMaxConcurrent, next.PiApprovalReviewerMaxQueued)
 			if err != nil {
 				a.logger.Error("pi approval reviewer update failed", zap.Error(err))
 				a.emitStatus()
@@ -290,6 +290,8 @@ func withoutReviewerConfig(config agent.Config) agent.Config {
 	config.PiApprovalReviewerProviderID = ""
 	config.PiApprovalReviewerModelID = ""
 	config.PiApprovalReviewerTimeoutSeconds = 0
+	config.PiApprovalReviewerMaxConcurrent = 0
+	config.PiApprovalReviewerMaxQueued = 0
 	return config
 }
 

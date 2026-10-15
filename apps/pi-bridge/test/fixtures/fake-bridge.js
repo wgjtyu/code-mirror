@@ -1,5 +1,5 @@
 const EXPECTED_SDK_VERSION = '0.84.1'
-const PROTOCOL_VERSION = 'pi-bridge.v9'
+const PROTOCOL_VERSION = 'pi-bridge.v10'
 const MAX_LINE_BYTES = (8 << 20) + (64 << 10)
 
 const capabilities = {
@@ -86,6 +86,9 @@ function handle(operation, params) {
   }
   if (operation === 'chat.subscribe') {
     return { status: 200, ok: true, body: { subscribed: true } }
+  }
+  if (operation === 'limits.set') {
+    return { status: 200, ok: true, body: { maxConcurrent: params.maxConcurrent, maxQueued: params.maxQueued } }
   }
   if (operation === 'chat.unsubscribe') {
     return { status: 200, ok: true, body: { unsubscribed: true } }

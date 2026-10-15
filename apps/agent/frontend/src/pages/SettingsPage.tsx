@@ -193,6 +193,28 @@ export function SettingsPage(props: SettingsPageProps) {
                   onChange={(event) => setConfig({ ...config, piApprovalReviewerTimeoutSeconds: Number(event.target.value) })}
                 />
               </label>
+              <label className="field">
+                <span>Max Concurrent Reviews</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={64}
+                  step={1}
+                  value={config.piApprovalReviewerMaxConcurrent}
+                  onChange={(event) => setConfig({ ...config, piApprovalReviewerMaxConcurrent: Number(event.target.value) })}
+                />
+              </label>
+              <label className="field">
+                <span>Review Queue Length</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={256}
+                  step={1}
+                  value={config.piApprovalReviewerMaxQueued}
+                  onChange={(event) => setConfig({ ...config, piApprovalReviewerMaxQueued: Number(event.target.value) })}
+                />
+              </label>
               <div className="actions">
                 <button type="button" className="secondary" onClick={reloadReviewerModels} disabled={reviewerModelsLoading || !piReviewerCatalogAvailable}>
                   {reviewerModelsLoading ? "Loading models..." : "Reload models"}

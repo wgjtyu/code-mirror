@@ -694,6 +694,40 @@ test('readLines cancels a queued side operation without consuming a slot', async
     broker.shutdown()
 })
 
+test('readLines admits queued side operations when limits.set raises the concurrency limit', async () => {
+    const input = new PassThrough()
+    const written: Frame[] = []
+    const gates: Array<() => void> = []
+    const catalog = new SidecarSessionCatalog()
+    const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
+    const handle = bridge.handle.bind(bridge)
+    bridge.handle = async (operation, params, signal) => {
+        if (operation === 'approval.review') {
+            await new Promise<void>((resolve) => { gates.push(resolve) })
+            return { ok: true, status: 200, body: { decision: 'allow', reason: 'safe', providerId: 'p', modelId: 'm', policy: 'balanced-v2' } }
+        }
+        return handle(operation, params, signal)
+    }
+    const broker = new ToolBroker()
+    const reading = readLines(bridge, broker, input, async (frame) => { written.push(frame) })
+    input.write(JSON.stringify({ type: 'request', id: 'limits', operation: 'limits.set', params: { maxConcurrent: 2, maxQueued: 4 } }) + '\n')
+    await waitFor(() => written.some((frame) => frame.kind === 'result' && frame.id === 'limits'))
+    assert.deepEqual(bridge.sideOperationLimits, { maxConcurrent: 2, maxQueued: 4 })
+    for (let index = 0; index < 3; index++) {
+        input.write(JSON.stringify({ type: 'request', id: `review-${index}`, operation: 'approval.review', params: {} }) + '\n')
+    }
+    await waitFor(() => gates.length === 2)
+    await delay(10)
+    assert.equal(gates.length, 2, 'the third review must wait at the configured limit')
+    input.write(JSON.stringify({ type: 'request', id: 'limits-2', operation: 'limits.set', params: { maxConcurrent: 3, maxQueued: 4 } }) + '\n')
+    await waitFor(() => gates.length === 3)
+    for (let index = 0; index < gates.length; index++) gates[index]()
+    await waitFor(() => written.filter((frame) => frame.kind === 'result').length === 5)
+    input.end()
+    await reading
+    broker.shutdown()
+})
+
 test('readLines rejects side operations when the side wait queue is full', async () => {
     const input = new PassThrough()
     const written: Frame[] = []

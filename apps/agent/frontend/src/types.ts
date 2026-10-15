@@ -14,6 +14,8 @@ export type AgentConfig = {
    piApprovalReviewerProviderId: string;
    piApprovalReviewerModelId: string;
    piApprovalReviewerTimeoutSeconds: number;
+   piApprovalReviewerMaxConcurrent: number;
+   piApprovalReviewerMaxQueued: number;
  };
 
 export type PiReviewerModelOption = {

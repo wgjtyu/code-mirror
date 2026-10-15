@@ -26,6 +26,12 @@ func TestLoadConfigReturnsDefaultsWhenMissing(t *testing.T) {
 	if config.PiApprovalReviewerTimeoutSeconds != DefaultPiApprovalReviewerTimeoutSeconds {
 		t.Fatalf("reviewer timeout = %d, want %d", config.PiApprovalReviewerTimeoutSeconds, DefaultPiApprovalReviewerTimeoutSeconds)
 	}
+	if config.PiApprovalReviewerMaxConcurrent != DefaultPiApprovalReviewerMaxConcurrent {
+		t.Fatalf("reviewer concurrency = %d, want %d", config.PiApprovalReviewerMaxConcurrent, DefaultPiApprovalReviewerMaxConcurrent)
+	}
+	if config.PiApprovalReviewerMaxQueued != DefaultPiApprovalReviewerMaxQueued {
+		t.Fatalf("reviewer queue = %d, want %d", config.PiApprovalReviewerMaxQueued, DefaultPiApprovalReviewerMaxQueued)
+	}
 	if config.AllowSensitiveLogUpload {
 		t.Fatal("sensitive log upload must default to disabled")
 	}
@@ -45,6 +51,8 @@ func TestSaveConfigRoundTrip(t *testing.T) {
 		AutoUpdate:                       true,
 		AllowSensitiveLogUpload:          true,
 		PiApprovalReviewerTimeoutSeconds: 75,
+		PiApprovalReviewerMaxConcurrent:  6,
+		PiApprovalReviewerMaxQueued:      12,
 	}
 	if err := SaveConfig(config); err != nil {
 		t.Fatalf("save config: %v", err)
@@ -71,6 +79,9 @@ func TestSaveConfigRoundTrip(t *testing.T) {
 	}
 	if loaded.PiApprovalReviewerTimeoutSeconds != 75 {
 		t.Fatalf("reviewer timeout did not round-trip: %#v", loaded)
+	}
+	if loaded.PiApprovalReviewerMaxConcurrent != 6 || loaded.PiApprovalReviewerMaxQueued != 12 {
+		t.Fatalf("reviewer limits did not round-trip: %#v", loaded)
 	}
 }
 
@@ -111,7 +122,7 @@ func TestValidateConfig(t *testing.T) {
 	if err := ValidateConfig(Config{BackendKind: "bogus"}); err == nil {
 		t.Fatal("bogus backendKind should be invalid")
 	}
-	validReviewer := Config{BackendKind: "pi", PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "anthropic", PiApprovalReviewerModelID: "claude-sonnet", PiApprovalReviewerTimeoutSeconds: MaxPiApprovalReviewerTimeoutSeconds}
+	validReviewer := Config{BackendKind: "pi", PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "anthropic", PiApprovalReviewerModelID: "claude-sonnet", PiApprovalReviewerTimeoutSeconds: MaxPiApprovalReviewerTimeoutSeconds, PiApprovalReviewerMaxConcurrent: MaxPiApprovalReviewerMaxConcurrent, PiApprovalReviewerMaxQueued: MaxPiApprovalReviewerMaxQueued}
 	if err := ValidateConfig(validReviewer); err != nil {
 		t.Fatalf("valid Pi reviewer rejected: %v", err)
 	}
@@ -121,6 +132,10 @@ func TestValidateConfig(t *testing.T) {
 		{BackendKind: "pi", PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "bad provider", PiApprovalReviewerModelID: "model"},
 		{BackendKind: "pi", PiApprovalReviewerTimeoutSeconds: -1},
 		{BackendKind: "pi", PiApprovalReviewerTimeoutSeconds: MaxPiApprovalReviewerTimeoutSeconds + 1},
+		{BackendKind: "pi", PiApprovalReviewerMaxConcurrent: -1},
+		{BackendKind: "pi", PiApprovalReviewerMaxConcurrent: MaxPiApprovalReviewerMaxConcurrent + 1},
+		{BackendKind: "pi", PiApprovalReviewerMaxQueued: -1},
+		{BackendKind: "pi", PiApprovalReviewerMaxQueued: MaxPiApprovalReviewerMaxQueued + 1},
 	} {
 		if err := ValidateConfig(invalid); err == nil {
 			t.Fatalf("invalid Pi reviewer accepted: %+v", invalid)
@@ -150,6 +165,9 @@ func TestLoadConfigDefaultsMissingBackendKindToOpencode(t *testing.T) {
 	}
 	if config.PiApprovalReviewerTimeoutSeconds != DefaultPiApprovalReviewerTimeoutSeconds {
 		t.Fatalf("legacy config reviewer timeout = %d, want %d", config.PiApprovalReviewerTimeoutSeconds, DefaultPiApprovalReviewerTimeoutSeconds)
+	}
+	if config.PiApprovalReviewerMaxConcurrent != DefaultPiApprovalReviewerMaxConcurrent || config.PiApprovalReviewerMaxQueued != DefaultPiApprovalReviewerMaxQueued {
+		t.Fatalf("legacy config reviewer limits = %d/%d, want %d/%d", config.PiApprovalReviewerMaxConcurrent, config.PiApprovalReviewerMaxQueued, DefaultPiApprovalReviewerMaxConcurrent, DefaultPiApprovalReviewerMaxQueued)
 	}
 }
 

@@ -9,7 +9,7 @@ import type { Readable, Writable } from 'node:stream'
 
 const sepAlt = sep === '/' ? '\\' : '/'
 
-export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v9'
+export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v10'
 export const EXPECTED_SDK_VERSION = '0.84.1'
 export const EXPECTED_SDK_PACKAGE = '@earendil-works/pi-coding-agent'
 // MAX_LINE_BYTES bounds an input line read from stdin. It mirrors the Go side's
@@ -97,6 +97,7 @@ export type SidecarOperation =
   | 'model.catalog'
   | 'model.set'
   | 'approval.review'
+  | 'limits.set'
   | 'diagnostics.capabilities'
   | 'diagnostics.health'
 
@@ -2016,6 +2017,23 @@ export class PiBridge {
   private readonly caps: SidecarCapabilities
   private readonly catalog: SidecarSessionCatalog
   private readonly eventEpoch = randomBytes(24).toString('base64url')
+  // sideOperationLimits is the live slot-pool configuration shared with
+  // readLines. limits.set mutates this object in place so every later
+  // acquisition observes the new bounds.
+  readonly sideOperationLimits: PiSideOperationLimits = {
+    maxConcurrent: MAX_CONCURRENT_SIDE_REQUESTS,
+    maxQueued: MAX_QUEUED_SIDE_REQUESTS,
+  }
+  private readonly sideOperationLimitListeners = new Set<() => void>()
+
+  // watchSideOperationLimits registers a listener that fires after limits.set
+  // changes the pool bounds, so readLines can admit waiters into newly opened
+  // slots without waiting for a running operation to finish. It returns an
+  // unsubscribe function.
+  watchSideOperationLimits(listener: () => void): () => void {
+    this.sideOperationLimitListeners.add(listener)
+    return () => { this.sideOperationLimitListeners.delete(listener) }
+  }
     private readonly pendingChatUpdates = new Map<string, {
         timer?: ReturnType<typeof setTimeout>
         queued: boolean
@@ -2211,6 +2229,18 @@ export class PiBridge {
           if (!sessionId || !cwd || !validProviderId(providerId) || !validModelId(modelId) || !BROKER_TOOL_NAMES.includes(tool as BrokerToolName) || policy !== 'balanced-v2') return { status: 400, ok: false, body: { error: 'invalid approval.review params' } }
           if (tool === 'bash' ? !command || command.includes('\x00') || Buffer.byteLength(command, 'utf8') > 8192 : !path || path.includes('\x00') || !isAbsolute(path) || Buffer.byteLength(path, 'utf8') > 4096) return { status: 400, ok: false, body: { error: 'invalid approval.review scope' } }
           return { status: 200, ok: true, body: await this.catalog.approvalReview({ sessionId, cwd, providerId, modelId, tool: tool as BrokerToolName, path, command, policy, signal }) }
+        }
+        case 'limits.set': {
+          if (!hasExactKeys(params, ['maxConcurrent', 'maxQueued'])) return { status: 400, ok: false, body: { error: 'invalid limits.set params' } }
+          const maxConcurrent = params.maxConcurrent
+          const maxQueued = params.maxQueued
+          if (typeof maxConcurrent !== 'number' || typeof maxQueued !== 'number' || !validSideOperationLimits({ maxConcurrent, maxQueued })) {
+            return { status: 400, ok: false, body: { error: 'invalid limits.set values' } }
+          }
+          this.sideOperationLimits.maxConcurrent = maxConcurrent
+          this.sideOperationLimits.maxQueued = maxQueued
+          for (const listener of this.sideOperationLimitListeners) listener()
+          return { status: 200, ok: true, body: { maxConcurrent, maxQueued } }
         }
         case 'model.set': {
           if (!this.caps.modelSelection) return { status: 501, ok: false, body: { error: 'model selection unavailable' } }
@@ -3070,25 +3100,43 @@ function isCancelFrame(value: unknown): value is CancelFrame {
 // scan remain residual local-memory risks that are bounded elsewhere (request
 // body limits, MAX_LINE_BYTES) but not eliminated.
 const MAX_PENDING_REQUESTS = 64
+// The Agent can reconfigure the side-operation pool at runtime through
+// limits.set. These values are the defaults of a standalone bridge; the Agent
+// validates the same bounds before it sends a replacement.
+export const MIN_SIDE_OPERATION_CONCURRENCY = 1
+export const MAX_SIDE_OPERATION_CONCURRENCY = 64
+export const MIN_SIDE_OPERATION_QUEUE = 1
+export const MAX_SIDE_OPERATION_QUEUE = 256
 export const MAX_CONCURRENT_SIDE_REQUESTS = 10
-// MAX_QUEUED_SIDE_REQUESTS bounds the FIFO of side operations that wait for a
-// slot. The queue absorbs review bursts without failing closed, but it stays
-// bounded: when it is full, new side requests get a correlated 503-ish error
-// frame instead of waiting indefinitely behind the Agent-side review deadline.
 export const MAX_QUEUED_SIDE_REQUESTS = 32
+
+// PiSideOperationLimits is the live slot-pool configuration for approval.review
+// and model.catalog. The object is mutable: limits.set replaces its values and
+// readLines reads them for every acquisition.
+export interface PiSideOperationLimits {
+  maxConcurrent: number
+  maxQueued: number
+}
+
+function validSideOperationLimits(value: PiSideOperationLimits): boolean {
+  return Number.isInteger(value.maxConcurrent) && value.maxConcurrent >= MIN_SIDE_OPERATION_CONCURRENCY && value.maxConcurrent <= MAX_SIDE_OPERATION_CONCURRENCY &&
+    Number.isInteger(value.maxQueued) && value.maxQueued >= MIN_SIDE_OPERATION_QUEUE && value.maxQueued <= MAX_SIDE_OPERATION_QUEUE
+}
 
 // readLines reads stdio v2 frames. Ordinary requests are dispatched through a
 // serialized promise chain (one at a time) so catalog mutations are not
 // concurrent. Bounded approval.review and read-only model.catalog operations
 // run beside the active chat request: approval review would otherwise deadlock,
 // while settings catalog reads must not time out behind a long prompt. These
-// side operations use a slot pool of MAX_CONCURRENT_SIDE_REQUESTS; requests
-// above the pool wait in a FIFO of MAX_QUEUED_SIDE_REQUESTS instead of failing
-// immediately, because a rejected review costs a human approval. Each request
-// carries its own AbortController registered by id. Cancel frames abort the
-// matching controller immediately. The returned promise resolves only after
-// both the queue and concurrent operations drain.
-export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBroker, input: Readable = stdin, write: (frame: Frame) => Promise<void> = writeFrame): Promise<void> {
+// side operations use a slot pool whose live bounds come from
+// bridge.sideOperationLimits; requests above the pool wait in a FIFO instead of
+// failing immediately, because a rejected review costs a human approval.
+// limits.set is a control operation: it applies immediately, even when every
+// slot and queue entry is busy. Each request carries its own AbortController
+// registered by id. Cancel frames abort the matching controller immediately.
+// The returned promise resolves only after both the queue and concurrent
+// operations drain.
+export async function readLines(bridge: Pick<PiBridge, 'handle'> & Partial<Pick<PiBridge, 'sideOperationLimits' | 'watchSideOperationLimits'>>, broker: ToolBroker, input: Readable = stdin, write: (frame: Frame) => Promise<void> = writeFrame): Promise<void> {
     const rl = createInterface({ input, terminal: false, crlfDelay: Infinity })
   const controllers = new Map<string, AbortController>()
   let queue: Promise<void> = Promise.resolve()
@@ -3098,21 +3146,38 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBr
   let concurrentOperationError: unknown
   // Side-operation slot pool and its FIFO wait queue. Only the reader loop and
   // the operation finally blocks touch this state. A granted slot transfers
-  // directly to the oldest waiter, so the counter changes only on release to
-  // the pool.
+  // directly to the oldest waiter, so the counter changes only when a released
+  // slot returns to the pool. The bounds object is shared with the bridge so
+  // limits.set can reconfigure the pool in place.
+  const sideLimits: PiSideOperationLimits = bridge.sideOperationLimits ?? {
+    maxConcurrent: MAX_CONCURRENT_SIDE_REQUESTS,
+    maxQueued: MAX_QUEUED_SIDE_REQUESTS,
+  }
   let activeSideOperations = 0
   const sideSlotWaiters: Array<() => void> = []
+
+  // admitSideWaiters grants waiters into every slot newly opened by a limits
+  // change. It is a no-op when the pool is full.
+  const admitSideWaiters = () => {
+    while (sideSlotWaiters.length > 0 && activeSideOperations < sideLimits.maxConcurrent) {
+      const next = sideSlotWaiters.shift()
+      if (!next) break
+      activeSideOperations++
+      next()
+    }
+  }
+  const stopWatchingSideLimits = bridge.watchSideOperationLimits?.(admitSideWaiters)
 
   // acquireSideSlot claims one side-operation slot. It resolves true when a
   // slot is granted, and false when the request is canceled while waiting or
   // when the wait queue is full. A granted slot must be released exactly once.
   const acquireSideSlot = (signal: AbortSignal): Promise<boolean> => {
     if (signal.aborted) return Promise.resolve(false)
-    if (activeSideOperations < MAX_CONCURRENT_SIDE_REQUESTS) {
+    if (activeSideOperations < sideLimits.maxConcurrent) {
       activeSideOperations++
       return Promise.resolve(true)
     }
-    if (sideSlotWaiters.length >= MAX_QUEUED_SIDE_REQUESTS) return Promise.resolve(false)
+    if (sideSlotWaiters.length >= sideLimits.maxQueued) return Promise.resolve(false)
     return new Promise<boolean>((resolve) => {
       let settled = false
       const grant = () => {
@@ -3133,15 +3198,12 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBr
     })
   }
 
-  // releaseSideSlot hands the freed slot to the oldest waiter, or returns it to
-  // the pool when nobody waits.
+  // releaseSideSlot returns a finished slot to the pool and admits the oldest
+  // waiters while capacity allows, so a lowered limit drains naturally and a
+  // raised limit admits immediately.
   const releaseSideSlot = () => {
-    const next = sideSlotWaiters.shift()
-    if (next) {
-      next()
-      return
-    }
     activeSideOperations = Math.max(0, activeSideOperations - 1)
+    admitSideWaiters()
   }
     let readFailed = false
     try {
@@ -3198,18 +3260,34 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBr
       continue
     }
     const runsConcurrently = parsed.operation === 'approval.review' || parsed.operation === 'model.catalog'
+    // limits.set is a control operation. It bypasses the serialized queue and
+    // the slot pool so a settings change applies at once, even under overload.
+    const runsImmediately = parsed.operation === 'limits.set'
     const controller = new AbortController()
     controllers.set(parsed.id, controller)
     pending.count++
     const id = parsed.id
     const op = parsed.operation
     const params = (parsed.params ?? {}) as Record<string, unknown>
-    if (runsConcurrently) {
+    if (runsConcurrently || runsImmediately) {
       // Approval review and the read-only settings catalog bypass the serialized
       // request queue. They run inside the bounded slot pool and wait in its
-      // FIFO when every slot is busy.
+      // FIFO when every slot is busy. limits.set runs outside the pool as well.
       const operation = (async () => {
         try {
+          if (runsImmediately) {
+            if (controller.signal.aborted) {
+              await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
+              return
+            }
+            const { status, body, ok } = await bridge.handle(op, params, controller.signal)
+            if (controller.signal.aborted) {
+              await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
+              return
+            }
+            await writeResultFrame(id, ok, status, body, write)
+            return
+          }
           if (!(await acquireSideSlot(controller.signal))) {
             if (controller.signal.aborted) {
               await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
@@ -3295,6 +3373,7 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBr
         running.abort()
         controllers.forEach((ctl) => ctl.abort())
         controllers.clear()
+        stopWatchingSideLimits?.()
         broker.shutdown()
         rl.close()
         // Drain on every exit, without replacing a read/write error with a later

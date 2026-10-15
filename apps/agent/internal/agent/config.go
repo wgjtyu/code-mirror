@@ -75,6 +75,16 @@ const (
 	DefaultPiApprovalReviewerTimeoutSeconds = 90
 	MinPiApprovalReviewerTimeoutSeconds     = 1
 	MaxPiApprovalReviewerTimeoutSeconds     = 300
+	// DefaultPiApprovalReviewerMaxConcurrent and DefaultPiApprovalReviewerMaxQueued
+	// configure the Pi sidecar slot pool for approval.review and model.catalog.
+	// They are applied to the live sidecar through limits.set and must stay in
+	// sync with MIN/MAX_SIDE_OPERATION_* in apps/pi-bridge/src/main.ts.
+	DefaultPiApprovalReviewerMaxConcurrent = 10
+	MinPiApprovalReviewerMaxConcurrent     = 1
+	MaxPiApprovalReviewerMaxConcurrent     = 64
+	DefaultPiApprovalReviewerMaxQueued     = 32
+	MinPiApprovalReviewerMaxQueued         = 1
+	MaxPiApprovalReviewerMaxQueued         = 256
 )
 
 type Config struct {
@@ -99,6 +109,8 @@ type Config struct {
 	PiApprovalReviewerProviderID     string   `json:"piApprovalReviewerProviderId"`
 	PiApprovalReviewerModelID        string   `json:"piApprovalReviewerModelId"`
 	PiApprovalReviewerTimeoutSeconds int      `json:"piApprovalReviewerTimeoutSeconds"`
+	PiApprovalReviewerMaxConcurrent  int      `json:"piApprovalReviewerMaxConcurrent"`
+	PiApprovalReviewerMaxQueued      int      `json:"piApprovalReviewerMaxQueued"`
 }
 
 func LoadConfig() Config {
@@ -152,6 +164,12 @@ func ValidateConfig(config Config) error {
 	if _, err := normalizePiApprovalReviewerTimeoutSeconds(config.PiApprovalReviewerTimeoutSeconds); err != nil {
 		return err
 	}
+	if _, err := normalizePiApprovalReviewerMaxConcurrent(config.PiApprovalReviewerMaxConcurrent); err != nil {
+		return err
+	}
+	if _, err := normalizePiApprovalReviewerMaxQueued(config.PiApprovalReviewerMaxQueued); err != nil {
+		return err
+	}
 	if config.PiApprovalReviewerEnabled {
 		if kind != string(protocol.BackendKindPi) && kind != string(protocol.BackendKindHybrid) {
 			return fmt.Errorf("Pi approval reviewer requires a Pi backend")
@@ -177,6 +195,8 @@ func DefaultConfig() Config {
 		OpencodeHost:                     "127.0.0.1",
 		PortBase:                         4096,
 		PiApprovalReviewerTimeoutSeconds: DefaultPiApprovalReviewerTimeoutSeconds,
+		PiApprovalReviewerMaxConcurrent:  DefaultPiApprovalReviewerMaxConcurrent,
+		PiApprovalReviewerMaxQueued:      DefaultPiApprovalReviewerMaxQueued,
 	}
 }
 
@@ -196,6 +216,12 @@ func (c *Config) applyDefaults() {
 	if c.PiApprovalReviewerTimeoutSeconds == 0 {
 		c.PiApprovalReviewerTimeoutSeconds = DefaultPiApprovalReviewerTimeoutSeconds
 	}
+	if c.PiApprovalReviewerMaxConcurrent == 0 {
+		c.PiApprovalReviewerMaxConcurrent = DefaultPiApprovalReviewerMaxConcurrent
+	}
+	if c.PiApprovalReviewerMaxQueued == 0 {
+		c.PiApprovalReviewerMaxQueued = DefaultPiApprovalReviewerMaxQueued
+	}
 }
 
 func normalizePiApprovalReviewerTimeoutSeconds(value int) (int, error) {
@@ -204,6 +230,26 @@ func normalizePiApprovalReviewerTimeoutSeconds(value int) (int, error) {
 	}
 	if value < MinPiApprovalReviewerTimeoutSeconds || value > MaxPiApprovalReviewerTimeoutSeconds {
 		return 0, fmt.Errorf("Pi approval reviewer timeout must be between %d and %d seconds", MinPiApprovalReviewerTimeoutSeconds, MaxPiApprovalReviewerTimeoutSeconds)
+	}
+	return value, nil
+}
+
+func normalizePiApprovalReviewerMaxConcurrent(value int) (int, error) {
+	if value == 0 {
+		return DefaultPiApprovalReviewerMaxConcurrent, nil
+	}
+	if value < MinPiApprovalReviewerMaxConcurrent || value > MaxPiApprovalReviewerMaxConcurrent {
+		return 0, fmt.Errorf("Pi approval reviewer concurrency must be between %d and %d", MinPiApprovalReviewerMaxConcurrent, MaxPiApprovalReviewerMaxConcurrent)
+	}
+	return value, nil
+}
+
+func normalizePiApprovalReviewerMaxQueued(value int) (int, error) {
+	if value == 0 {
+		return DefaultPiApprovalReviewerMaxQueued, nil
+	}
+	if value < MinPiApprovalReviewerMaxQueued || value > MaxPiApprovalReviewerMaxQueued {
+		return 0, fmt.Errorf("Pi approval reviewer queue length must be between %d and %d", MinPiApprovalReviewerMaxQueued, MaxPiApprovalReviewerMaxQueued)
 	}
 	return value, nil
 }

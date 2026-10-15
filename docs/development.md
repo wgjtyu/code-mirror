@@ -125,15 +125,16 @@ standard Git for Windows locations, or `PATH`; it does not fall back to CMD.
 See [ADR-0079](ADR/0079.use-git-bash-for-windows-pi-shell.md).
 
 The bridge must load `@earendil-works/pi-coding-agent@0.84.1` and speaks the
-Code Mirror `pi-bridge.v9` JSONL protocol. Version 9 adds tuple-scoped Pi
-session status replacements; version 8 added Agent-brokered `write`, `edit`,
-and `bash` tools with Pi-owned approvals; version 7 added
-bounded pre-ready startup-stage diagnostics, and version 6 added
-workspace-contained read-only tools. The protocol also supports the session
-catalog, text chat, bounded sequenced chat events, and native model catalog and
-selection operations. Agents still accept versions 4 through 8 with their
-reported capabilities disabled or reduced. Do not configure the npm `pi` CLI,
-`pi.cmd`, or another CLI wrapper as the bridge.
+Code Mirror `pi-bridge.v10` JSONL protocol. Version 10 adds the Agent-only
+`limits.set` control operation for the approval-review and model-catalog slot
+pool; version 9 added tuple-scoped Pi session status replacements; version 8
+added Agent-brokered `write`, `edit`, and `bash` tools with Pi-owned approvals;
+version 7 added bounded pre-ready startup-stage diagnostics, and version 6
+added workspace-contained read-only tools. The protocol also supports the
+session catalog, text chat, bounded sequenced chat events, and native model
+catalog and selection operations. Agents still accept versions 4 through 9 with
+their reported capabilities disabled or reduced. Do not configure the npm `pi`
+CLI, `pi.cmd`, or another CLI wrapper as the bridge.
 
 Active Pi chat runtimes reconcile idle SDK state with externally modified
 session files while live event subscribers exist. See

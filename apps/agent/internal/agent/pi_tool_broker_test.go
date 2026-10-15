@@ -86,7 +86,7 @@ func dispatchPiTool(t *testing.T, rt *PiRuntime, req piToolRequest) {
 // a configured reviewer do not have to mutate the runtime config directly.
 func enablePiTestReviewer(t *testing.T, rt *PiRuntime) {
 	t.Helper()
-	if err := rt.SetApprovalReviewer(true, "review-provider", "review-model", DefaultPiApprovalReviewerTimeoutSeconds); err != nil {
+	if err := rt.SetApprovalReviewer(true, "review-provider", "review-model", DefaultPiApprovalReviewerTimeoutSeconds, DefaultPiApprovalReviewerMaxConcurrent, DefaultPiApprovalReviewerMaxQueued); err != nil {
 		t.Fatalf("set approval reviewer: %v", err)
 	}
 }
@@ -1082,18 +1082,23 @@ func TestPiToolReverseFrameStrictness(t *testing.T) {
 	}
 }
 
-func TestPiRuntimeV9V8AndV7BrokerCapabilities(t *testing.T) {
-	v9, err := decodeFrameStrict([]byte(readyFrame()))
+func TestPiRuntimeV10V9V8AndV7BrokerCapabilities(t *testing.T) {
+	v10, err := decodeFrameStrict([]byte(readyFrame()))
+	if err != nil || !v10.Capabilities.WorkspaceMutationTools || !v10.Capabilities.ToolApprovals || !v10.Capabilities.ModelInvocation || !newTestRuntime(t, Config{}).validateReadyLocked(v10) {
+		t.Fatalf("v10 capabilities = %#v, %v", v10.Capabilities, err)
+	}
+	v9Raw := strings.ReplaceAll(readyFrame(), "pi-bridge.v10", "pi-bridge.v9")
+	v9, err := decodeFrameStrict([]byte(v9Raw))
 	if err != nil || !v9.Capabilities.WorkspaceMutationTools || !v9.Capabilities.ToolApprovals || !v9.Capabilities.ModelInvocation || !newTestRuntime(t, Config{}).validateReadyLocked(v9) {
 		t.Fatalf("v9 capabilities = %#v, %v", v9.Capabilities, err)
 	}
-	v8Raw := strings.ReplaceAll(readyFrame(), "pi-bridge.v9", "pi-bridge.v8")
+	v8Raw := strings.ReplaceAll(readyFrame(), "pi-bridge.v10", "pi-bridge.v8")
 	v8Raw = strings.Replace(v8Raw, `"modelInvocation":true`, `"modelInvocation":false`, 1)
 	v8, err := decodeFrameStrict([]byte(v8Raw))
 	if err != nil || !v8.Capabilities.WorkspaceMutationTools || !v8.Capabilities.ToolApprovals || !newTestRuntime(t, Config{}).validateReadyLocked(v8) {
 		t.Fatalf("v8 capabilities = %#v, %v", v8.Capabilities, err)
 	}
-	v7Raw := strings.ReplaceAll(readyFrame(), "pi-bridge.v9", "pi-bridge.v7")
+	v7Raw := strings.ReplaceAll(readyFrame(), "pi-bridge.v10", "pi-bridge.v7")
 	v7Raw = strings.Replace(v7Raw, `"modelInvocation":true`, `"modelInvocation":false`, 1)
 	v7Raw = strings.ReplaceAll(v7Raw, `,"workspaceMutationTools":true,"toolApprovals":true`, "")
 	v7, err := decodeFrameStrict([]byte(v7Raw))
@@ -1108,37 +1113,44 @@ func TestPiRuntimeV9V8AndV7BrokerCapabilities(t *testing.T) {
 var _ io.WriteCloser = (*piToolResultSink)(nil)
 
 func TestPiRuntimeSetApprovalReviewerValidatesAndReplaces(t *testing.T) {
-	seeded := NewPiRuntime(Config{PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "provider", PiApprovalReviewerModelID: "model", PiApprovalReviewerTimeoutSeconds: 45}, zap.NewNop())
-	if got := seeded.approvalReviewer(); !got.Enabled || got.ProviderID != "provider" || got.ModelID != "model" || got.Timeout != 45*time.Second {
+	seeded := NewPiRuntime(Config{PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "provider", PiApprovalReviewerModelID: "model", PiApprovalReviewerTimeoutSeconds: 45, PiApprovalReviewerMaxConcurrent: 6, PiApprovalReviewerMaxQueued: 12}, zap.NewNop())
+	if got := seeded.approvalReviewer(); !got.Enabled || got.ProviderID != "provider" || got.ModelID != "model" || got.Timeout != 45*time.Second || got.MaxConcurrent != 6 || got.MaxQueued != 12 {
 		t.Fatalf("constructor reviewer = %+v", got)
 	}
 
 	rt := NewPiRuntime(Config{}, zap.NewNop())
-	if got := rt.approvalReviewer(); got.Enabled || got.Timeout != DefaultPiApprovalReviewerTimeoutSeconds*time.Second {
+	if got := rt.approvalReviewer(); got.Enabled || got.Timeout != DefaultPiApprovalReviewerTimeoutSeconds*time.Second || got.MaxConcurrent != DefaultPiApprovalReviewerMaxConcurrent || got.MaxQueued != DefaultPiApprovalReviewerMaxQueued {
 		t.Fatalf("reviewer without configuration = %+v", got)
 	}
-	if err := rt.SetApprovalReviewer(true, "bad provider", "model", 30); err == nil {
+	if err := rt.SetApprovalReviewer(true, "bad provider", "model", 30, 10, 32); err == nil {
 		t.Fatal("expected an invalid provider to be rejected")
 	}
-	if err := rt.SetApprovalReviewer(true, "provider", "", 30); err == nil {
+	if err := rt.SetApprovalReviewer(true, "provider", "", 30, 10, 32); err == nil {
 		t.Fatal("expected a missing model to be rejected")
 	}
-	if err := rt.SetApprovalReviewer(true, "provider", "model", MaxPiApprovalReviewerTimeoutSeconds+1); err == nil {
+	if err := rt.SetApprovalReviewer(true, "provider", "model", MaxPiApprovalReviewerTimeoutSeconds+1, 10, 32); err == nil {
 		t.Fatal("expected an invalid timeout to be rejected")
 	}
-	if got := rt.approvalReviewer(); got.Enabled || got.ProviderID != "" || got.ModelID != "" || got.Timeout != DefaultPiApprovalReviewerTimeoutSeconds*time.Second {
+	if err := rt.SetApprovalReviewer(true, "provider", "model", 30, MaxPiApprovalReviewerMaxConcurrent+1, 32); err == nil {
+		t.Fatal("expected an invalid concurrency to be rejected")
+	}
+	if err := rt.SetApprovalReviewer(true, "provider", "model", 30, 10, MaxPiApprovalReviewerMaxQueued+1); err == nil {
+		t.Fatal("expected an invalid queue length to be rejected")
+	}
+	if got := rt.approvalReviewer(); got.Enabled || got.ProviderID != "" || got.ModelID != "" || got.Timeout != DefaultPiApprovalReviewerTimeoutSeconds*time.Second || got.MaxConcurrent != DefaultPiApprovalReviewerMaxConcurrent || got.MaxQueued != DefaultPiApprovalReviewerMaxQueued {
 		t.Fatalf("invalid update mutated the reviewer: %+v", got)
 	}
-	if err := rt.SetApprovalReviewer(true, "provider", "model", 60); err != nil {
+	if err := rt.SetApprovalReviewer(true, "provider", "model", 60, 20, 40); err != nil {
 		t.Fatal(err)
 	}
-	if got := rt.approvalReviewer(); !got.Enabled || got.ProviderID != "provider" || got.ModelID != "model" || got.Timeout != time.Minute {
+	if got := rt.approvalReviewer(); !got.Enabled || got.ProviderID != "provider" || got.ModelID != "model" || got.Timeout != time.Minute || got.MaxConcurrent != 20 || got.MaxQueued != 40 {
 		t.Fatalf("reviewer = %+v", got)
 	}
-	if err := rt.SetApprovalReviewer(false, "", "", 15); err != nil {
+	// Zero values normalize to the defaults instead of an error.
+	if err := rt.SetApprovalReviewer(false, "", "", 15, 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	if got := rt.approvalReviewer(); got.Enabled || got.Timeout != 15*time.Second {
+	if got := rt.approvalReviewer(); got.Enabled || got.Timeout != 15*time.Second || got.MaxConcurrent != DefaultPiApprovalReviewerMaxConcurrent || got.MaxQueued != DefaultPiApprovalReviewerMaxQueued {
 		t.Fatalf("reviewer not disabled: %+v", got)
 	}
 }

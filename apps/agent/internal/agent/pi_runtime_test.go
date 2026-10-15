@@ -153,7 +153,7 @@ func writeScript(t *testing.T, body string) string {
 }
 
 func readyFrame() string {
-	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v9","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":true,"readOnlyTools":true,"workspaceMutationTools":true,"toolApprovals":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v9"}}`
+	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v10","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":true,"readOnlyTools":true,"workspaceMutationTools":true,"toolApprovals":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v10"}}`
 }
 
 func TestFakeBridgeReadyHandshake(t *testing.T) {
@@ -664,6 +664,50 @@ func TestPiRuntimeAcceptsV5WithoutToolCapability(t *testing.T) {
 	}
 }
 
+func TestPiRuntimeAppliesSideOperationLimitsOnlyToV10Bridges(t *testing.T) {
+	rt, sink, _ := newPiToolTestRuntime(t, t.TempDir(), filepath.Join(t.TempDir(), "state.db"))
+
+	// A v9 bridge does not define limits.set, so nothing is sent.
+	rt.mu.Lock()
+	rt.caps.ProtocolVersion = piModelInvocationProtocolVersion
+	rt.mu.Unlock()
+	if err := rt.applySideOperationLimits(context.Background()); err != nil {
+		t.Fatalf("v9 limits apply: %v", err)
+	}
+	select {
+	case line := <-sink.lines:
+		t.Fatalf("v9 bridge must not receive limits.set: %s", line)
+	default:
+	}
+
+	// A v10 bridge receives the live reviewer limits and must echo them.
+	if err := rt.SetApprovalReviewer(true, "provider", "model", 60, 6, 12); err != nil {
+		t.Fatal(err)
+	}
+	rt.mu.Lock()
+	rt.caps.ProtocolVersion = piProtocolVersion
+	rt.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- rt.applySideOperationLimits(context.Background()) }()
+	line := nextPiToolLine(t, sink)
+	var request struct {
+		ID        string         `json:"id"`
+		Operation string         `json:"operation"`
+		Params    map[string]any `json:"params"`
+	}
+	if err := json.Unmarshal(line, &request); err != nil || request.ID == "" || request.Operation != piSideOperationLimitsOperation {
+		t.Fatalf("limits request = %s, %v", line, err)
+	}
+	if request.Params["maxConcurrent"] != float64(6) || request.Params["maxQueued"] != float64(12) {
+		t.Fatalf("limits params = %+v", request.Params)
+	}
+	body, _ := json.Marshal(map[string]int{"maxConcurrent": 6, "maxQueued": 12})
+	rt.deliverPending(request.ID, piFrame{Kind: "result", ID: request.ID, Ok: true, Status: http.StatusOK, Body: body}, 1)
+	if err := <-done; err != nil {
+		t.Fatalf("v10 limits apply: %v", err)
+	}
+}
+
 func TestPiRuntimeListsLocalModelCatalogWithoutSession(t *testing.T) {
 	rt, sink, _ := newPiToolTestRuntime(t, t.TempDir(), filepath.Join(t.TempDir(), "state.db"))
 	rt.mu.Lock()
@@ -703,8 +747,9 @@ func TestPiRuntimeModelInvocationCapabilityMatchesProtocol(t *testing.T) {
 		modelInvocation bool
 		wantValid       bool
 	}{
-		{name: "v9 advertises invocation", protocolVersion: piProtocolVersion, modelInvocation: true, wantValid: true},
-		{name: "older v9 omits invocation", protocolVersion: piProtocolVersion, modelInvocation: false, wantValid: true},
+		{name: "v10 advertises invocation", protocolVersion: piProtocolVersion, modelInvocation: true, wantValid: true},
+		{name: "older v10 omits invocation", protocolVersion: piProtocolVersion, modelInvocation: false, wantValid: true},
+		{name: "v9 advertises invocation", protocolVersion: piModelInvocationProtocolVersion, modelInvocation: true, wantValid: true},
 		{name: "v8 has no invocation", protocolVersion: piBrokerProtocolVersion, modelInvocation: false, wantValid: true},
 		{name: "v8 cannot advertise invocation", protocolVersion: piBrokerProtocolVersion, modelInvocation: true, wantValid: false},
 	} {
@@ -726,7 +771,7 @@ func TestPiRuntimeModelInvocationCapabilityMatchesProtocol(t *testing.T) {
 }
 
 func TestPiRuntimeAcceptsV6WithoutStartupStageFrames(t *testing.T) {
-	legacy := strings.ReplaceAll(readyFrame(), "pi-bridge.v9", "pi-bridge.v6")
+	legacy := strings.ReplaceAll(readyFrame(), "pi-bridge.v10", "pi-bridge.v6")
 	legacy = strings.Replace(legacy, `"modelInvocation":true`, `"modelInvocation":false`, 1)
 	legacy = strings.ReplaceAll(legacy, `,"workspaceMutationTools":true,"toolApprovals":true`, "")
 	frame, err := decodeFrameStrict([]byte(legacy))

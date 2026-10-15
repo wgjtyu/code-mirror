@@ -16,4 +16,6 @@ export const emptyConfig: AgentConfig = {
   piApprovalReviewerProviderId: "",
   piApprovalReviewerModelId: "",
   piApprovalReviewerTimeoutSeconds: 90,
+  piApprovalReviewerMaxConcurrent: 10,
+  piApprovalReviewerMaxQueued: 32,
 };

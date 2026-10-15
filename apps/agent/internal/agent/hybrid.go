@@ -144,7 +144,7 @@ func (rt *BackendRouter) ListPiModels(ctx context.Context) ([]protocol.PiModel, 
 // would drop running sessions. It reports whether a Pi runtime was present to
 // update; a stopped or absent runtime needs no update because the next start
 // reads the persisted configuration.
-func (rt *BackendRouter) SetPiApprovalReviewer(enabled bool, providerID, modelID string, timeoutSeconds int) (bool, error) {
+func (rt *BackendRouter) SetPiApprovalReviewer(enabled bool, providerID, modelID string, timeoutSeconds, maxConcurrent, maxQueued int) (bool, error) {
 	rt.mu.Lock()
 	if rt.stopped || rt.pi == nil {
 		rt.mu.Unlock()
@@ -154,7 +154,7 @@ func (rt *BackendRouter) SetPiApprovalReviewer(enabled bool, providerID, modelID
 	pi := rt.pi
 	rt.mu.Unlock()
 	defer rt.decrementActive()
-	return true, pi.SetApprovalReviewer(enabled, providerID, modelID, timeoutSeconds)
+	return true, pi.SetApprovalReviewer(enabled, providerID, modelID, timeoutSeconds, maxConcurrent, maxQueued)
 }
 
 // Handle dispatches a tunnel request to the correct backend.

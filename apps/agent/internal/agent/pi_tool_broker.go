@@ -597,6 +597,11 @@ type piApprovalReviewerSettings struct {
 	ProviderID string
 	ModelID    string
 	Timeout    time.Duration
+	// MaxConcurrent and MaxQueued configure the sidecar slot pool through
+	// limits.set. They are Agent settings, not reviewer output, and they apply
+	// to approval.review and model.catalog alike.
+	MaxConcurrent int
+	MaxQueued     int
 }
 
 // approvalReviewer returns the current reviewer configuration. Callers take one
@@ -608,11 +613,13 @@ func (r *PiRuntime) approvalReviewer() piApprovalReviewerSettings {
 	return r.reviewer
 }
 
-// SetApprovalReviewer replaces the live reviewer configuration. An enabled
-// reviewer must name a valid model reference, and an invalid replacement leaves
-// the previous selection untouched. The reviewer only influences the next single
-// approval; this never grants or refreshes a session rule.
-func (r *PiRuntime) SetApprovalReviewer(enabled bool, providerID, modelID string, timeoutSeconds int) error {
+// SetApprovalReviewer replaces the live reviewer configuration and applies the
+// side-operation limits to the running sidecar. An enabled reviewer must name a
+// valid model reference, and an invalid replacement leaves the previous
+// selection untouched. The reviewer only influences the next single approval;
+// this never grants or refreshes a session rule. A limit update is best effort:
+// a missing or older sidecar keeps its current bounds.
+func (r *PiRuntime) SetApprovalReviewer(enabled bool, providerID, modelID string, timeoutSeconds, maxConcurrent, maxQueued int) error {
 	if enabled {
 		if err := (protocol.PiModelRef{ProviderID: providerID, ModelID: modelID}).Validate(); err != nil {
 			return fmt.Errorf("invalid Pi approval reviewer model: %w", err)
@@ -622,9 +629,74 @@ func (r *PiRuntime) SetApprovalReviewer(enabled bool, providerID, modelID string
 	if err != nil {
 		return err
 	}
+	maxConcurrent, err = normalizePiApprovalReviewerMaxConcurrent(maxConcurrent)
+	if err != nil {
+		return err
+	}
+	maxQueued, err = normalizePiApprovalReviewerMaxQueued(maxQueued)
+	if err != nil {
+		return err
+	}
 	r.reviewerMu.Lock()
-	r.reviewer = piApprovalReviewerSettings{Enabled: enabled, ProviderID: providerID, ModelID: modelID, Timeout: time.Duration(timeoutSeconds) * time.Second}
+	r.reviewer = piApprovalReviewerSettings{
+		Enabled:       enabled,
+		ProviderID:    providerID,
+		ModelID:       modelID,
+		Timeout:       time.Duration(timeoutSeconds) * time.Second,
+		MaxConcurrent: maxConcurrent,
+		MaxQueued:     maxQueued,
+	}
 	r.reviewerMu.Unlock()
+	// Best effort: the persisted config already changed, and every later runtime
+	// start reapplies the limits after ready.
+	ctx, cancel := context.WithTimeout(context.Background(), piLimitsApplyTimeout)
+	defer cancel()
+	if err := r.applySideOperationLimits(ctx); err != nil {
+		r.logger.Warn("pi side operation limits update failed", zap.Error(err))
+	}
+	return nil
+}
+
+// applySideOperationLimits pushes the live side-operation limits to a
+// pi-bridge.v10 sidecar. It is a no-op for a stopped runtime or an older
+// sidecar that does not define limits.set. The exact response is validated so a
+// mismatched sidecar never silently keeps different bounds.
+func (r *PiRuntime) applySideOperationLimits(ctx context.Context) error {
+	r.mu.Lock()
+	available := r.state == PiStateReady && r.caps != nil && r.caps.ProtocolVersion == piProtocolVersion
+	r.mu.Unlock()
+	if !available {
+		return nil
+	}
+	reviewer := r.approvalReviewer()
+	params, err := json.Marshal(map[string]int{
+		"maxConcurrent": reviewer.MaxConcurrent,
+		"maxQueued":     reviewer.MaxQueued,
+	})
+	if err != nil {
+		return err
+	}
+	id, err := randomPiID("pilm_")
+	if err != nil {
+		return err
+	}
+	frame, err := r.writeRequest(ctx, id, piSideOperationLimitsOperation, params)
+	if err != nil {
+		return err
+	}
+	if frame.Kind != "result" || !frame.Ok || frame.Status != http.StatusOK {
+		return errors.New("pi side operation limits rejected")
+	}
+	var applied struct {
+		MaxConcurrent int `json:"maxConcurrent"`
+		MaxQueued     int `json:"maxQueued"`
+	}
+	if err := decodeJSONExact(&applied, frame.Body); err != nil {
+		return fmt.Errorf("invalid side operation limits response: %w", err)
+	}
+	if applied.MaxConcurrent != reviewer.MaxConcurrent || applied.MaxQueued != reviewer.MaxQueued {
+		return errors.New("side operation limits response mismatch")
+	}
 	return nil
 }
 

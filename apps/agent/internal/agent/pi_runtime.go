@@ -23,14 +23,15 @@ import (
 )
 
 const (
-	piProtocolVersion              = "pi-bridge.v9"
-	piBrokerProtocolVersion        = "pi-bridge.v8"
-	piDiagnosticsProtocolVersion   = "pi-bridge.v7"
-	piReadOnlyToolsProtocolVersion = "pi-bridge.v6"
-	piModelProtocolVersion         = "pi-bridge.v5"
-	piLegacyChatProtocolVersion    = "pi-bridge.v4"
-	piExpectedSDKVersion           = "0.84.1"
-	piSDKPackage                   = "@earendil-works/pi-coding-agent"
+	piProtocolVersion                = "pi-bridge.v10"
+	piModelInvocationProtocolVersion = "pi-bridge.v9"
+	piBrokerProtocolVersion          = "pi-bridge.v8"
+	piDiagnosticsProtocolVersion     = "pi-bridge.v7"
+	piReadOnlyToolsProtocolVersion   = "pi-bridge.v6"
+	piModelProtocolVersion           = "pi-bridge.v5"
+	piLegacyChatProtocolVersion      = "pi-bridge.v4"
+	piExpectedSDKVersion             = "0.84.1"
+	piSDKPackage                     = "@earendil-works/pi-coding-agent"
 	// piNodeVersionMajor/Minor is the minimum supported Node version for the
 	// sidecar. The ready handshake rejects bridges reporting an older
 	// process.version. Aligned with package.json engines (>=22.19).
@@ -47,6 +48,13 @@ const (
 	// has a bounded window to run cleanup.
 	piStopGrace             = 10 * time.Second
 	piModelCatalogOperation = "model.catalog"
+	// piSideOperationLimitsOperation reconfigures the sidecar slot pool for
+	// approval.review and model.catalog. It exists from pi-bridge.v10 onward.
+	piSideOperationLimitsOperation = "limits.set"
+	// piLimitsApplyTimeout bounds one best-effort limits.set round trip. The
+	// sidecar answers it immediately, so a short deadline keeps a busy or hung
+	// sidecar from blocking runtime startup or a settings save.
+	piLimitsApplyTimeout = 5 * time.Second
 	// piStopTimeout bounds how long Stop waits for reap after a kill.
 	piStopTimeout = 5 * time.Second
 	// piHungGrace bounds how long the supervisor waits after a request is
@@ -437,6 +445,14 @@ func NewPiRuntimeWithDiagnostics(config Config, logger *zap.Logger, diagnostics 
 		// a non-positive or unbounded review context.
 		reviewerTimeoutSeconds = DefaultPiApprovalReviewerTimeoutSeconds
 	}
+	reviewerMaxConcurrent, err := normalizePiApprovalReviewerMaxConcurrent(config.PiApprovalReviewerMaxConcurrent)
+	if err != nil {
+		reviewerMaxConcurrent = DefaultPiApprovalReviewerMaxConcurrent
+	}
+	reviewerMaxQueued, err := normalizePiApprovalReviewerMaxQueued(config.PiApprovalReviewerMaxQueued)
+	if err != nil {
+		reviewerMaxQueued = DefaultPiApprovalReviewerMaxQueued
+	}
 	rt := &PiRuntime{
 		config:             config,
 		logger:             logger,
@@ -455,10 +471,12 @@ func NewPiRuntimeWithDiagnostics(config Config, logger *zap.Logger, diagnostics 
 		workspaceRootInfos: make(map[string]os.FileInfo),
 		hungGrace:          piHungGrace,
 		reviewer: piApprovalReviewerSettings{
-			Enabled:    config.PiApprovalReviewerEnabled,
-			ProviderID: config.PiApprovalReviewerProviderID,
-			ModelID:    config.PiApprovalReviewerModelID,
-			Timeout:    time.Duration(reviewerTimeoutSeconds) * time.Second,
+			Enabled:       config.PiApprovalReviewerEnabled,
+			ProviderID:    config.PiApprovalReviewerProviderID,
+			ModelID:       config.PiApprovalReviewerModelID,
+			Timeout:       time.Duration(reviewerTimeoutSeconds) * time.Second,
+			MaxConcurrent: reviewerMaxConcurrent,
+			MaxQueued:     reviewerMaxQueued,
 		},
 	}
 	// Launch hook. Per-instance and overridable for tests.
@@ -765,7 +783,7 @@ func (c *genChannels) readyFrameAllowed(protocolVersion string) bool {
 	if !c.readyStageSeen {
 		return true
 	}
-	return (protocolVersion == piProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion) && c.readyStageActive && c.readyStage == protocol.AgentDiagnosticReadyStageReadyWrite
+	return (protocolVersion == piProtocolVersion || protocolVersion == piModelInvocationProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion) && c.readyStageActive && c.readyStage == protocol.AgentDiagnosticReadyStageReadyWrite
 }
 
 // finish sets the generation's terminal result exactly once and closes doneCh.
@@ -1338,6 +1356,16 @@ func (r *PiRuntime) handleReady(frame piFrame, pgen piGen) {
 	}
 	r.mu.Unlock()
 	r.emitReadyTerminal(pgen.ch, protocol.AgentDiagnosticOutcomeSucceeded, "", &frame)
+	// Apply the Agent-configured side-operation limits to this generation. The
+	// call must not run on the read loop: writeRequest waits for a response that
+	// this loop delivers.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), piLimitsApplyTimeout)
+		defer cancel()
+		if err := r.applySideOperationLimits(ctx); err != nil {
+			r.logger.Warn("pi side operation limits apply failed", zap.Error(err))
+		}
+	}()
 }
 
 func (r *PiRuntime) broadcastEvent(frame piFrame, gen int64) {
@@ -1474,7 +1502,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 	}
 	modelCatalog := false
 	modelSelection := false
-	if protocolVersion == piProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion || protocolVersion == piModelProtocolVersion {
+	if protocolVersion == piProtocolVersion || protocolVersion == piModelInvocationProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion || protocolVersion == piModelProtocolVersion {
 		modelCatalog, err = b("modelCatalog", rc.ModelCatalog)
 		if err != nil {
 			return nil, err
@@ -1498,7 +1526,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 		return nil, err
 	}
 	readOnlyTools := false
-	if protocolVersion == piProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion {
+	if protocolVersion == piProtocolVersion || protocolVersion == piModelInvocationProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion {
 		readOnlyTools, err = b("readOnlyTools", rc.ReadOnlyTools)
 		if err != nil {
 			return nil, err
@@ -1508,7 +1536,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 	}
 	workspaceMutationTools := false
 	toolApprovals := false
-	if protocolVersion == piProtocolVersion || protocolVersion == piBrokerProtocolVersion {
+	if protocolVersion == piProtocolVersion || protocolVersion == piModelInvocationProtocolVersion || protocolVersion == piBrokerProtocolVersion {
 		workspaceMutationTools, err = b("workspaceMutationTools", rc.WorkspaceMutationTools)
 		if err != nil {
 			return nil, err
@@ -1580,24 +1608,24 @@ func (r *PiRuntime) validateReadyLocked(frame piFrame) bool {
 	if !nodeVersionSupported(frame.Version) {
 		return false
 	}
-	protocolOK := frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion || frame.ProtocolVersion == piLegacyChatProtocolVersion
+	protocolOK := frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion || frame.ProtocolVersion == piLegacyChatProtocolVersion
 	modelCapsOK := !caps.ModelCatalog && !caps.ModelSelection
-	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion {
+	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion {
 		modelCapsOK = caps.ModelCatalog && caps.ModelSelection
 	}
 	toolCapsOK := !caps.ReadOnlyTools
-	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion {
+	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion {
 		toolCapsOK = caps.ReadOnlyTools
 	}
 	brokerCapsOK := !caps.WorkspaceMutationTools && !caps.ToolApprovals
-	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion {
+	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion {
 		brokerCapsOK = caps.WorkspaceMutationTools && caps.ToolApprovals
 	}
 	// v9 introduced optional direct model invocation for the approval reviewer.
 	// Keep accepting an older v9 bridge that advertises false; the broker will
 	// then fail closed to human approval. Older protocol versions must never
 	// advertise the capability because they do not define approval.review.
-	modelInvocationOK := !caps.ModelInvocation || frame.ProtocolVersion == piProtocolVersion
+	modelInvocationOK := !caps.ModelInvocation || frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion
 	return protocolOK &&
 		frame.SDKVersion == piExpectedSDKVersion &&
 		caps.Health == true && caps.Chat == true && caps.Events == true && caps.Direct == false &&

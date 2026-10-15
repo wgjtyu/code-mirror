@@ -255,6 +255,27 @@ test('modelCatalog returns the refreshed configured models without requiring a s
   assert.equal((await bridge.handle('model.catalog', { sessionId: 'forged' })).status, 400)
 })
 
+test('limits.set validates bounds and updates the live side-operation pool', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
+  assert.deepEqual(bridge.sideOperationLimits, { maxConcurrent: 10, maxQueued: 32 })
+
+  assert.equal((await bridge.handle('limits.set', {})).status, 400)
+  assert.equal((await bridge.handle('limits.set', { maxConcurrent: 2, maxQueued: 1, extra: true })).status, 400)
+  assert.equal((await bridge.handle('limits.set', { maxConcurrent: 0, maxQueued: 1 })).status, 400)
+  assert.equal((await bridge.handle('limits.set', { maxConcurrent: 1.5, maxQueued: 1 })).status, 400)
+  assert.equal((await bridge.handle('limits.set', { maxConcurrent: 65, maxQueued: 1 })).status, 400)
+  assert.equal((await bridge.handle('limits.set', { maxConcurrent: 2, maxQueued: -1 })).status, 400)
+  assert.equal((await bridge.handle('limits.set', { maxConcurrent: 2, maxQueued: 0 })).status, 400)
+  assert.equal((await bridge.handle('limits.set', { maxConcurrent: 2, maxQueued: 257 })).status, 400)
+  assert.deepEqual(bridge.sideOperationLimits, { maxConcurrent: 10, maxQueued: 32 })
+
+  assert.deepEqual(await bridge.handle('limits.set', { maxConcurrent: 2, maxQueued: 1 }), { status: 200, ok: true, body: { maxConcurrent: 2, maxQueued: 1 } })
+  assert.deepEqual(bridge.sideOperationLimits, { maxConcurrent: 2, maxQueued: 1 })
+  assert.deepEqual(await bridge.handle('limits.set', { maxConcurrent: 64, maxQueued: 256 }), { status: 200, ok: true, body: { maxConcurrent: 64, maxQueued: 256 } })
+  assert.deepEqual(bridge.sideOperationLimits, { maxConcurrent: 64, maxQueued: 256 })
+})
+
 test('approvalReview uses the configured independent model and accepts only allow or escalate', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cm-pi-approval-review-'))
   let reviewContext: unknown
