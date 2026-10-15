@@ -201,9 +201,42 @@ func ParseDirectFrame(data []byte) (DirectFrameHeader, []byte, error) {
 func ValidateSTUNURLs(urls []string) error {
 	for _, value := range urls {
 		parsed, err := url.ParseRequestURI(value)
-		if err != nil || (parsed.Scheme != "stun" && parsed.Scheme != "stuns") || (parsed.Host == "" && parsed.Opaque == "") || parsed.User != nil {
+		// A "stun:host@..." value parses into Opaque, so parsed.User stays nil.
+		// Reject "@" outright to keep credentials out of client ICE configuration.
+		if err != nil || (parsed.Scheme != "stun" && parsed.Scheme != "stuns") || (parsed.Host == "" && parsed.Opaque == "") || parsed.User != nil || strings.Contains(value, "@") {
 			return fmt.Errorf("invalid STUN URL %q", value)
 		}
+	}
+	return nil
+}
+
+// MaxDirectSTUNURLs bounds the administrator-configured STUN server list. ICE
+// queries every configured server, so a longer list only delays gathering.
+const MaxDirectSTUNURLs = 8
+
+// ValidateDirectSTUNURLs accepts a bounded, de-duplicated STUN-only server
+// list. An empty list is valid: it means the peers gather host candidates only,
+// and the admin API uses it as the "direct transport disabled" switch. TURN
+// URLs stay rejected because the direct data plane has no relay fallback
+// (ADR-0025), and credentials stay rejected because Cloud delivers this list to
+// both peers as public ICE configuration.
+func ValidateDirectSTUNURLs(urls []string) error {
+	if len(urls) > MaxDirectSTUNURLs {
+		return fmt.Errorf("at most %d STUN URLs are allowed", MaxDirectSTUNURLs)
+	}
+	seen := make(map[string]struct{}, len(urls))
+	for _, value := range urls {
+		if strings.TrimSpace(value) != value {
+			return fmt.Errorf("invalid STUN URL %q", value)
+		}
+		if err := ValidateSTUNURLs([]string{value}); err != nil {
+			return err
+		}
+		key := strings.ToLower(value)
+		if _, ok := seen[key]; ok {
+			return fmt.Errorf("duplicate STUN URL %q", value)
+		}
+		seen[key] = struct{}{}
 	}
 	return nil
 }

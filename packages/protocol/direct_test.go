@@ -3,6 +3,7 @@ package protocol
 import (
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -123,6 +124,34 @@ func TestValidateSTUNURLs(t *testing.T) {
 		if err := ValidateSTUNURLs([]string{value}); err == nil || !strings.Contains(err.Error(), "invalid STUN URL") {
 			t.Fatalf("%q should be rejected, got %v", value, err)
 		}
+	}
+}
+
+func TestValidateDirectSTUNURLs(t *testing.T) {
+	valid := []string{"stun:stun.one.example.test:3478", "stuns://stun.two.example.test:5349", "stun:stun.three.example.test"}
+	if err := ValidateDirectSTUNURLs(valid); err != nil {
+		t.Fatalf("valid direct STUN URLs: %v", err)
+	}
+	if err := ValidateDirectSTUNURLs(nil); err != nil {
+		t.Fatalf("an empty list is the disabled state: %v", err)
+	}
+	if err := ValidateDirectSTUNURLs([]string{"stun:stun.one.example.test:3478", "STUN:STUN.ONE.EXAMPLE.TEST:3478"}); err == nil {
+		t.Fatal("case-insensitive duplicates were accepted")
+	}
+	if err := ValidateDirectSTUNURLs([]string{" stun:stun.one.example.test:3478"}); err == nil {
+		t.Fatal("a padded URL was accepted")
+	}
+	for _, value := range []string{"turn:relay.example.test:3478", "turns://relay.example.test:5349", "stun:user:secret@stun.example.test:3478"} {
+		if err := ValidateDirectSTUNURLs([]string{value}); err == nil {
+			t.Fatalf("%q should be rejected", value)
+		}
+	}
+	over := make([]string, 0, MaxDirectSTUNURLs+1)
+	for i := 0; i <= MaxDirectSTUNURLs; i++ {
+		over = append(over, fmt.Sprintf("stun:stun-%d.example.test:3478", i))
+	}
+	if err := ValidateDirectSTUNURLs(over); err == nil {
+		t.Fatalf("%d URLs should exceed the limit", len(over))
 	}
 }
 

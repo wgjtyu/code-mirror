@@ -36,7 +36,7 @@ func TestDirectConfigDisabledAndNoStore(t *testing.T) {
 }
 
 func TestDirectDisabledForPiDevice(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DirectSTUNURLs: []string{"stun:stun.example.com:3478"}})
+	server := newDirectTestServerWithSettings(t, Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
 	cookie := login(t, server)
 	device := createDeviceForTestBackend(t, server, cookie, "pi-box", "pi").Device
 
@@ -310,7 +310,7 @@ func TestDirectLeaseExpiryCapsNearExpirySession(t *testing.T) {
 }
 
 func TestDirectLeaseRevocationHooks(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db"), DirectSTUNURLs: []string{"stun:stun.example.com:3478"}})
+	server := newDirectTestServerWithSettings(t, Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
 	adminCookie := login(t, server)
 	member := createUser(t, server, adminCookie, `{"username":"member","password":"password123","role":"member"}`)
 	memberCookie := loginWithCredentials(t, server, "member", "password123", http.StatusOK)
@@ -349,7 +349,7 @@ func TestDirectOfferDoesNotActivateAfterLogoutDuringAgentAnswer(t *testing.T) {
 }
 
 func TestDirectOfferDoesNotActivateAfterDisableDuringAgentAnswer(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db"), DirectSTUNURLs: []string{"stun:stun.example.com:3478"}})
+	server := newDirectTestServerWithSettings(t, Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
 	adminCookie := login(t, server)
 	member := createUser(t, server, adminCookie, `{"username":"member","password":"password123","role":"member"}`)
 	memberCookie := loginWithCredentials(t, server, "member", "password123", http.StatusOK)
@@ -405,7 +405,7 @@ func assertDirectOfferRevokedDuringAgentAnswer(t *testing.T, server *Server, coo
 }
 
 func TestDirectLeaseShareDeletionAndRevokedUserClose(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db"), DirectSTUNURLs: []string{"stun:stun.example.com:3478"}})
+	server := newDirectTestServerWithSettings(t, Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
 	adminCookie := login(t, server)
 	member := createUser(t, server, adminCookie, `{"username":"member","password":"password123","role":"member"}`)
 	memberCookie := loginWithCredentials(t, server, "member", "password123", http.StatusOK)
@@ -464,7 +464,7 @@ func TestDirectLeaseExpiryRemovesLease(t *testing.T) {
 }
 
 func TestDirectConfigHidesProjectOnlyAccess(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: t.TempDir() + "/cloud.db", DirectSTUNURLs: []string{"stun:stun.example.com:3478"}})
+	server := newDirectTestServerWithSettings(t, Config{Username: "admin", Password: "secret", DBPath: t.TempDir() + "/cloud.db"})
 	adminCookie := login(t, server)
 	member := createUser(t, server, adminCookie, `{"username":"member","password":"password123","role":"member"}`)
 	memberCookie := loginWithCredentials(t, server, "member", "password123", http.StatusOK)
@@ -486,9 +486,25 @@ func TestDirectConfigHidesProjectOnlyAccess(t *testing.T) {
 	}
 }
 
+// directTestSTUNURLs is the STUN list the direct tests publish. The list moved
+// from Cloud configuration to an admin-managed setting, so every test server
+// that needs direct mode enabled seeds it explicitly.
+var directTestSTUNURLs = []string{"stun:stun.example.com:3478"}
+
+// newDirectTestServerWithSettings builds a DB-backed server and stores the test
+// STUN list, because an absent setting now means the built-in default list.
+func newDirectTestServerWithSettings(t *testing.T, config Config) *Server {
+	t.Helper()
+	server := NewServer(config)
+	if _, err := server.directSettings.updateSTUNURLs(directTestSTUNURLs); err != nil {
+		t.Fatalf("seed direct STUN settings: %v", err)
+	}
+	return server
+}
+
 func newDirectTestServer(t *testing.T) (*Server, *http.Cookie, createDeviceResponse, *httptest.Server) {
 	t.Helper()
-	server := NewServer(Config{Username: "admin", Password: "secret", DirectSTUNURLs: []string{"stun:stun.example.com:3478"}})
+	server := newDirectTestServerWithSettings(t, Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
 	cookie := login(t, server)
 	device := createDeviceForTest(t, server, cookie, "macbook")
 	return server, cookie, device, httptest.NewServer(server.Handler())

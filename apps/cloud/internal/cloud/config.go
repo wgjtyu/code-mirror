@@ -5,10 +5,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
-	"strings"
 	"time"
-
-	"code-mirror/packages/protocol"
 )
 
 type Config struct {
@@ -31,7 +28,6 @@ type Config struct {
 	LogProjectID         uint
 	LogKey               string
 	LogLevel             string
-	DirectSTUNURLs       []string
 	VAPIDPublicKey       string
 	VAPIDPrivateKey      string
 	VAPIDSubject         string
@@ -76,7 +72,6 @@ func LoadConfig() Config {
 		LogProjectID:         getenvUint("CODE_MIRROR_LOG_PROJECT_ID", 0),
 		LogKey:               os.Getenv("CODE_MIRROR_LOG_KEY"),
 		LogLevel:             getenv("CODE_MIRROR_LOG_LEVEL", "debug"),
-		DirectSTUNURLs:       getenvCSV("CODE_MIRROR_DIRECT_STUN_URLS"),
 		VAPIDPublicKey:       os.Getenv("CODE_MIRROR_VAPID_PUBLIC_KEY"),
 		VAPIDPrivateKey:      os.Getenv("CODE_MIRROR_VAPID_PRIVATE_KEY"),
 		VAPIDSubject:         os.Getenv("CODE_MIRROR_VAPID_SUBJECT"),
@@ -148,9 +143,6 @@ func (c Config) Validate() error {
 			return fmt.Errorf("CODE_MIRROR_RESOURCE_SECRET must not use the development default in production")
 		}
 	}
-	if err := protocol.ValidateSTUNURLs(c.DirectSTUNURLs); err != nil {
-		return fmt.Errorf("CODE_MIRROR_DIRECT_STUN_URLS: %w", err)
-	}
 	if !c.WebPushEnabled() {
 		if c.VAPIDPublicKey != "" || c.VAPIDPrivateKey != "" || c.VAPIDSubject != "" {
 			return fmt.Errorf("CODE_MIRROR_VAPID_PUBLIC_KEY, CODE_MIRROR_VAPID_PRIVATE_KEY, and CODE_MIRROR_VAPID_SUBJECT must all be set together or all left empty to disable idle Web Push")
@@ -212,16 +204,4 @@ func getenvDuration(key string, fallback time.Duration) time.Duration {
 		return fallback
 	}
 	return parsed
-}
-
-func getenvCSV(key string) []string {
-	value := os.Getenv(key)
-	if value == "" {
-		return nil
-	}
-	values := strings.Split(value, ",")
-	for i := range values {
-		values[i] = strings.TrimSpace(values[i])
-	}
-	return values
 }

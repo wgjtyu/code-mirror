@@ -168,23 +168,33 @@ See ADR-0060. Stage records contain no exception text or process output.
 - Agent calls local opencode only through `127.0.0.1`.
 - Raw opencode ports must not be published through Caddy, Nginx, firewall rules, or tunnel products.
 
-## Optional Direct STUN
+## Direct Transport STUN
 
-The deployment can install coturn as a STUN-only discovery service for the direct WebRTC data path. It does not provide TURN relays: allocations, relay traffic, credentials, TLS/DTLS listeners, and the coturn CLI are disabled. If direct connectivity cannot be established, Code Mirror continues through its existing Cloud tunnel; there is no relay fallback.
+The direct WebRTC data plane uses public STUN servers to discover each peer's
+public address. The deployment does not install or expose a STUN service, and
+no DNS record, UDP port, or firewall rule is needed for it.
 
-Set `code_mirror_stun_enabled=true` and `code_mirror_direct_stun_dns_name` to a dedicated hostname such as `stun.example.com`. With the default IPv4 listener (`0.0.0.0`), publish only an A record that resolves directly to the VPS. Publish an AAAA record only after configuring coturn to listen on IPv6. Do not proxy either record through a CDN, Caddy, or another HTTP/TLS proxy. Open the configured UDP port (default `3478`) directly in both the VPS/provider firewall and host firewall. TCP on the same port is optional for clients that use STUN over TCP. The playbook deliberately does not modify an unknown host firewall.
+Configure the list in the admin console at `/admin` under "直连 STUN". Cloud
+stores it in `app_settings` under `direct.stun_urls` and serves it to the
+Browser and the Agent through `/api/devices/{id}/direct/config` and the direct
+offer request. Changes take effect on the next direct connection; no redeploy
+is needed.
 
-The defaults are `code_mirror_stun_listen_address=0.0.0.0`, `code_mirror_stun_listen_port=3478`, `code_mirror_stun_external_ip=''`, `code_mirror_stun_realm=code-mirror-stun`, and `code_mirror_stun_server_name='Code Mirror STUN'`. When enabled, `code_mirror_direct_stun_urls` derives to `stun:<DNS>:<port>`; configured URLs must use that hostname and port. Set `code_mirror_stun_external_ip` when coturn is behind NAT. Production always uses Debian's `/etc/turnserver.conf` and `/etc/default/coturn`; path overrides are reserved for isolated test fixtures. A fresh install is allowed only when both files and `coturn.service` are absent; an existing service with alternate configuration or systemd overrides is preserved and causes the enabled preflight to fail.
+- An unconfigured installation uses a built-in list of public STUN servers.
+- An empty list disables the direct data plane. The Cloud relay stays available.
+- The list accepts at most eight `stun:` or `stuns:` URLs. Credentials and
+  `turn:` URLs are rejected.
+- `CODE_MIRROR_DIRECT_STUN_URLS` was removed. The console is the only source.
 
-After deployment, verify from a separate network with coturn's client utility:
+The Browser probes each configured server before it creates the real
+`RTCPeerConnection`, keeps the servers that returned an `srflx` candidate, and
+caches the selection for five minutes. If every probe fails, it gives ICE the
+full list.
 
-```sh
-turnutils_stunclient -p 3478 stun.example.com
-```
-
-The playbook also verifies that coturn has a local UDP listener. That check cannot prove public DNS, firewall, or NAT reachability.
-
-Set `code_mirror_stun_enabled=false` to stop and disable `coturn.service` and remove its files only when both the Debian enablement file and main configuration have their exact Code Mirror managed markers. A missing, partial, or unrelated coturn installation is left untouched. DNS records and provider or host firewall rules are not changed; remove those separately if they are no longer needed.
+Public STUN servers are third-party services without an availability guarantee.
+If direct transport cannot be established, Code Mirror continues through its
+existing Cloud tunnel. The deployment does not provide TURN, so symmetric NAT
+and other blocked peer-to-peer cases have no relay fallback.
 
 ## Optional Idle Web Push (VAPID)
 

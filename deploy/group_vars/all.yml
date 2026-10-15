@@ -35,18 +35,6 @@ code_mirror_log_level: debug
 # Set backend, project ID, and key together in hosts.ini or Ansible Vault.
 # LogMansion credentials stay on Cloud and are never distributed to Agents.
 
-# STUN is opt-in. Its DNS record must resolve directly to this host, without a CDN or HTTP proxy.
-code_mirror_stun_enabled: false
-# Only isolated deployment fixtures may override Debian's coturn paths.
-code_mirror_stun_fixture_mode: false
-code_mirror_direct_stun_dns_name: ""
-code_mirror_stun_listen_address: "0.0.0.0"
-code_mirror_stun_listen_port: 3478
-code_mirror_stun_external_ip: ""
-code_mirror_stun_realm: "code-mirror-stun"
-code_mirror_stun_server_name: "Code Mirror STUN"
-code_mirror_direct_stun_urls: "{{ ('stun:' ~ code_mirror_direct_stun_dns_name ~ ':' ~ (code_mirror_stun_listen_port | string)) if (code_mirror_stun_enabled | default(false) | bool) else '' }}"
-
 # Idle Web Push is opt-in and requires all three VAPID values together; the
 # playbook and Cloud reject a partial set. There are deliberately no defaults
 # here: this file is discovered as playbook group_vars/all, which outranks

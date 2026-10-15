@@ -118,6 +118,7 @@ type Server struct {
 	eventBridges           *deviceEventBridges
 	piEventBridges         *deviceEventBridges
 	directLeases           *directLeaseRegistry
+	directSettings         *directSettingsStore
 	directCloseQueue       chan directCloseJob
 	pushDB                 *sql.DB
 	promptWatchStore       *promptWatchStore
@@ -201,6 +202,7 @@ func newServer(config Config, directCloseWorkers int) *Server {
 		eventBridges:          newDeviceEventBridges(),
 		piEventBridges:        newPiEventBridges(),
 		directLeases:          newDirectLeaseRegistry(),
+		directSettings:        newDirectSettingsStore(db),
 		directCloseQueue:      make(chan directCloseJob, directGlobalLeaseCap),
 		pushDB:                db,
 		promptWatchStore:      newPromptWatchStore(db),
@@ -278,6 +280,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/admin/users/{id}/enable", s.requireAdmin(s.handleAdminEnableUser))
 	s.mux.HandleFunc("GET /api/admin/registration/settings", s.requireAdmin(s.handleAdminRegistrationSettings))
 	s.mux.HandleFunc("PATCH /api/admin/registration/settings", s.requireAdmin(s.handleAdminUpdateRegistrationSettings))
+	s.mux.HandleFunc("GET /api/admin/direct/settings", s.requireAdmin(s.handleAdminDirectSettings))
+	s.mux.HandleFunc("PATCH /api/admin/direct/settings", s.requireAdmin(s.handleAdminUpdateDirectSettings))
 	s.mux.HandleFunc("GET /api/admin/invites", s.requireAdmin(s.handleAdminListInvites))
 	s.mux.HandleFunc("POST /api/admin/invites", s.requireAdmin(s.handleAdminCreateInvite))
 	s.mux.HandleFunc("POST /api/admin/invites/{id}/disable", s.requireAdmin(s.handleAdminDisableInvite))

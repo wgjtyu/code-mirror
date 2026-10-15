@@ -194,7 +194,12 @@ func (s *Server) handleDirectConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, directConfigResponse{Enabled: false, STUNURLs: nil})
 		return
 	}
-	writeJSON(w, http.StatusOK, directConfigResponse{Enabled: len(s.config.DirectSTUNURLs) > 0, STUNURLs: s.config.DirectSTUNURLs})
+	stunURLs, err := s.directSettings.stunURLs()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "direct_unavailable", "direct mode is unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, directConfigResponse{Enabled: len(stunURLs) > 0, STUNURLs: stunURLs})
 }
 
 func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
@@ -213,7 +218,12 @@ func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "direct_not_supported", "direct mode is not supported for pi devices")
 		return
 	}
-	if len(s.config.DirectSTUNURLs) == 0 {
+	stunURLs, err := s.directSettings.stunURLs()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "direct_unavailable", "direct mode is unavailable")
+		return
+	}
+	if len(stunURLs) == 0 {
 		writeError(w, http.StatusNotFound, "direct_disabled", "direct mode is disabled")
 		return
 	}
@@ -252,7 +262,7 @@ func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 			ExpiresAt:  expiresAt,
 		},
 		OfferSDP: browserRequest.OfferSDP,
-		STUNURLs: s.config.DirectSTUNURLs,
+		STUNURLs: stunURLs,
 	}
 	body, _ := json.Marshal(request)
 	ctx, cancel := context.WithTimeout(r.Context(), directSignalingTimeout)

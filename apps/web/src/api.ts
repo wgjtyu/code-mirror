@@ -715,6 +715,24 @@ export async function updateAdminRegistrationSettings(
   });
 }
 
+// DirectSettings 描述后台管理的 STUN 服务器列表。列表为空表示关闭直连。
+export type DirectSettings = {
+  stunUrls: string[];
+  defaultStunUrls: string[];
+  maxStunUrls: number;
+};
+
+export async function getAdminDirectSettings() {
+  return request<DirectSettings>("/api/admin/direct/settings");
+}
+
+export async function updateAdminDirectSettings(stunUrls: string[]) {
+  return request<DirectSettings>("/api/admin/direct/settings", {
+    method: "PATCH",
+    body: JSON.stringify({ stunUrls }),
+  });
+}
+
 export async function listAdminInvites() {
   return request<{ invites: RegistrationInvite[] }>("/api/admin/invites");
 }

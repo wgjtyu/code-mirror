@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   Alert,
@@ -26,6 +26,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import {
   AdminUser,
+  DirectSettings,
   RegistrationInvite,
   RegistrationSettings,
   createAdminInvite,
@@ -35,16 +36,21 @@ import {
   disableAdminInvite,
   enableAdminUser,
   enableAdminInvite,
+  getAdminDirectSettings,
   getAdminRegistrationSettings,
   listAdminInvites,
   listAdminUsers,
   resetAdminUserPassword,
+  updateAdminDirectSettings,
   updateAdminRegistrationSettings,
   updateAdminUser,
 } from "./api";
 import { useAuth } from "./auth";
 
 type UserRole = AdminUser["role"];
+
+// STUN 列表编辑器需要稳定的行标识，否则删除中间一行时输入框焦点会错位。
+type STUNRow = { id: number; value: string };
 
 export function AdminPage() {
   const { currentUser } = useAuth();
@@ -77,6 +83,11 @@ export function AdminPage() {
   const [newInviteMaxUses, setNewInviteMaxUses] = useState<number | string>(1);
   const [newInviteExpiresAt, setNewInviteExpiresAt] = useState("");
   const [createdInviteCode, setCreatedInviteCode] = useState("");
+  const [directSettings, setDirectSettings] = useState<DirectSettings | null>(null);
+  const [directRows, setDirectRows] = useState<STUNRow[]>([]);
+  const [loadingDirect, setLoadingDirect] = useState(false);
+  const [savingDirect, setSavingDirect] = useState(false);
+  const directRowSeq = useRef(0);
 
   const activeUsers = useMemo(() => users.filter((user) => !user.disabled).length, [users]);
   const adminUsers = useMemo(() => users.filter((user) => user.role === "admin" && !user.disabled).length, [users]);
@@ -84,6 +95,7 @@ export function AdminPage() {
   useEffect(() => {
     void refreshUsers();
     void refreshRegistration();
+    void refreshDirect();
   }, []);
 
   async function refreshUsers() {
@@ -121,6 +133,43 @@ export function AdminPage() {
       notifications.show({ title: "Registration updated", message: "Registration settings were saved.", color: "green" });
     } catch (err) {
       setError(errorMessage(err));
+    }
+  }
+
+  function rowsFromURLs(urls: string[]): STUNRow[] {
+    return urls.map((value) => ({ id: directRowSeq.current++, value }));
+  }
+
+  async function refreshDirect() {
+    setLoadingDirect(true);
+    setError("");
+    try {
+      const settings = await getAdminDirectSettings();
+      setDirectSettings(settings);
+      setDirectRows(rowsFromURLs(settings.stunUrls));
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setLoadingDirect(false);
+    }
+  }
+
+  async function saveDirect(urls: string[]) {
+    setSavingDirect(true);
+    setError("");
+    try {
+      const settings = await updateAdminDirectSettings(urls);
+      setDirectSettings(settings);
+      setDirectRows(rowsFromURLs(settings.stunUrls));
+      notifications.show({
+        title: "Direct transport updated",
+        message: settings.stunUrls.length > 0 ? "STUN server list saved." : "Direct transport is disabled.",
+        color: "green",
+      });
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSavingDirect(false);
     }
   }
 
@@ -535,6 +584,58 @@ export function AdminPage() {
               </form>
             </Card>
           </Box>
+
+          <Box className="admin-hero">
+            <Box>
+              <Text className="eyebrow">Direct transport</Text>
+              <Title order={2}>直连 STUN</Title>
+              <Text c="dimmed" mt={6}>The browser probes these servers and keeps the reachable ones before it connects to an Agent.</Text>
+            </Box>
+            <Button variant="light" onClick={refreshDirect} loading={loadingDirect}>Refresh</Button>
+          </Box>
+
+          <Card className="admin-card" shadow="sm" padding="lg" radius="xl" withBorder>
+            <Title order={3} size="h4" mb="md">STUN servers</Title>
+            <Stack gap="md">
+              <Alert color="yellow" title="Third-party dependency">
+                These are public STUN servers without an availability guarantee. Clear the list to disable the direct data plane. The Cloud relay stays available either way.
+              </Alert>
+              {directRows.map((row, index) => (
+                <Group key={row.id} gap="xs" wrap="nowrap" align="flex-end">
+                  <TextInput
+                    label={index === 0 ? "STUN URL" : undefined}
+                    placeholder="stun:stun.example.com:3478"
+                    value={row.value}
+                    onChange={(event) => setDirectRows((rows) => rows.map((item) => (item.id === row.id ? { ...item, value: event.currentTarget.value } : item)))}
+                    style={{ flex: 1 }}
+                  />
+                  <Button variant="subtle" color="red" onClick={() => setDirectRows((rows) => rows.filter((item) => item.id !== row.id))}>Remove</Button>
+                </Group>
+              ))}
+              {directRows.length === 0 && <Text c="dimmed" size="sm">No STUN server is configured. The direct data plane is disabled.</Text>}
+              <Group gap="sm">
+                <Button
+                  variant="light"
+                  disabled={directRows.length >= (directSettings?.maxStunUrls ?? 0)}
+                  onClick={() => setDirectRows((rows) => [...rows, { id: directRowSeq.current++, value: "" }])}
+                >
+                  Add server
+                </Button>
+                <Button
+                  loading={savingDirect}
+                  onClick={() => saveDirect(directRows.map((row) => row.value.trim()).filter((value) => value.length > 0))}
+                >
+                  Save
+                </Button>
+                <Button variant="light" disabled={!directSettings || savingDirect} onClick={() => saveDirect(directSettings?.defaultStunUrls ?? [])}>
+                  Restore defaults
+                </Button>
+                <Button variant="light" color="orange" disabled={!directSettings || savingDirect} onClick={() => saveDirect([])}>
+                  Disable direct
+                </Button>
+              </Group>
+            </Stack>
+          </Card>
 
           <Card className="admin-card admin-table-card" shadow="sm" padding="lg" radius="xl" withBorder>
             <Group justify="space-between" mb="md">

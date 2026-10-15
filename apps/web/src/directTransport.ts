@@ -13,6 +13,10 @@ const PING_INTERVAL_MS = 20_000;
 const CANCELED_REQUEST_CAP = 128;
 const MESSAGE_QUEUE_MAX_FRAMES = 128;
 const MESSAGE_QUEUE_MAX_BYTES = 16 * 1024 * 1024;
+// 与 protocol.MaxDirectSTUNURLs 保持一致。
+export const DIRECT_MAX_STUN_URLS = 8;
+const STUN_PROBE_TIMEOUT_MS = 2_000;
+const STUN_PROBE_CACHE_MS = 5 * 60_000;
 
 export type DirectEnvelope = {
   id?: string;
@@ -240,7 +244,9 @@ class Transport {
         this.setState("unavailable");
         return;
       }
-      const pc = this.pc = new RTCPeerConnection({ iceServers: config.stunUrls.map((urls) => ({ urls })) });
+      const stunUrls = await selectReachableSTUNServers(config.stunUrls, controller.signal);
+      if (!this.isCurrent(generation)) return;
+      const pc = this.pc = new RTCPeerConnection({ iceServers: stunUrls.map((urls) => ({ urls })) });
       const channel = this.channel = pc.createDataChannel(DIRECT_LABEL, { ordered: true });
       channel.binaryType = "arraybuffer";
       channel.onmessage = (event) => this.enqueueMessage(generation, event.data);
@@ -584,6 +590,71 @@ class Transport {
 }
 
 class DirectConfigUnavailableError extends DirectTransportUnavailableError {}
+
+// 探测缓存以 URL 列表为键，后台修改列表后旧缓存自然失效。
+const stunProbeCache = new Map<string, { urls: string[]; expiresAt: number }>();
+
+// probeSTUNServer 用一个只配置单个 STUN 服务器的连接做真实 ICE 收集。
+// 收到 srflx 或 prflx 候选说明该服务器可达；ICE 收集完成或超时都算不可达。
+async function probeSTUNServer(url: string, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted || typeof RTCPeerConnection === "undefined") return false;
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: [url] }] });
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let resolveProbe: (reachable: boolean) => void = () => {};
+  const probe = new Promise<boolean>((resolve) => { resolveProbe = resolve; });
+  const onCandidate = (event: RTCPeerConnectionIceEvent) => {
+    const type = event.candidate?.type;
+    if (type === "srflx" || type === "prflx") finishProbe(true);
+  };
+  const onGatheringState = () => {
+    if (pc.iceGatheringState === "complete") finishProbe(false);
+  };
+  const onAbort = () => finishProbe(false);
+  function finishProbe(reachable: boolean) {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    pc.removeEventListener("icecandidate", onCandidate);
+    pc.removeEventListener("icegatheringstatechange", onGatheringState);
+    signal.removeEventListener("abort", onAbort);
+    resolveProbe(reachable);
+  }
+  try {
+    // 先注册监听再开始收集，否则会丢掉 setLocalDescription 期间产生的候选。
+    pc.addEventListener("icecandidate", onCandidate);
+    pc.addEventListener("icegatheringstatechange", onGatheringState);
+    signal.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => finishProbe(false), STUN_PROBE_TIMEOUT_MS);
+    pc.createDataChannel("stun-probe");
+    await pc.setLocalDescription(await pc.createOffer());
+    // 已经结束收集（例如只有 host 候选）时不必等超时。
+    if (pc.iceGatheringState === "complete") finishProbe(false);
+    return await probe;
+  } catch {
+    return false;
+  } finally {
+    finishProbe(false);
+    pc.close();
+  }
+}
+
+// selectReachableSTUNServers 先探测再建连，只保留浏览器真正能用的服务器。
+// ICE 收集会等待每个配置的服务器，剔除不可达项可以缩短真实连接的建立时间。
+// 全部探测失败时保留完整列表，让真实 ICE 再试一次，最终由中继兜底。
+export async function selectReachableSTUNServers(urls: string[], signal: AbortSignal): Promise<string[]> {
+  const bounded = urls.slice(0, DIRECT_MAX_STUN_URLS);
+  if (bounded.length === 0) return bounded;
+  const cacheKey = bounded.join(",");
+  const cached = stunProbeCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.urls;
+  const results = await Promise.all(bounded.map(async (url) => ({ url, reachable: await probeSTUNServer(url, signal) })));
+  if (signal.aborted) return bounded;
+  const reachable = results.filter((result) => result.reachable).map((result) => result.url);
+  // 只在有可用服务器时缓存，避免把一次网络抖动固定 5 分钟。
+  if (reachable.length > 0) stunProbeCache.set(cacheKey, { urls: reachable, expiresAt: Date.now() + STUN_PROBE_CACHE_MS });
+  return reachable.length > 0 ? reachable : bounded;
+}
 
 const transports = new Map<string, Transport>();
 const listeners = new Set<(deviceId: string, state: DirectTransportState) => void>();

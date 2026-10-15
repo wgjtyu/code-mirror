@@ -100,7 +100,7 @@ func (m *DirectManager) handleOffer(ctx context.Context, request protocol.Envelo
 	}
 	var offer protocol.DirectOfferRequest
 	now := time.Now()
-	if json.Unmarshal(request.Body, &offer) != nil || offer.DeviceID != m.DeviceID || offer.LeaseID == "" || len(offer.LeaseID) > 256 || len(offer.OfferSDP) == 0 || len(offer.OfferSDP) > maxDirectSDP || offer.Scope.Validate(now) != nil || offer.Scope.ExpiresAt.After(now.Add(protocol.MaxDirectLeaseDuration)) || protocol.ValidateSTUNURLs(offer.STUNURLs) != nil || protocol.ValidateDirectSDP(offer.OfferSDP) != nil {
+	if json.Unmarshal(request.Body, &offer) != nil || offer.DeviceID != m.DeviceID || offer.LeaseID == "" || len(offer.LeaseID) > 256 || len(offer.OfferSDP) == 0 || len(offer.OfferSDP) > maxDirectSDP || offer.Scope.Validate(now) != nil || offer.Scope.ExpiresAt.After(now.Add(protocol.MaxDirectLeaseDuration)) || protocol.ValidateDirectSTUNURLs(offer.STUNURLs) != nil || protocol.ValidateDirectSDP(offer.OfferSDP) != nil {
 		return directError(http.StatusBadRequest, "invalid direct offer"), nil
 	}
 	m.mu.Lock()

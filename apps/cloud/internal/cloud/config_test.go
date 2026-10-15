@@ -2,20 +2,6 @@ package cloud
 
 import "testing"
 
-func TestLoadConfigReadsDirectSTUNURLs(t *testing.T) {
-	t.Setenv("CODE_MIRROR_DIRECT_STUN_URLS", " stun:one.example.com:3478, stuns:two.example.com ")
-	config := LoadConfig()
-	if got, want := config.DirectSTUNURLs, []string{"stun:one.example.com:3478", "stuns:two.example.com"}; len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("DirectSTUNURLs = %#v, want %#v", got, want)
-	}
-}
-
-func TestConfigRejectsInvalidDirectSTUNURL(t *testing.T) {
-	if err := (Config{DirectSTUNURLs: []string{"https://not-stun.example.com"}}).Validate(); err == nil {
-		t.Fatal("expected invalid STUN URL to fail validation")
-	}
-}
-
 func TestLoadConfigReadsSocketPath(t *testing.T) {
 	t.Setenv("CODE_MIRROR_CLOUD_SOCKET", "/tmp/code-mirror-cloud.sock")
 	config := LoadConfig()

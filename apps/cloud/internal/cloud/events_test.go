@@ -844,7 +844,7 @@ func TestSessionPreferenceEventHubOverflowStressNoDeadlock(t *testing.T) {
 }
 
 func TestDeviceControlEventsWSForwardsOnlyDeviceControlEvents(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: t.TempDir() + "/cloud.db", DirectSTUNURLs: []string{"stun:stun.example.com:3478"}})
+	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: t.TempDir() + "/cloud.db"})
 	cookie := login(t, server)
 	device := createDeviceForTest(t, server, cookie, "macbook")
 	testServer := httptest.NewServer(server.Handler())
@@ -885,7 +885,7 @@ func TestDeviceControlEventsWSForwardsOnlyDeviceControlEvents(t *testing.T) {
 }
 
 func TestDeviceControlEventsWSReconcilesHighestPreferenceRevisionWithCloudProvenance(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: t.TempDir() + "/cloud.db", DirectSTUNURLs: []string{"stun:stun.example.com:3478"}})
+	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: t.TempDir() + "/cloud.db"})
 	cookie := login(t, server)
 	device := createDeviceForTest(t, server, cookie, "macbook")
 	testServer := httptest.NewServer(server.Handler())

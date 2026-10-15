@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { opencode } from "./api";
-import { DIRECT_HEADER_BYTES, DirectFrameReassembler, closeAllDirectTransports, closeDirectTransport, decodeDirectEnvelope, directTransportState, isEligibleDirectRead, parseDirectFrame, subscribeDirectEventStream, tryDirectOpencode, warmDirectTransport } from "./directTransport";
+import { DIRECT_HEADER_BYTES, DIRECT_MAX_STUN_URLS, DirectFrameReassembler, closeAllDirectTransports, closeDirectTransport, decodeDirectEnvelope, directTransportState, isEligibleDirectRead, parseDirectFrame, selectReachableSTUNServers, subscribeDirectEventStream, tryDirectOpencode, warmDirectTransport } from "./directTransport";
 
 function frame(kind: number, id: number, index: number, total: number, final: boolean, payload: Uint8Array) {
   const bytes = new Uint8Array(DIRECT_HEADER_BYTES + payload.length);
@@ -62,7 +62,98 @@ class MockPeer {
   setLocalDescription = vi.fn(async () => undefined);
   setRemoteDescription = vi.fn(async () => undefined);
   close = vi.fn();
+  addEventListener = vi.fn();
+  removeEventListener = vi.fn();
 }
+
+// ProbePeer 模拟单服务器 ICE 收集：可达时先给出 srflx 候选，不可达时直接完成收集。
+class ProbePeer {
+  iceGatheringState: RTCIceGatheringState = "gathering";
+  closed = false;
+  private listeners = new Map<string, Set<(event: unknown) => void>>();
+  constructor(private readonly reachable: boolean) {}
+  createDataChannel() { return new MockChannel(); }
+  async createOffer() { return { type: "offer" as RTCSdpType, sdp: "offer" }; }
+  async setLocalDescription() {
+    queueMicrotask(() => {
+      if (this.reachable) this.emit("icecandidate", { candidate: { type: "srflx" } });
+      this.iceGatheringState = "complete";
+      this.emit("icegatheringstatechange", {});
+    });
+  }
+  addEventListener(type: string, listener: (event: unknown) => void) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type)!.add(listener);
+  }
+  removeEventListener(type: string, listener: (event: unknown) => void) {
+    this.listeners.get(type)?.delete(listener);
+  }
+  close() { this.closed = true; }
+  private emit(type: string, event: unknown) {
+    for (const listener of [...(this.listeners.get(type) ?? [])]) listener(event);
+  }
+}
+
+// stubProbePeers 用给定的可达性表替换 RTCPeerConnection，并返回每次构造的服务器列表。
+function stubProbePeers(reachability: Record<string, boolean>) {
+  const constructions: string[][] = [];
+  vi.stubGlobal("RTCPeerConnection", vi.fn(function (configuration: { iceServers?: { urls?: string[] }[] }) {
+    const servers = (configuration?.iceServers ?? []).flatMap((server) => server.urls ?? []);
+    constructions.push(servers);
+    return new ProbePeer(Boolean(reachability[servers[0] ?? ""]));
+  }));
+  return constructions;
+}
+
+describe("direct STUN selection", () => {
+  it("keeps only the servers that return a srflx candidate", async () => {
+    const urls = ["stun:one.select-a.test", "stun:two.select-a.test", "stun:three.select-a.test"];
+    stubProbePeers({ [urls[0]]: true, [urls[2]]: true });
+    await expect(selectReachableSTUNServers(urls, new AbortController().signal)).resolves.toEqual([urls[0], urls[2]]);
+  });
+
+  it("keeps the full list when no server responds", async () => {
+    const urls = ["stun:one.select-b.test", "stun:two.select-b.test"];
+    stubProbePeers({});
+    await expect(selectReachableSTUNServers(urls, new AbortController().signal)).resolves.toEqual(urls);
+  });
+
+  it("caches a reachable selection and bounds the probe count", async () => {
+    const urls = ["stun:one.select-c.test", "stun:two.select-c.test"];
+    const constructions = stubProbePeers({ [urls[0]]: true });
+    await selectReachableSTUNServers(urls, new AbortController().signal);
+    expect(constructions).toHaveLength(2);
+    // 第二次命中缓存，不再探测。
+    await selectReachableSTUNServers(urls, new AbortController().signal);
+    expect(constructions).toHaveLength(2);
+
+    const many = Array.from({ length: DIRECT_MAX_STUN_URLS + 3 }, (_, index) => `stun:bound-${index}.select-c.test`);
+    const bounded = stubProbePeers({});
+    await selectReachableSTUNServers(many, new AbortController().signal);
+    expect(bounded).toHaveLength(DIRECT_MAX_STUN_URLS);
+  });
+
+  it("creates the real connection with only the reachable servers", async () => {
+    const urls = ["stun:one.select-d.test", "stun:two.select-d.test"];
+    const constructions: string[][] = [];
+    const real = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function (this: unknown, configuration: { iceServers?: { urls?: string[] }[] }) {
+      const servers = (configuration?.iceServers ?? []).flatMap((server) => server.urls ?? []);
+      constructions.push(servers);
+      // 前 N 次构造是探测，之后才是真实连接。
+      return constructions.length <= urls.length ? new ProbePeer(servers[0] === urls[1]) : real;
+    }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.endsWith("/config")) return new Response(JSON.stringify({ enabled: true, stunUrls: urls }), { status: 200 });
+      return new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }), { status: 200 });
+    }));
+    warmDirectTransport("dev/select");
+    await vi.waitFor(() => expect(constructions).toHaveLength(urls.length + 1));
+    // 只有第二个经过探测的服务器可达。
+    expect(constructions[urls.length]).toEqual([urls[1]]);
+    closeAllDirectTransports();
+  });
+});
 
 describe("direct transport lifecycle", () => {
   it("negotiates once, waits for ready, sends GET and cancels aborted work", async () => {
