@@ -1,4 +1,4 @@
-import { PendingPermission, PendingPiApproval, PendingQuestion } from "./store";
+import { InboxHistoryItem, PendingPermission, PendingPiApproval, PendingQuestion } from "./store";
 import { canOperate, effectiveAccessRole, AccessRole } from "./accessRoles";
 import { Device, ProjectResource, SessionResource } from "./api";
 import { interactionCompositeKey, interactionCompositeKeyForItem } from "./interactionIdentity";
@@ -149,4 +149,47 @@ export function annotateInboxInteractions(
     interactions.push({ kind: "pi-approval", item: approval });
   }
   return sortInboxInteractions(interactions);
+}
+
+// 已处理的历史条目复用同一审批弹窗：把历史记录还原为 InboxInteraction。
+// 权限和提问的历史保留完整条目；Pi 审批历史只保留摘要，补齐渲染必需字段后
+// 仅供只读展示，不会用于响应。
+export function historyInteraction(entry: InboxHistoryItem): InboxInteraction {
+  if (entry.kind === "permission") return { kind: "permission", item: entry.item };
+  if (entry.kind === "question") return { kind: "question", item: entry.item };
+  return {
+    kind: "pi-approval",
+    item: {
+      id: entry.id,
+      sessionId: entry.item.sessionId,
+      tool: entry.item.tool,
+      createdAt: new Date(entry.respondedAt).toISOString(),
+      deviceId: entry.item.deviceId,
+      projectPath: "",
+    },
+  };
+}
+
+export type InboxHistorySettlement = {
+  label: string;
+  detail?: string;
+  rejected: boolean;
+  respondedAt: number;
+};
+
+// 历史弹窗顶部展示的已处理结论；提问额外展示当时选择的答案。
+export function historySettlement(entry: InboxHistoryItem): InboxHistorySettlement {
+  if (entry.kind === "question") {
+    const answers = (entry.answers || []).map((values) => values.join(", ")).filter(Boolean).join(" | ");
+    return {
+      label: entry.rejected ? "Rejected" : "Answered",
+      detail: entry.rejected ? undefined : answers || undefined,
+      rejected: Boolean(entry.rejected),
+      respondedAt: entry.respondedAt,
+    };
+  }
+  if (entry.response === "once") return { label: "Allowed once", rejected: false, respondedAt: entry.respondedAt };
+  if (entry.response === "always") return { label: "Always allowed", rejected: false, respondedAt: entry.respondedAt };
+  if (entry.response === "session") return { label: "Allowed for session", rejected: false, respondedAt: entry.respondedAt };
+  return { label: "Rejected", rejected: true, respondedAt: entry.respondedAt };
 }

@@ -7,7 +7,7 @@ import { IconArrowLeft, IconBell, IconLayoutDashboard, IconLock, IconLogout, Ico
 import { CurrentUser, OpencodeProject, ProjectResource, SessionResource, type PiApprovalDecision } from "./api";
 import { InboxHistoryItem, NotificationHistoryItem, PendingPermission, PendingPiApproval, PendingQuestion, SessionProjectInfo } from "./store";
 import { ApprovingPermissionAction, NavbarInboxPopover, PermissionResponse } from "./NavbarInbox";
-import { InboxManualApprovalDialog } from "./InboxInteractionModal";
+import { InboxHistoryApprovalDialog, InboxManualApprovalDialog } from "./InboxInteractionModal";
 import type { InboxInteraction } from "./inboxPresentation";
 import type { ApprovingPiApprovalAction } from "./usePiApprovalResponses";
 import { NavbarNotificationsPopover } from "./NavbarNotifications";
@@ -110,6 +110,7 @@ export function ConsoleHeader({
 }) {
   const [menuOpened, menuHandlers] = useDisclosure(false);
   const [openInboxInteraction, setOpenInboxInteraction] = useState<InboxInteraction | null>(null);
+  const [openInboxHistory, setOpenInboxHistory] = useState<InboxHistoryItem | null>(null);
   const location = useLocation();
   const showMobileBack = mobile && mobileBackVisible;
   const headerTitle = mobile ? mobileTitle : "Code Mirror";
@@ -136,6 +137,7 @@ export function ConsoleHeader({
     onRespondPiApproval,
     canRespondPiApproval,
     onOpenInteraction: setOpenInboxInteraction,
+    onOpenHistory: setOpenInboxHistory,
   };
   const sharedProps = {
     deviceNames,
@@ -306,6 +308,11 @@ export function ConsoleHeader({
         interaction={openInboxInteraction}
         inboxProps={inboxProps}
         onClose={() => setOpenInboxInteraction(null)}
+      />
+      <InboxHistoryApprovalDialog
+        entry={openInboxHistory}
+        inboxProps={inboxProps}
+        onClose={() => setOpenInboxHistory(null)}
       />
     </AppShell.Header>
   );

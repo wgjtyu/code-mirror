@@ -2742,17 +2742,20 @@ body {
   box-shadow: 0 8px 20px rgb(var(--cm-rgb-orange) / 0.055) !important;
 }
 
-.permission-card--openable {
+.permission-card--openable,
+.inbox-history-card--openable {
   cursor: pointer;
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 
-.permission-card--openable:hover {
+.permission-card--openable:hover,
+.inbox-history-card--openable:hover {
   border-color: rgb(var(--cm-rgb-orange-300) / 0.95) !important;
   box-shadow: 0 10px 24px rgb(var(--cm-rgb-orange) / 0.12) !important;
 }
 
-.permission-card--openable:focus-within {
+.permission-card--openable:focus-within,
+.inbox-history-card--openable:focus-within {
   outline: 2px solid rgb(var(--cm-rgb-orange-300) / 0.7);
   outline-offset: 2px;
 }

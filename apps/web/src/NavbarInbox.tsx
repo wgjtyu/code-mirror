@@ -46,6 +46,8 @@ export type NavbarInboxContentProps = {
   canRespondPiApproval?: (approval: PendingPiApproval) => boolean;
   // 点击待审批条目时请求上层打开审批弹窗；不传时列表不提供点击入口。
   onOpenInteraction?: (interaction: InboxInteraction) => void;
+  // 点击已处理的历史条目时请求上层打开只读明细弹窗。
+  onOpenHistory?: (entry: InboxHistoryItem) => void;
 };
 
 export function NavbarInboxContent({
@@ -67,6 +69,7 @@ export function NavbarInboxContent({
   onRespondPiApproval,
   canRespondPiApproval,
   onOpenInteraction,
+  onOpenHistory,
 }: NavbarInboxContentProps) {
   const pendingIds = useMemo(() => new Set([
     ...questions.map((question) => interactionCompositeKeyForItem("question", question)),
@@ -113,24 +116,30 @@ export function NavbarInboxContent({
         canRespond={canRespondPiApproval}
         onOpenInteraction={onOpenInteraction}
       />
-      <InboxHistory history={visibleHistory} opencodeProjects={opencodeProjects} projectResources={projectResources} sessionProjectIndex={sessionProjectIndex} sessionTitles={sessionTitles} />
+      <InboxHistory history={visibleHistory} opencodeProjects={opencodeProjects} projectResources={projectResources} sessionProjectIndex={sessionProjectIndex} sessionTitles={sessionTitles} onOpenHistory={onOpenHistory} />
     </Stack>
   );
 }
 
 export function NavbarInboxPopover(props: NavbarInboxContentProps & { compact?: boolean }) {
-  const { count, compact = false, onOpenInteraction } = props;
+  const { count, compact = false, onOpenInteraction, onOpenHistory } = props;
   const [opened, setOpened] = useState(false);
-  // 打开审批弹窗前先收起下拉框，避免弹窗与下拉框叠加。
-  const contentProps = onOpenInteraction
-    ? {
-        ...props,
-        onOpenInteraction: (interaction: InboxInteraction) => {
+  // 打开审批弹窗前先收起下拉框，避免弹窗与下拉框叠加；待审批条目和历史条目一致处理。
+  const contentProps = {
+    ...props,
+    onOpenInteraction: onOpenInteraction
+      ? (interaction: InboxInteraction) => {
           setOpened(false);
           onOpenInteraction(interaction);
-        },
-      }
-    : props;
+        }
+      : undefined,
+    onOpenHistory: onOpenHistory
+      ? (entry: InboxHistoryItem) => {
+          setOpened(false);
+          onOpenHistory(entry);
+        }
+      : undefined,
+  };
   return (
     <Popover opened={opened} onChange={setOpened} width={420} position="bottom-end" shadow="xl" withArrow>
       <Popover.Target>
@@ -275,7 +284,7 @@ export function InboxSingleInteraction({
   );
 }
 
-function InboxHistory({ history, opencodeProjects, projectResources, sessionProjectIndex, sessionTitles }: { history: InboxHistoryItem[]; opencodeProjects: readonly OpencodeProject[]; projectResources: readonly ProjectResource[]; sessionProjectIndex: Record<string, SessionProjectInfo>; sessionTitles?: Record<string, string> }) {
+function InboxHistory({ history, opencodeProjects, projectResources, sessionProjectIndex, sessionTitles, onOpenHistory }: { history: InboxHistoryItem[]; opencodeProjects: readonly OpencodeProject[]; projectResources: readonly ProjectResource[]; sessionProjectIndex: Record<string, SessionProjectInfo>; sessionTitles?: Record<string, string>; onOpenHistory?: (entry: InboxHistoryItem) => void }) {
   const [visibleCount, setVisibleCount] = useState(INBOX_HISTORY_PAGE_SIZE);
   const projectResourcesByDirectory = useMemo(() => new Map(projectResources.map((project) => [project.directory, project])), [projectResources]);
   const opencodeProjectsByWorktree = useMemo(() => new Map(opencodeProjects.map((project) => [project.worktree, project])), [opencodeProjects]);
@@ -290,14 +299,16 @@ function InboxHistory({ history, opencodeProjects, projectResources, sessionProj
           key={item.id}
           context={interactionDisplayContext(item.item, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree, sessionTitles)}
           item={item}
+          onOpen={onOpenHistory ? () => onOpenHistory(item) : undefined}
         />
       ) : item.kind === "pi-approval" ? (
-        <PiApprovalHistoryCard key={item.id} item={item} />
+        <PiApprovalHistoryCard key={item.id} item={item} onOpen={onOpenHistory ? () => onOpenHistory(item) : undefined} />
       ) : (
         <QuestionHistoryCard
           key={item.id}
           sessionName={interactionSessionName(item.item, sessionProjectIndex, sessionTitles)}
           item={item}
+          onOpen={onOpenHistory ? () => onOpenHistory(item) : undefined}
         />
       ))}
       {hasMore && (
@@ -314,9 +325,14 @@ function InboxHistory({ history, opencodeProjects, projectResources, sessionProj
   );
 }
 
-function QuestionHistoryCard({ sessionName, item }: { sessionName: string; item: Extract<InboxHistoryItem, { kind: "question" }> }) {
+function QuestionHistoryCard({ sessionName, item, onOpen }: { sessionName: string; item: Extract<InboxHistoryItem, { kind: "question" }>; onOpen?: () => void }) {
   return (
-    <Card className="question-card" withBorder>
+    <Card
+      className={onOpen ? "question-card inbox-history-card--openable" : "question-card"}
+      withBorder
+      data-openable={onOpen ? "" : undefined}
+      onClick={onOpen ? (event) => handleHistoryCardClick(event, onOpen) : undefined}
+    >
       <Group justify="space-between" align="flex-start" gap="sm">
         <Box>
           <Group gap="xs" mb={6}>
@@ -341,14 +357,20 @@ function QuestionHistoryCard({ sessionName, item }: { sessionName: string; item:
           </Card>
         ))}
       </Stack>
+      {onOpen && <HistoryDetailsButton onOpen={onOpen} />}
     </Card>
   );
 }
 
-function PiApprovalHistoryCard({ item }: { item: Extract<InboxHistoryItem, { kind: "pi-approval" }> }) {
+function PiApprovalHistoryCard({ item, onOpen }: { item: Extract<InboxHistoryItem, { kind: "pi-approval" }>; onOpen?: () => void }) {
   const approval = item.item;
   return (
-    <Card className="permission-card" withBorder>
+    <Card
+      className={onOpen ? "permission-card inbox-history-card--openable" : "permission-card"}
+      withBorder
+      data-openable={onOpen ? "" : undefined}
+      onClick={onOpen ? (event) => handleHistoryCardClick(event, onOpen) : undefined}
+    >
       <Group justify="space-between" align="flex-start" gap="sm">
         <Box>
           <Group gap="xs" mb={6}>
@@ -361,14 +383,20 @@ function PiApprovalHistoryCard({ item }: { item: Extract<InboxHistoryItem, { kin
         </Box>
         <Text size="xs" c="dimmed">{formatCalendarTime(item.respondedAt)}</Text>
       </Group>
+      {onOpen && <HistoryDetailsButton onOpen={onOpen} />}
     </Card>
   );
 }
 
-function PermissionHistoryCard({ context, item }: { context: InteractionDisplayContext; item: Extract<InboxHistoryItem, { kind: "permission" }> }) {
+function PermissionHistoryCard({ context, item, onOpen }: { context: InteractionDisplayContext; item: Extract<InboxHistoryItem, { kind: "permission" }>; onOpen?: () => void }) {
   const permission = item.item;
   return (
-    <Card className="permission-card" withBorder>
+    <Card
+      className={onOpen ? "permission-card inbox-history-card--openable" : "permission-card"}
+      withBorder
+      data-openable={onOpen ? "" : undefined}
+      onClick={onOpen ? (event) => handleHistoryCardClick(event, onOpen) : undefined}
+    >
       <Group justify="space-between" align="flex-start" gap="sm">
         <Box>
           <Group gap="xs" mb={6}>
@@ -387,7 +415,35 @@ function PermissionHistoryCard({ context, item }: { context: InteractionDisplayC
         <Text size="sm" mt="sm">Pattern: <Code>{Array.isArray(permission.pattern) ? permission.pattern.join(", ") : permission.pattern}</Code></Text>
       )}
       <PermissionRequestSummary permission={permission} />
+      {onOpen && <HistoryDetailsButton onOpen={onOpen} />}
     </Card>
+  );
+}
+
+// 历史卡片整体可点击，但按钮、链接、表单控件和 details 展开区域保留自身交互。
+function handleHistoryCardClick(event: MouseEvent<HTMLDivElement>, onOpen: () => void) {
+  const target = event.target;
+  if (target instanceof Element && target.closest("button, a, input, textarea, select, summary, details, [role='button'], [role='link']")) return;
+  onOpen();
+}
+
+function HistoryDetailsButton({ onOpen }: { onOpen: () => void }) {
+  return (
+    <Button
+      className="permission-review-button"
+      fullWidth
+      mt="sm"
+      radius="xl"
+      size="sm"
+      variant="light"
+      rightSection={<IconChevronRight size={16} stroke={2.2} aria-hidden="true" />}
+      onClick={(event) => {
+        event.stopPropagation();
+        onOpen();
+      }}
+    >
+      View details
+    </Button>
   );
 }
 

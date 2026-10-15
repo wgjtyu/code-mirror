@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { InboxInteractionModal, InboxManualApprovalDialog } from "./InboxInteractionModal";
+import { InboxHistoryApprovalDialog, InboxInteractionModal, InboxManualApprovalDialog } from "./InboxInteractionModal";
 import { InboxInteraction } from "./inboxPresentation";
 import type { NavbarInboxContentProps } from "./NavbarInbox";
 
@@ -219,5 +219,103 @@ describe("InboxManualApprovalDialog", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "remove" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+});
+
+describe("InboxHistoryApprovalDialog", () => {
+  const permission = { id: "p1", deviceId: "d1", projectPath: "/p", sessionID: "s1", title: "Approve", createdAt: 1 };
+  const question = {
+    id: "q1",
+    deviceId: "d1",
+    projectPath: "/p",
+    sessionID: "s1",
+    questions: [{ question: "Pick one", header: "Choice", options: [{ label: "A", description: "Alpha" }] }],
+    createdAt: 1,
+  };
+
+  const inboxProps: NavbarInboxContentProps = {
+    count: 0,
+    questions: [],
+    permissions: [],
+    inboxHistory: [],
+    projectResources: [],
+    answeringQuestionId: "",
+    approvingPermissionAction: null,
+    opencodeProjects: [],
+    sessionProjectIndex: {},
+    onRespondQuestion: vi.fn(),
+    onRejectQuestion: vi.fn(),
+    onRespondPermission: vi.fn(),
+  };
+
+  it("shows handled permission details read-only with the previous decision", () => {
+    const onRespondPermission = vi.fn();
+    render(
+      <MantineProvider>
+        <InboxHistoryApprovalDialog
+          entry={{ id: "permission:p1", kind: "permission", item: permission, response: "once", respondedAt: 2 }}
+          inboxProps={{ ...inboxProps, onRespondPermission }}
+          onClose={vi.fn()}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText("Allowed once")).toBeInTheDocument();
+    expect(screen.getByText(/already handled/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "2" });
+    expect(onRespondPermission).not.toHaveBeenCalled();
+  });
+
+  it("shows a handled question with the recorded answer read-only", () => {
+    render(
+      <MantineProvider>
+        <InboxHistoryApprovalDialog
+          entry={{ id: "question:q1", kind: "question", item: question, answers: [["A"]], respondedAt: 3 }}
+          inboxProps={inboxProps}
+          onClose={vi.fn()}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("Answered")).toBeInTheDocument();
+    expect(screen.getByText("Answer: A")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Submit answer" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();
+  });
+
+  it("shows the Pi approval summary without action buttons", () => {
+    render(
+      <MantineProvider>
+        <InboxHistoryApprovalDialog
+          entry={{ id: "pi-approval:pia_1", kind: "pi-approval", item: { deviceId: "d1", sessionId: "s1", tool: "bash" }, response: "session", respondedAt: 4 }}
+          inboxProps={inboxProps}
+          onClose={vi.fn()}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getAllByText("Pi requests tool approval").length).toBeGreaterThan(0);
+    expect(screen.getByText("Allowed for session")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
+  });
+
+  it("closes from the footer button", async () => {
+    const onClose = vi.fn();
+    render(
+      <MantineProvider>
+        <InboxHistoryApprovalDialog
+          entry={{ id: "permission:p1", kind: "permission", item: permission, response: "reject", respondedAt: 2 }}
+          inboxProps={inboxProps}
+          onClose={onClose}
+        />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByTestId("inbox-modal-close-button"));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

@@ -2,12 +2,13 @@ import { useMemo } from "react";
 import { Badge, Box, Button, Group, Modal, Stack, Text, Title } from "@mantine/core";
 import { IconInbox } from "@tabler/icons-react";
 import { InboxSingleInteraction, type NavbarInboxContentProps } from "./NavbarInbox";
-import { InboxInteraction, inboxInteractionKeyForItem } from "./inboxPresentation";
+import { InboxInteraction, InboxHistorySettlement, historyInteraction, historySettlement, inboxInteractionKeyForItem } from "./inboxPresentation";
 import { OpencodeProject, ProjectResource, type PiApprovalDecision } from "./api";
-import { PendingPermission, PendingPiApproval, PendingQuestion, SessionProjectInfo } from "./store";
+import { InboxHistoryItem, PendingPermission, PendingPiApproval, PendingQuestion, SessionProjectInfo } from "./store";
 import { ApprovingPermissionAction, PermissionResponse } from "./NavbarInbox";
 import type { ApprovingPiApprovalAction } from "./usePiApprovalResponses";
 import { interactionBusyKeyMatches } from "./interactionIdentity";
+import { formatCalendarTime } from "./timeUtils";
 
 export type InboxInteractionModalProps = {
   interaction: InboxInteraction | null;
@@ -28,6 +29,8 @@ export type InboxInteractionModalProps = {
   onLater: () => void;
   dismissDisabled?: boolean;
   readOnly?: boolean;
+    // 已处理条目的结论；存在时弹窗为只读的历史明细视图。
+    settled?: InboxHistorySettlement;
 };
 
 export function InboxInteractionModal({
@@ -48,6 +51,7 @@ export function InboxInteractionModal({
   onLater,
   dismissDisabled = false,
   readOnly = false,
+    settled,
 }: InboxInteractionModalProps) {
   const question = interaction?.kind === "question" ? interaction.item : null;
   const permission = interaction?.kind === "permission" ? interaction.item : null;
@@ -89,6 +93,7 @@ export function InboxInteractionModal({
                 </Badge>
               )}
               {isBusy && <Badge color="cyan" variant="light">Working</Badge>}
+              {settled && <Badge color={settled.rejected ? "red" : "green"} variant="light">{settled.label}</Badge>}
             </Group>
           </Stack>
         </Group>
@@ -97,10 +102,18 @@ export function InboxInteractionModal({
     >
       <Stack gap="md" className="inbox-interaction-modal-body">
         <Text size="sm" c="dimmed">
-          {isManual
-            ? "Review the request, then approve it, allow it for the session, or reject it."
-            : "Approve or answer the most recent request, or pick Later to keep it in the Inbox."}
+          {settled
+            ? "This request was already handled. The details are shown for reference."
+            : isManual
+              ? "Review the request, then approve it, allow it for the session, or reject it."
+              : "Approve or answer the most recent request, or pick Later to keep it in the Inbox."}
         </Text>
+        {settled && (
+          <Stack gap={2}>
+            {settled.detail && <Text size="sm">Answer: {settled.detail}</Text>}
+            <Text size="xs" c="dimmed">Handled {formatCalendarTime(settled.respondedAt)}</Text>
+          </Stack>
+        )}
         <InboxSingleInteraction
           question={question}
           permission={permission}
@@ -187,6 +200,40 @@ export function InboxManualApprovalDialog({ interaction, inboxProps, onClose }: 
       onLater={onClose}
       dismissDisabled={busy}
       readOnly={readOnly}
+    />
+  );
+}
+
+/**
+ * 从 Inbox 历史点击已处理条目后显示的只读弹窗。
+ * 复用待审批弹窗的明细布局；历史记录不会变化，所以不需要回查 pending 列表。
+ */
+export function InboxHistoryApprovalDialog({ entry, inboxProps, onClose }: {
+  entry: InboxHistoryItem | null;
+  inboxProps: NavbarInboxContentProps;
+  onClose: () => void;
+}) {
+  const interaction = useMemo<InboxInteraction | null>(() => (entry ? historyInteraction(entry) : null), [entry]);
+  const settled = useMemo<InboxHistorySettlement | undefined>(() => (entry ? historySettlement(entry) : undefined), [entry]);
+  return (
+    <InboxInteractionModal
+      mode="manual"
+      interaction={interaction}
+      answeringQuestionId={inboxProps.answeringQuestionId}
+      approvingPermissionAction={inboxProps.approvingPermissionAction}
+      approvingPiApprovalAction={inboxProps.approvingPiApprovalAction}
+      projectResources={inboxProps.projectResources}
+      opencodeProjects={inboxProps.opencodeProjects}
+      sessionProjectIndex={inboxProps.sessionProjectIndex}
+      sessionTitles={inboxProps.sessionTitles}
+      pendingQueueCount={0}
+      onRespondQuestion={inboxProps.onRespondQuestion}
+      onRejectQuestion={inboxProps.onRejectQuestion}
+      onRespondPermission={inboxProps.onRespondPermission}
+      onRespondPiApproval={inboxProps.onRespondPiApproval}
+      onLater={onClose}
+      settled={settled}
+      readOnly
     />
   );
 }

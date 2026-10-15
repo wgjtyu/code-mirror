@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InboxSingleInteraction, NavbarInboxContent, NavbarInboxPopover, interactionSessionName } from "./NavbarInbox";
+import type { InboxHistoryItem } from "./store";
 
 describe("NavbarInboxPopover", () => {
   it("shows recent handled interactions as read-only history", async () => {
@@ -147,6 +148,43 @@ describe("NavbarInboxPopover", () => {
     // popover 下拉在 jsdom 中可能被标记为 hidden，仍可用 hidden 查询触发点击。
     await userEvent.click(await screen.findByRole("button", { name: "Review request", hidden: true }));
     expect(onOpenInteraction).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"));
+  });
+
+  it("closes the dropdown when a history entry opens the review dialog", async () => {
+    const onOpenHistory = vi.fn();
+    render(
+      <MantineProvider>
+        <NavbarInboxPopover
+          count={0}
+          questions={[]}
+          permissions={[]}
+          inboxHistory={[{
+            id: "permission:perm_1",
+            kind: "permission",
+            item: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", title: "Approve write", createdAt: 1 },
+            response: "once",
+            respondedAt: 2,
+          }]}
+          projectResources={[]}
+          answeringQuestionId=""
+          approvingPermissionAction={null}
+          opencodeProjects={[]}
+          sessionProjectIndex={{}}
+          onRespondQuestion={vi.fn()}
+          onRejectQuestion={vi.fn()}
+          onRespondPermission={vi.fn()}
+          onOpenHistory={onOpenHistory}
+        />
+      </MantineProvider>,
+    );
+
+    const trigger = screen.getByRole("button", { name: "Inbox(0)" });
+    await userEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+    await userEvent.click(await screen.findByRole("button", { name: "View details", hidden: true }));
+    expect(onOpenHistory).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"));
   });
 });
@@ -344,6 +382,55 @@ describe("NavbarInboxContent calendar time", () => {
 
     expect(await screen.findByText("Answer me")).toBeInTheDocument();
     expect(screen.getAllByText("09:08").length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("NavbarInboxContent history details", () => {
+  const historyEntry = {
+    id: "permission:perm_1",
+    kind: "permission" as const,
+    item: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", title: "Approve write", createdAt: 1 },
+    response: "once" as const,
+    respondedAt: 2,
+  };
+
+  function renderHistory(onOpenHistory?: (entry: InboxHistoryItem) => void) {
+    return render(
+      <MantineProvider>
+        <NavbarInboxContent
+          count={0}
+          questions={[]}
+          permissions={[]}
+          inboxHistory={[historyEntry]}
+          projectResources={[]}
+          answeringQuestionId=""
+          approvingPermissionAction={null}
+          opencodeProjects={[]}
+          sessionProjectIndex={{}}
+          onRespondQuestion={vi.fn()}
+          onRejectQuestion={vi.fn()}
+          onRespondPermission={vi.fn()}
+          onOpenHistory={onOpenHistory}
+        />
+      </MantineProvider>,
+    );
+  }
+
+  it("opens the previous approval dialog from the card and the details button", async () => {
+    const onOpenHistory = vi.fn();
+    renderHistory(onOpenHistory);
+
+    await userEvent.click(screen.getByText("Approve write"));
+    expect(onOpenHistory).toHaveBeenCalledWith(historyEntry);
+
+    await userEvent.click(screen.getByRole("button", { name: "View details" }));
+    expect(onOpenHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not render a details entry point without an onOpenHistory handler", () => {
+    renderHistory();
+
+    expect(screen.queryByRole("button", { name: "View details" })).not.toBeInTheDocument();
   });
 });
 
