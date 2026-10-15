@@ -119,24 +119,35 @@ export function NavbarInboxContent({
 }
 
 export function NavbarInboxPopover(props: NavbarInboxContentProps & { compact?: boolean }) {
-  const { count, compact = false } = props;
+  const { count, compact = false, onOpenInteraction } = props;
+  const [opened, setOpened] = useState(false);
+  // 打开审批弹窗前先收起下拉框，避免弹窗与下拉框叠加。
+  const contentProps = onOpenInteraction
+    ? {
+        ...props,
+        onOpenInteraction: (interaction: InboxInteraction) => {
+          setOpened(false);
+          onOpenInteraction(interaction);
+        },
+      }
+    : props;
   return (
-    <Popover width={420} position="bottom-end" shadow="xl" withArrow>
+    <Popover opened={opened} onChange={setOpened} width={420} position="bottom-end" shadow="xl" withArrow>
       <Popover.Target>
         {compact ? (
-          <ActionIcon aria-label={`Inbox (${count})`} className={count > 0 ? "navbar-icon-button active" : "navbar-icon-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "orange" : "blue"} size="lg">
+          <ActionIcon aria-label={`Inbox (${count})`} className={count > 0 ? "navbar-icon-button active" : "navbar-icon-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "orange" : "blue"} size="lg" onClick={() => setOpened((value) => !value)}>
             <IconInbox size={20} stroke={2.2} />
             {count > 0 && <Badge className="navbar-icon-badge" color="orange" size="xs" variant="filled">{count}</Badge>}
           </ActionIcon>
         ) : (
-          <Button className={count > 0 ? "navbar-inbox-button active" : "navbar-inbox-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "orange" : "blue"}>
+          <Button className={count > 0 ? "navbar-inbox-button active" : "navbar-inbox-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "orange" : "blue"} onClick={() => setOpened((value) => !value)}>
             Inbox({count})
           </Button>
         )}
       </Popover.Target>
       <Popover.Dropdown className="navbar-inbox-dropdown">
         <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
-          <NavbarInboxContent {...props} />
+          <NavbarInboxContent {...contentProps} />
         </ScrollArea.Autosize>
       </Popover.Dropdown>
     </Popover>

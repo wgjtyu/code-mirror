@@ -110,6 +110,45 @@ describe("NavbarInboxPopover", () => {
       [["my custom text"]],
     );
   });
+
+  it("closes the dropdown when a pending approval opens the review dialog", async () => {
+    const onOpenInteraction = vi.fn();
+    render(
+      <MantineProvider>
+        <NavbarInboxPopover
+          count={1}
+          questions={[]}
+          permissions={[{
+            id: "perm_1",
+            deviceId: "dev_1",
+            projectPath: "/workspace/app",
+            sessionID: "ses_1",
+            title: "Approve write",
+            createdAt: 1,
+          }]}
+          inboxHistory={[]}
+          projectResources={[]}
+          answeringQuestionId=""
+          approvingPermissionAction={null}
+          opencodeProjects={[]}
+          sessionProjectIndex={{}}
+          onRespondQuestion={vi.fn()}
+          onRejectQuestion={vi.fn()}
+          onRespondPermission={vi.fn()}
+          onOpenInteraction={onOpenInteraction}
+        />
+      </MantineProvider>,
+    );
+
+    const trigger = screen.getByRole("button", { name: "Inbox(1)" });
+    await userEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+    // popover 下拉在 jsdom 中可能被标记为 hidden，仍可用 hidden 查询触发点击。
+    await userEvent.click(await screen.findByRole("button", { name: "Review request", hidden: true }));
+    expect(onOpenInteraction).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"));
+  });
 });
 
 describe("Pi approval presentation", () => {
