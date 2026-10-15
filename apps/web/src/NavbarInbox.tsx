@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { ActionIcon, Alert, Badge, Box, Button, Card, Code, Group, Kbd, Popover, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
-import { IconInbox } from "@tabler/icons-react";
+import { IconChevronRight, IconInbox } from "@tabler/icons-react";
 import { isEditableTarget } from "./appHelpers";
 import { MessageBundle, logFrontend, OpencodeProject, ProjectResource, type PiApprovalDecision } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
@@ -11,6 +11,7 @@ import { sessionKey } from "./sessionKeys";
 import { InboxHistoryItem, PendingPermission, PendingPiApproval, PendingQuestion, PendingQuestionInfo, SessionProjectInfo, useWebStore } from "./store";
 import type { ApprovingPiApprovalAction } from "./usePiApprovalResponses";
 import { interactionBusyKeyMatches, interactionCompositeKeyForItem } from "./interactionIdentity";
+import type { InboxInteraction } from "./inboxPresentation";
 
 const INBOX_HISTORY_PAGE_SIZE = 50;
 
@@ -43,6 +44,8 @@ export type NavbarInboxContentProps = {
   onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
   onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
   canRespondPiApproval?: (approval: PendingPiApproval) => boolean;
+  // 点击待审批条目时请求上层打开审批弹窗；不传时列表不提供点击入口。
+  onOpenInteraction?: (interaction: InboxInteraction) => void;
 };
 
 export function NavbarInboxContent({
@@ -63,6 +66,7 @@ export function NavbarInboxContent({
   onRespondPermission,
   onRespondPiApproval,
   canRespondPiApproval,
+  onOpenInteraction,
 }: NavbarInboxContentProps) {
   const pendingIds = useMemo(() => new Set([
     ...questions.map((question) => interactionCompositeKeyForItem("question", question)),
@@ -96,6 +100,7 @@ export function NavbarInboxContent({
         sessionProjectIndex={sessionProjectIndex}
         sessionTitles={sessionTitles}
         onRespond={onRespondPermission}
+        onOpenInteraction={onOpenInteraction}
       />
       <PiApprovalInbox
         approvals={piApprovals}
@@ -106,32 +111,15 @@ export function NavbarInboxContent({
         sessionTitles={sessionTitles}
         onRespond={onRespondPiApproval}
         canRespond={canRespondPiApproval}
+        onOpenInteraction={onOpenInteraction}
       />
       <InboxHistory history={visibleHistory} opencodeProjects={opencodeProjects} projectResources={projectResources} sessionProjectIndex={sessionProjectIndex} sessionTitles={sessionTitles} />
     </Stack>
   );
 }
 
-export function NavbarInboxPopover({
-  count,
-  questions,
-  permissions,
-  piApprovals = [],
-  inboxHistory,
-  projectResources,
-  answeringQuestionId,
-  approvingPermissionAction,
-  approvingPiApprovalAction = null,
-  opencodeProjects,
-  sessionProjectIndex,
-  sessionTitles,
-  onRespondQuestion,
-  onRejectQuestion,
-  onRespondPermission,
-  onRespondPiApproval,
-  canRespondPiApproval,
-  compact = false,
-}: NavbarInboxContentProps & { compact?: boolean }) {
+export function NavbarInboxPopover(props: NavbarInboxContentProps & { compact?: boolean }) {
+  const { count, compact = false } = props;
   return (
     <Popover width={420} position="bottom-end" shadow="xl" withArrow>
       <Popover.Target>
@@ -148,25 +136,7 @@ export function NavbarInboxPopover({
       </Popover.Target>
       <Popover.Dropdown className="navbar-inbox-dropdown">
         <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
-          <NavbarInboxContent
-            count={count}
-            questions={questions}
-            permissions={permissions}
-            piApprovals={piApprovals}
-            inboxHistory={inboxHistory}
-            projectResources={projectResources}
-            answeringQuestionId={answeringQuestionId}
-            approvingPermissionAction={approvingPermissionAction}
-            approvingPiApprovalAction={approvingPiApprovalAction}
-            opencodeProjects={opencodeProjects}
-            sessionProjectIndex={sessionProjectIndex}
-            sessionTitles={sessionTitles}
-            onRespondQuestion={onRespondQuestion}
-            onRejectQuestion={onRejectQuestion}
-            onRespondPermission={onRespondPermission}
-            onRespondPiApproval={onRespondPiApproval}
-            canRespondPiApproval={canRespondPiApproval}
-          />
+          <NavbarInboxContent {...props} />
         </ScrollArea.Autosize>
       </Popover.Dropdown>
     </Popover>
@@ -551,6 +521,7 @@ function PermissionInbox({
   sessionProjectIndex,
   sessionTitles,
   onRespond,
+  onOpenInteraction,
 }: {
   permissions: PendingPermission[];
   approvingPermissionAction: ApprovingPermissionAction;
@@ -559,6 +530,7 @@ function PermissionInbox({
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   sessionTitles?: Record<string, string>;
   onRespond: (permission: PendingPermission, response: PermissionResponse) => void;
+  onOpenInteraction?: (interaction: InboxInteraction) => void;
 }) {
   const projectResourcesByDirectory = useMemo(() => new Map(projectResources.map((project) => [project.directory, project])), [projectResources]);
   const opencodeProjectsByWorktree = useMemo(() => new Map(opencodeProjects.map((project) => [project.worktree, project])), [opencodeProjects]);
@@ -575,6 +547,8 @@ function PermissionInbox({
             context={context}
             permission={permission}
             onRespond={onRespond}
+            readOnly
+            onOpen={onOpenInteraction ? () => onOpenInteraction({ kind: "permission", item: permission }) : undefined}
           />
         );
       })}
@@ -591,6 +565,7 @@ function PiApprovalInbox({
   sessionTitles,
   onRespond,
   canRespond,
+  onOpenInteraction,
 }: {
   approvals: PendingPiApproval[];
   approvingAction: ApprovingPiApprovalAction;
@@ -600,22 +575,27 @@ function PiApprovalInbox({
   sessionTitles?: Record<string, string>;
   onRespond?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
   canRespond?: (approval: PendingPiApproval) => boolean;
+  onOpenInteraction?: (interaction: InboxInteraction) => void;
 }) {
   const projectResourcesByDirectory = useMemo(() => new Map(projectResources.map((project) => [project.directory, project])), [projectResources]);
   const opencodeProjectsByWorktree = useMemo(() => new Map(opencodeProjects.map((project) => [project.worktree, project])), [opencodeProjects]);
   if (approvals.length === 0) return null;
   return (
     <Stack gap="sm" mb="md">
-      {approvals.map((approval) => (
-        <PiPermissionCard
-          key={interactionCompositeKeyForItem("pi-approval", approval)}
-          approval={approval}
-          busyDecision={interactionBusyKeyMatches(approvingAction?.interactionKey || approvingAction?.id, "pi-approval", approval) ? approvingAction?.decision : undefined}
-          context={interactionDisplayContext(approval, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree, sessionTitles)}
-          onRespond={onRespond}
-          readOnly={canRespond ? !canRespond(approval) : false}
-        />
-      ))}
+      {approvals.map((approval) => {
+        const operable = canRespond ? canRespond(approval) : true;
+        return (
+          <PiPermissionCard
+            key={interactionCompositeKeyForItem("pi-approval", approval)}
+            approval={approval}
+            busyDecision={interactionBusyKeyMatches(approvingAction?.interactionKey || approvingAction?.id, "pi-approval", approval) ? approvingAction?.decision : undefined}
+            context={interactionDisplayContext(approval, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree, sessionTitles)}
+            onRespond={onRespond}
+            readOnly
+            onOpen={onOpenInteraction && operable ? () => onOpenInteraction({ kind: "pi-approval", item: approval }) : undefined}
+          />
+        );
+      })}
     </Stack>
   );
 }
@@ -631,6 +611,7 @@ function PermissionCard({
   context,
   permission,
   onRespond,
+  onOpen,
   readOnly = false,
   showShortcuts = false,
 }: {
@@ -638,6 +619,7 @@ function PermissionCard({
   context: InteractionDisplayContext;
   permission: PendingPermission;
   onRespond: (permission: PendingPermission, response: PermissionResponse) => void;
+  onOpen?: () => void;
   readOnly?: boolean;
   showShortcuts?: boolean;
 }) {
@@ -648,6 +630,7 @@ function PermissionCard({
       context={context}
       createdAt={permission.createdAt}
       onRespond={(response) => onRespond(permission, response as PermissionResponse)}
+      onOpen={onOpen}
       readOnly={readOnly}
       secondDecision="always"
       secondLabel="Always allow"
@@ -672,11 +655,12 @@ function PermissionCard({
 
 type ApprovalDecision = PermissionResponse | PiApprovalDecision;
 
-function PiPermissionCard({ approval, busyDecision, context, onRespond, readOnly = false, showSensitiveDetails = false, showShortcuts = false }: {
+function PiPermissionCard({ approval, busyDecision, context, onRespond, onOpen, readOnly = false, showSensitiveDetails = false, showShortcuts = false }: {
   approval: PendingPiApproval;
   busyDecision?: PiApprovalDecision;
   context: InteractionDisplayContext;
   onRespond?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
+  onOpen?: () => void;
   readOnly?: boolean;
   showSensitiveDetails?: boolean;
   showShortcuts?: boolean;
@@ -687,6 +671,7 @@ function PiPermissionCard({ approval, busyDecision, context, onRespond, readOnly
       context={context}
       createdAt={Date.parse(approval.createdAt)}
       onRespond={(decision) => onRespond?.(approval, decision as PiApprovalDecision)}
+      onOpen={onOpen}
       readOnly={readOnly}
       secondDecision="session"
       secondLabel="Allow for session"
@@ -712,12 +697,13 @@ function PiPermissionCard({ approval, busyDecision, context, onRespond, readOnly
   );
 }
 
-function PermissionCardLayout({ busyResponse, children, context, createdAt, onRespond, readOnly, secondDecision, secondLabel, showProjectPath = true, showShortcuts, source, title, type }: {
+function PermissionCardLayout({ busyResponse, children, context, createdAt, onRespond, onOpen, readOnly, secondDecision, secondLabel, showProjectPath = true, showShortcuts, source, title, type }: {
   busyResponse?: ApprovalDecision;
   children?: ReactNode;
   context: InteractionDisplayContext;
   createdAt: number;
   onRespond: (decision: ApprovalDecision) => void;
+  onOpen?: () => void;
   readOnly: boolean;
   secondDecision: "always" | "session";
   secondLabel: string;
@@ -727,8 +713,21 @@ function PermissionCardLayout({ busyResponse, children, context, createdAt, onRe
   title: string;
   type?: string;
 }) {
+  const openable = Boolean(onOpen);
+  // 卡片整体可点击，但按钮、链接、表单控件和 details 展开区域保留自己的交互，不再冒泡打开弹窗。
+  function handleCardClick(event: MouseEvent<HTMLDivElement>) {
+    if (!onOpen) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest("button, a, input, textarea, select, summary, details, [role='button'], [role='link']")) return;
+    onOpen();
+  }
   return (
-    <Card className="permission-card" withBorder>
+    <Card
+      className={openable ? "permission-card permission-card--openable" : "permission-card"}
+      withBorder
+      data-openable={openable ? "" : undefined}
+      onClick={openable ? handleCardClick : undefined}
+    >
       <Group justify="space-between" align="flex-start" gap="sm">
         <Box>
           <Group gap="xs" mb={6}>
@@ -763,6 +762,23 @@ function PermissionCardLayout({ busyResponse, children, context, createdAt, onRe
             {showShortcuts && <Kbd className="permission-action-key" aria-hidden="true">3</Kbd>}
           </Button>
         </Box>
+      )}
+      {onOpen && (
+        <Button
+          className="permission-review-button"
+          fullWidth
+          mt="sm"
+          radius="xl"
+          size="sm"
+          variant="light"
+          rightSection={<IconChevronRight size={16} stroke={2.2} aria-hidden="true" />}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpen();
+          }}
+        >
+          Review request
+        </Button>
       )}
     </Card>
   );

@@ -403,11 +403,10 @@ describe("App pending interactions", () => {
     renderApp();
 
     await userEvent.click(await screen.findByText("Inbox(1)"));
-    const approveTitle = (await screen.findAllByText("Approve write")).find((element) => element.closest(".permission-card"));
-    expect(approveTitle).toBeDefined();
-    const rejectButton = approveTitle?.closest(".permission-card")?.querySelector("button:last-of-type") as HTMLButtonElement;
-    expect(rejectButton).toBeDefined();
-    await userEvent.click(rejectButton);
+    expect((await screen.findAllByText("Approve write")).length).toBeGreaterThan(0);
+    // popover 下拉在 jsdom 中可能被标记为 hidden，仍可用 hidden 查询触发点击。
+    await userEvent.click(await screen.findByRole("button", { name: "Review request", hidden: true }));
+    await userEvent.click(await screen.findByRole("button", { name: "Reject" }));
 
     await waitFor(() => expect(useWebStore.getState().pendingPermissions).toEqual([]));
     expect(screen.getByText("Inbox(0)")).toBeInTheDocument();
@@ -444,17 +443,10 @@ describe("App pending interactions", () => {
     renderApp();
 
     await userEvent.click(await screen.findByText("Inbox(1)"));
-    const approveTitle = (await screen.findAllByText("Approve write")).find((element) => element.closest(".permission-card"));
-    expect(approveTitle).toBeDefined();
-    const card = approveTitle?.closest(".permission-card") as HTMLElement;
-    const buttonForText = (text: string) => {
-      const label = Array.from(card.querySelectorAll("button")).find((button) => button.textContent?.includes(text));
-      expect(label).toBeDefined();
-      return label as HTMLButtonElement;
-    };
-    const allowOnce = buttonForText("Allow once");
-    const alwaysAllow = buttonForText("Always allow");
-    const reject = buttonForText("Reject");
+    await userEvent.click(await screen.findByRole("button", { name: "Review request", hidden: true }));
+    const allowOnce = await screen.findByRole("button", { name: "Allow once" });
+    const alwaysAllow = screen.getByRole("button", { name: "Always allow" });
+    const reject = screen.getByRole("button", { name: "Reject" });
     await userEvent.click(reject);
 
     await waitFor(() => expect(reject).toHaveAttribute("data-loading"));

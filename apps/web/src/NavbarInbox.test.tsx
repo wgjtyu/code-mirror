@@ -151,6 +151,7 @@ describe("Pi approval presentation", () => {
     expect(screen.queryByText(approval.command)).not.toBeInTheDocument();
     expect(screen.queryByText(approval.reviewerFeedback)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Review request" })).not.toBeInTheDocument();
   });
 
   it("falls back to sessionTitles for the Pi approval session name when the index has no entry", () => {
@@ -748,7 +749,7 @@ describe("InboxSingleInteraction", () => {
   });
 });
 
-describe("NavbarInboxContent permission shortcuts", () => {
+describe("NavbarInboxContent pending approvals", () => {
   const baseProps = {
     count: 1,
     questions: [],
@@ -763,28 +764,95 @@ describe("NavbarInboxContent permission shortcuts", () => {
     onRespondPermission: vi.fn(),
   };
 
-  it("does not advertise or react to shortcuts on multi-permission cards", () => {
+  const permission = {
+    id: "perm_multi",
+    deviceId: "dev_1",
+    projectPath: "/workspace/app",
+    sessionID: "ses_1",
+    title: "Approve",
+    createdAt: 1,
+  };
+
+  it("hides approval buttons and opens the review dialog from the pending permission card", async () => {
     const onRespondPermission = vi.fn();
+    const onOpenInteraction = vi.fn();
     render(
       <MantineProvider>
         <NavbarInboxContent
           {...baseProps}
-          permissions={[{
-            id: "perm_multi",
-            deviceId: "dev_1",
-            projectPath: "/workspace/app",
-            sessionID: "ses_1",
-            title: "Approve",
-            createdAt: 1,
-          }]}
+          permissions={[{ ...permission, metadata: { command: "npm test" } }]}
           onRespondPermission={onRespondPermission}
+          onOpenInteraction={onOpenInteraction}
         />
       </MantineProvider>,
     );
 
-    expect(screen.getByRole("button", { name: "Allow once" })).not.toHaveAttribute("aria-keyshortcuts");
+    expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Always allow" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();
     ["1", "2", "3"].forEach((key) => fireEvent.keyDown(window, { key }));
     expect(onRespondPermission).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Review request" }));
+    expect(onOpenInteraction).toHaveBeenCalledTimes(1);
+    expect(onOpenInteraction).toHaveBeenCalledWith({ kind: "permission", item: expect.objectContaining({ id: "perm_multi" }) });
+  });
+
+  it("opens the dialog when the card body is clicked", async () => {
+    const onOpenInteraction = vi.fn();
+    render(
+      <MantineProvider>
+        <NavbarInboxContent {...baseProps} permissions={[permission]} onOpenInteraction={onOpenInteraction} />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByText("Approve"));
+    expect(onOpenInteraction).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not open the dialog when a details block inside the card is clicked", async () => {
+    const onOpenInteraction = vi.fn();
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          permissions={[{ ...permission, metadata: { command: "npm test" } }]}
+          onOpenInteraction={onOpenInteraction}
+        />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByText("Details"));
+    expect(onOpenInteraction).not.toHaveBeenCalled();
+  });
+
+  it("opens the dialog from an operable Pi approval card without approval buttons", async () => {
+    const onOpenInteraction = vi.fn();
+    const approval = {
+      id: "pia_1",
+      deviceId: "dev_1",
+      projectPath: "pi-project:pip_1",
+      sessionId: "pis_1",
+      tool: "bash" as const,
+      command: "printf private-command",
+      createdAt: "2026-08-21T09:00:00Z",
+    };
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          permissions={[]}
+          piApprovals={[approval]}
+          canRespondPiApproval={() => true}
+          onOpenInteraction={onOpenInteraction}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
+    expect(screen.queryByText(approval.command)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Review request" }));
+    expect(onOpenInteraction).toHaveBeenCalledWith({ kind: "pi-approval", item: expect.objectContaining({ id: "pia_1" }) });
   });
 });
 
