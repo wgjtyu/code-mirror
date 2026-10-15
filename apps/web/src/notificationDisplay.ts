@@ -66,12 +66,11 @@ function notificationKind(title: string, sourceKey: string | undefined): Notific
     return undefined;
 }
 
-// 审批类通知（opencode 审批、Pi 审批）只在 Inbox 处理，不进入通知中心历史；
-// Cloud 写入保留，用于触发推送（ADR-0088）。
-// 提问通知仍按原行为进入通知中心。
-export function isApprovalNotification(item: Pick<NotificationHistoryItem, "title" | "sourceKey">): boolean {
+// Inbox 交互通知（opencode 审批、opencode 提问、Pi 审批）只在 Inbox 处理，
+// 不进入通知中心历史；Cloud 写入保留，用于触发推送（ADR-0089）。
+export function isInboxInteractionNotification(item: Pick<NotificationHistoryItem, "title" | "sourceKey">): boolean {
     const kind = notificationKind(item.title, item.sourceKey);
-    return kind === "permission" || kind === "pi-approval";
+    return kind === "permission" || kind === "question" || kind === "pi-approval";
 }
 
 function resolveLatestSessionName(
