@@ -1,5 +1,5 @@
 import { decodeCompressedValues } from "./compressedValue";
-import { DirectTransportUnavailableError, closeAllDirectTransports, closeDirectTransport, isEligibleDirectRead, tryDirectOpencode } from "./directTransport";
+import { DirectTransportUnavailableError, closeAllDirectTransports, closeDirectTransport, directTransportLevel, isEligibleDirectRequest, tryDirectOpencode } from "./directTransport";
 import { parsePiApprovalList } from "./piApproval";
 
 export type BackendKind = "opencode" | "pi" | "hybrid";
@@ -997,18 +997,21 @@ export async function opencodeWithMeta<T>(
   },
   options: RequestSignalOptions = {},
 ): Promise<OpencodeResult<T>> {
-  if (isEligibleDirectRead(payload)) {
+  // 直连只服务 Cloud 不需要自己处理或观察的请求；租约等级决定写入能不能走
+  // 直连，重放规则决定失败后能不能回退中继（ADR-0094）。
+  if (isEligibleDirectRequest("opencode", payload, directTransportLevel(deviceId))) {
     try {
       const direct = await tryDirectOpencode(deviceId, payload, options.signal);
       if (direct) {
-        if (!direct.ok && hasDirectFallbackHeader(direct.headers)) throw new DirectTransportUnavailableError();
+        // Agent 回退标记表示它没能服务这条请求，可以安全地在中继上重放。
+        if (!direct.ok && hasDirectFallbackHeader(direct.headers)) throw new DirectTransportUnavailableError("direct request rejected");
         if (!direct.ok) throw new OpencodeError(direct.error || `opencode returned ${direct.status}`, direct.status || 500);
         return { body: await decodeCompressedValues(direct.body as T), headers: normalizeEnvelopeHeaders(direct.headers), status: direct.status || 200 };
       }
     } catch (error) {
       if (isAbortError(error) || options.signal?.aborted) throw new AbortError();
       if (error instanceof OpencodeError) throw error;
-      if (!(error instanceof DirectTransportUnavailableError) && !(error instanceof TypeError)) throw error;
+      if (!directReplayAllowed(payload.method === "GET", error)) throw error;
     }
   }
   if (options.signal?.aborted) throw new AbortError();
@@ -1064,6 +1067,16 @@ function normalizeEnvelopeHeaders(headers: Record<string, string> | undefined) {
 
 function hasDirectFallbackHeader(headers: Record<string, string> | undefined) {
   return Object.entries(headers ?? {}).some(([name, value]) => name.toLowerCase() === "x-code-mirror-direct-fallback" && value.toLowerCase() === "true");
+}
+
+// directReplayAllowed 判断一次失败的直连尝试能否在设备中继上重放。
+//
+// 读请求是幂等的，可以重放。写入只在“直连数据面没有执行它”时才能重放：一旦
+// Agent 可能已经执行过它，重放会重复副作用（ADR-0029、ADR-0094）。Agent 的回退
+// 标记就表示“未执行”，而超时或通道中断属于结果未知。
+function directReplayAllowed(isRead: boolean, error: unknown): boolean {
+  if (isRead) return error instanceof DirectTransportUnavailableError || error instanceof TypeError;
+  return error instanceof DirectTransportUnavailableError && !error.attempted;
 }
 
 async function readOpencodeEnvelope<T>(

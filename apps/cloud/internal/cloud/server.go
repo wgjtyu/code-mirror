@@ -333,6 +333,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/devices/{id}/control/events/ws", s.requireAuth(s.handleDeviceControlEventsWS))
 	s.mux.HandleFunc("GET /api/devices/{id}/direct/config", s.requireAuth(s.handleDirectConfig))
 	s.mux.HandleFunc("POST /api/devices/{id}/direct/offer", s.requireAuth(s.handleDirectOffer))
+	s.mux.HandleFunc("POST /api/devices/{id}/direct/renew", s.requireAuth(s.handleDirectRenew))
 	s.mux.HandleFunc("POST /api/devices/{id}/direct/close", s.requireAuth(s.handleDirectClose))
 	s.mux.HandleFunc("GET /agent/connect", s.handleAgentTunnel)
 	s.mux.HandleFunc("GET /", s.handleWeb)

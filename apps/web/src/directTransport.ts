@@ -13,6 +13,12 @@ const PING_INTERVAL_MS = 20_000;
 const CANCELED_REQUEST_CAP = 128;
 const MESSAGE_QUEUE_MAX_FRAMES = 128;
 const MESSAGE_QUEUE_MAX_BYTES = 16 * 1024 * 1024;
+// 直连请求走单条控制帧，所以正文必须落在 SCTP 单条消息限制以内。超限的写入
+// 退回中继，不在数据面上分片。
+export const DIRECT_MAX_REQUEST_BODY_BYTES = 32 * 1024;
+// 租约续期在剩余寿命过半时发起，因此一条常驻连接每个租约周期只续期一次。
+const RENEW_AT_FRACTION = 0.5;
+const RENEW_MIN_DELAY_MS = 30_000;
 // 与 protocol.MaxDirectSTUNURLs 保持一致。
 export const DIRECT_MAX_STUN_URLS = 8;
 const STUN_PROBE_TIMEOUT_MS = 2_000;
@@ -66,12 +72,21 @@ export type DirectPayload = {
   body?: unknown;
   headers?: Record<string, string>;
 };
+// 直连数据面目前的实际目标是 OpenCode；控制消息带 target 字段，Agent 侧按它
+// 分发，Pi 的那条分支作为后续扩展点保留（ADR-0094）。
+export type DirectTarget = "opencode" | "pi";
 export type DirectTransportState = "unavailable" | "warming" | "ready" | "closed";
+// 租约等级：只读租约只放行读请求，可写租约才放行与中继相同范围的写入。
+export type DirectLevel = "readOnly" | "writable";
 
 export class DirectTransportUnavailableError extends Error {
-  constructor(message = "direct transport unavailable") {
+  // attempted 表示这条请求已经交给了数据面，Agent 可能已经执行过它。写入在这
+  // 种失败下不能在中继上重放，否则会重复副作用（ADR-0029、ADR-0094）。
+  readonly attempted: boolean;
+  constructor(message = "direct transport unavailable", attempted = false) {
     super(message);
     this.name = "DirectTransportUnavailableError";
+    this.attempted = attempted;
   }
 }
 
@@ -200,12 +215,16 @@ type Pending = {
   timer: ReturnType<typeof setTimeout>;
   abort?: () => void;
 };
+// DirectRequest 是数据面上的一条请求。正文随控制帧发送，因此不与响应共用
+// 分帧通道。
+type DirectRequest = DirectPayload & { target: DirectTarget };
 type CanceledControl = { subscriptionId?: string };
-type DirectConfig = { enabled: boolean; stunUrls: string[] };
+type DirectConfig = { enabled: boolean; stunUrls: string[]; readOnly?: boolean };
 type DirectAnswer = { leaseId: string; answerSdp: string; expiresAt: string };
 
 class Transport {
   state: DirectTransportState = "closed";
+  level: DirectLevel = "readOnly";
   private pc?: RTCPeerConnection;
   private channel?: RTCDataChannel;
   private leaseId?: string;
@@ -214,6 +233,7 @@ class Transport {
   private canceled = new Map<number, CanceledControl>();
   private nextID = 1;
   private expiryTimer?: ReturnType<typeof setTimeout>;
+  private renewTimer?: ReturnType<typeof setTimeout>;
   private readyTimer?: ReturnType<typeof setTimeout>;
   private rejectReady?: (reason: Error) => void;
   private resolveReady?: () => void;
@@ -244,6 +264,7 @@ class Transport {
         this.setState("unavailable");
         return;
       }
+      this.level = config.readOnly === false ? "writable" : "readOnly";
       const stunUrls = await selectReachableSTUNServers(config.stunUrls, controller.signal);
       if (!this.isCurrent(generation)) return;
       const pc = this.pc = new RTCPeerConnection({ iceServers: stunUrls.map((urls) => ({ urls })) });
@@ -286,6 +307,7 @@ class Transport {
       await pc.setRemoteDescription({ type: "answer", sdp: answer.answerSdp });
       if (!this.isCurrent(generation)) return;
       this.expiryTimer = this.setTimer(() => this.close("expired"), Math.max(0, expiry - Date.now() - CLOSE_EARLY_MS));
+      this.scheduleRenewal();
       await this.waitReady(controller.signal);
     } catch (error) {
       if (this.isCurrent(generation)) {
@@ -297,7 +319,7 @@ class Transport {
     }
   }
 
-  request(payload: DirectPayload, signal?: AbortSignal): Promise<DirectEnvelope> {
+  request(target: DirectTarget, payload: DirectPayload, signal?: AbortSignal): Promise<DirectEnvelope> {
     if (this.state !== "ready" || !this.channel || this.channel.readyState !== "open") return Promise.reject(new DirectTransportUnavailableError());
     if (signal?.aborted) return Promise.reject(new DOMException("aborted", "AbortError"));
     if (this.pending.size >= 32) return Promise.reject(new DirectTransportUnavailableError("direct request limit reached"));
@@ -321,7 +343,7 @@ class Transport {
       pending = {
         resolve,
         reject,
-        timer: setTimeout(() => fail(new DirectTransportUnavailableError("direct request timed out"), true), REQUEST_TIMEOUT_MS),
+        timer: setTimeout(() => fail(new DirectTransportUnavailableError("direct request timed out", true), true), REQUEST_TIMEOUT_MS),
         abort: () => signal?.removeEventListener("abort", cancel),
       };
       this.pending.set(id, pending);
@@ -332,10 +354,12 @@ class Transport {
           this.send({
             type: "request",
             id,
+            target,
             method: payload.method,
             path: payload.path,
             query: payload.query,
             projectPath: payload.projectPath,
+            body: payload.body,
             headers: payload.headers,
             timeoutMs: REQUEST_TIMEOUT_MS,
           });
@@ -346,6 +370,36 @@ class Transport {
     });
   }
 
+  // scheduleRenewal 在租约剩余寿命过半时续期。续期失败会让连接关闭并回退到
+  // 中继，下一次可用请求会重新建立连接。
+  private scheduleRenewal() {
+    clearTimeout(this.renewTimer);
+    this.renewTimer = undefined;
+    if (!this.leaseId || this.state === "unavailable") return;
+    const remaining = this.expiresAt - Date.now() - CLOSE_EARLY_MS;
+    if (remaining <= 0) return;
+    const delay = Math.max(RENEW_MIN_DELAY_MS, remaining * RENEW_AT_FRACTION);
+    this.renewTimer = this.setTimer(() => { void this.renew(); }, delay);
+  }
+
+  private async renew() {
+    const leaseId = this.leaseId;
+    if (!leaseId || this.state !== "ready") return;
+    try {
+      const answer = await this.fetchJSON<DirectAnswer>(`/api/devices/${encodeURIComponent(this.deviceId)}/direct/renew`, { method: "POST", body: JSON.stringify({ leaseId }) }, undefined);
+      if (this.leaseId !== leaseId) return;
+      const expiry = Date.parse(answer.expiresAt);
+      if (!Number.isFinite(expiry) || expiry <= Date.now()) throw new DirectTransportUnavailableError("invalid direct renewal");
+      this.expiresAt = expiry;
+      clearTimeout(this.expiryTimer);
+      this.expiryTimer = this.setTimer(() => this.close("expired"), Math.max(0, expiry - Date.now() - CLOSE_EARLY_MS));
+      this.scheduleRenewal();
+    } catch {
+      // 无法重新授权就不再使用这条连接：中继仍是可用路径。
+      if (this.leaseId === leaseId) this.close("renew_failed");
+    }
+  }
+
   close(reason = "closed") {
     this.generation++;
     this.warmController?.abort();
@@ -353,8 +407,12 @@ class Transport {
     const leaseId = this.leaseId;
     this.leaseId = undefined;
     clearTimeout(this.expiryTimer);
+    clearTimeout(this.renewTimer);
     clearTimeout(this.readyTimer);
+    this.renewTimer = undefined;
     this.readyTimer = undefined;
+    this.expiresAt = 0;
+    this.level = "readOnly";
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     this.rejectReady?.(new DirectTransportUnavailableError());
@@ -367,7 +425,7 @@ class Transport {
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
       pending.abort?.();
-      pending.reject(new DirectTransportUnavailableError());
+      pending.reject(new DirectTransportUnavailableError("direct transport closed", true));
     }
     this.pending.clear();
     this.canceled.clear();
@@ -482,8 +540,8 @@ class Transport {
       if (generation === this.generation) this.close("message_error");
     }
   }
-  async subscribe(subscriptionId: string): Promise<DirectEnvelope> {
-    return this.control({ type: "subscribe", subscriptionId });
+  async subscribe(subscriptionId: string, target: DirectTarget = "opencode"): Promise<DirectEnvelope> {
+    return this.control({ type: "subscribe", subscriptionId, target });
   }
   unsubscribe(subscriptionId: string) {
     try {
@@ -697,7 +755,7 @@ export function subscribeDirectEvents(listener: (deviceId: string, envelope: Dir
   return () => eventListeners.delete(listener);
 }
 type DirectEventOptions = { onOpen: () => void; onEvent: (data: string) => void; onUnavailable: () => void; onActivity: () => void };
-type DirectEventSubscription = { listeners: Set<DirectEventOptions>; subscriptionId?: string; retry?: ReturnType<typeof setTimeout>; ping?: ReturnType<typeof setInterval>; retryDelay: number; stopped: boolean; cleanup: Array<() => void> };
+type DirectEventSubscription = { listeners: Set<DirectEventOptions>; subscriptionId?: string; /** 事件流所属的后端。 */ target: DirectTarget; retry?: ReturnType<typeof setTimeout>; ping?: ReturnType<typeof setInterval>; retryDelay: number; stopped: boolean; cleanup: Array<() => void> };
 const eventSubscriptions = new Map<string, DirectEventSubscription>();
 let nextSubscriptionID = 1;
 
@@ -706,7 +764,7 @@ function startDirectEventSubscription(deviceId: string, subscription: DirectEven
   const transport = get(deviceId);
   if (transport.state !== "ready") { void transport.warm(); return; }
   const subscriptionId = `event_${nextSubscriptionID++}`;
-  void transport.subscribe(subscriptionId).then((ack) => {
+  void transport.subscribe(subscriptionId, subscription.target).then((ack) => {
     if (subscription.stopped) { transport.unsubscribe(subscriptionId); return; }
     if (ack.type !== "subscribe" || !ack.ok || ack.subscriptionId !== subscriptionId) throw new DirectTransportUnavailableError("direct event subscription failed");
     subscription.subscriptionId = subscriptionId;
@@ -728,10 +786,11 @@ function scheduleDirectEventRetry(deviceId: string, subscription: DirectEventSub
   subscription.retryDelay = Math.min(subscription.retryDelay * 2, EVENT_RETRY_MAX_MS);
   subscription.retry = setTimeout(() => { subscription.retry = undefined; startDirectEventSubscription(deviceId, subscription); }, delay);
 }
-export function subscribeDirectEventStream(deviceId: string, options: DirectEventOptions) {
+// 每个设备只有一个事件订阅，因此首次订阅确定事件流所属的后端。
+export function subscribeDirectEventStream(deviceId: string, options: DirectEventOptions, target: DirectTarget = "opencode") {
   let subscription = eventSubscriptions.get(deviceId);
   if (!subscription) {
-    subscription = { listeners: new Set(), retryDelay: 1_000, stopped: false, cleanup: [] };
+    subscription = { listeners: new Set(), target, retryDelay: 1_000, stopped: false, cleanup: [] };
     eventSubscriptions.set(deviceId, subscription);
     subscription.cleanup.push(subscribeDirectTransport((id, state) => {
       if (id !== deviceId || subscription!.stopped) return;
@@ -759,15 +818,80 @@ export function subscribeDirectEventStream(deviceId: string, options: DirectEven
     subscription!.cleanup.forEach((cleanup) => cleanup()); eventSubscriptions.delete(deviceId);
   };
 }
-export async function tryDirectOpencode(deviceId: string, payload: DirectPayload, signal?: AbortSignal): Promise<DirectEnvelope | null> { const transport = get(deviceId); if (transport.state !== "ready") { warmDirectTransport(deviceId); return null; } return transport.request(payload, signal); }
+export async function tryDirectOpencode(deviceId: string, payload: DirectPayload, signal?: AbortSignal): Promise<DirectEnvelope | null> {
+  const transport = get(deviceId);
+  if (!isEligibleDirectRequest("opencode", payload, transport.level)) return null;
+  if (transport.state !== "ready") {
+    warmDirectTransport(deviceId);
+    return null;
+  }
+  return transport.request("opencode", payload, signal);
+}
+
+// Pi 流量现在全部留在中继上：Cloud 把公开的 Pi 会话标识翻译成原生 id 和 cwd，
+// 浏览器手里没有这两个值，所以 Pi 请求无法在 Agent 侧直接完成（ADR-0094）。
+// 数据通道已经能携带 target，等 Cloud 能下发路由信息后再启用。
+
 export function closeDirectTransport(deviceId: string) { const transport = transports.get(deviceId); if (transport) { transport.close(); transports.delete(deviceId); } }
 export function closeAllDirectTransports() { for (const id of [...transports.keys()]) closeDirectTransport(id); }
-export function isEligibleDirectRead(payload: DirectPayload) {
-  if (payload.method !== "GET" || payload.body !== undefined || !/^\/(?!\/)(?:[A-Za-z0-9_/-]+)$/.test(payload.path) || payload.path.includes("..") || payload.path.includes("//")) return false;
-  if (["/project", "/project/current", "/session", "/event"].includes(payload.path)) return false;
-  if (["/global/health", "/cm/models", "/cm/model-limits", "/agent", "/config", "/command", "/lsp", "/mcp", "/path", "/permission", "/question", "/vcs", "/vcs/diff", "/file/status", "/file", "/file/content", "/session/status"].includes(payload.path)) return true;
-  const parts = payload.path.split("/"); const safe = (value: string) => /^[A-Za-z0-9_-]{1,256}$/.test(value);
-  if (parts.length < 4 || parts[1] !== "session" || !parts[2].startsWith("ses") || !safe(parts[2])) return false;
-  if (parts[3] === "message") return (parts.length === 4 || parts.length === 5 && safe(parts[4]) || parts.length === 8 && safe(parts[4]) && parts[5] === "part" && safe(parts[6]) && parts[7] === "blob" || parts.length === 9 && safe(parts[4]) && parts[5] === "part" && safe(parts[6]) && parts[7] === "blob" && safe(parts[8]));
+
+export function directTransportLevel(deviceId: string): DirectLevel { return transports.get(deviceId)?.level ?? "readOnly"; }
+
+const DIRECT_OPENCODE_READ_PATHS = new Set(["/global/health", "/cm/models", "/cm/model-limits", "/agent", "/config", "/command", "/lsp", "/mcp", "/path", "/permission", "/question", "/vcs", "/vcs/diff", "/file/status", "/file", "/file/content", "/session/status"]);
+
+// isEligibleDirectRequest 判断一条请求能否走直连。它镜像 Agent 侧的
+// protocol.IsAllowedDirectRequest：只读租约只放行读，且 Cloud 必须自己处理或
+// 观察的写入始终留给中继（ADR-0028、ADR-0094）。
+export function isEligibleDirectRequest(target: DirectTarget, payload: DirectPayload, level: DirectLevel): boolean {
+  if (target !== "opencode" || !canonicalDirectPayload(payload)) return false;
+  if (payload.method === "GET") return isEligibleDirectReadPath(payload.path);
+  if (level === "readOnly") return false;
+  return isEligibleDirectWritePath(payload.method, payload.path);
+}
+
+// canonicalDirectPayload 拒绝非规范路径、带正文的读请求和超过单帧上限的正文。
+// 正文按 UTF-8 字节计算：CJK 文本的字节数远大于 JavaScript 字符数。
+function canonicalDirectPayload(payload: DirectPayload): boolean {
+  if (!/^\/(?!\/)[A-Za-z0-9_/-]*$/.test(payload.path) || payload.path.includes("..") || payload.path.includes("//")) return false;
+  if (payload.body === undefined) return true;
+  if (payload.method === "GET") return false;
+  try {
+    return new TextEncoder().encode(JSON.stringify(payload.body)).length <= DIRECT_MAX_REQUEST_BODY_BYTES;
+  } catch {
+    return false;
+  }
+}
+
+// isEligibleDirectReadPath 是本地镜像的只读路径 allowlist。Cloud 元数据依赖
+// 的项目与会话读取不在此处，它们继续走中继。
+function isEligibleDirectReadPath(path: string): boolean {
+  if (DIRECT_OPENCODE_READ_PATHS.has(path)) return true;
+  if (path === "/event") return false;
+  const parts = path.split("/");
+  if (parts.length < 4 || parts[1] !== "session" || !/^ses[A-Za-z0-9_-]*$/.test(parts[2])) return false;
+  if (parts[3] === "message") {
+    if (parts.length === 4) return true;
+    if (parts.length === 5 && isDirectSegment(parts[4])) return true;
+    if (parts.length === 8 && isDirectSegment(parts[4]) && parts[5] === "part" && isDirectSegment(parts[6]) && parts[7] === "blob") return true;
+    return parts.length === 9 && isDirectSegment(parts[4]) && parts[5] === "part" && isDirectSegment(parts[6]) && parts[7] === "blob" && isDirectSegment(parts[8]);
+  }
   return (parts[3] === "todo" || parts[3] === "diff") && parts.length === 4;
 }
+
+// isEligibleDirectWritePath 镜像中继的写入 allowlist，减去 Cloud 必须自己处理
+// 或观察的写入：会话创建和标题重生成（Cloud 元数据）、prompt_async 和阻塞式
+// message（Cloud 用它挂载失败即拒的完成通知）、会话删除（Cloud 的专用删除路由）
+// 和提问回复（Cloud 先校验提问与会话的关系）。留下的是终止、权限响应和重启。
+function isEligibleDirectWritePath(method: string, path: string): boolean {
+  if (method === "POST") {
+    if (path === "/cm/restart") return true;
+    if (/^\/session\/[A-Za-z0-9_-]+\/permissions\/per[A-Za-z0-9_-]*$/.test(path)) return true;
+    return /^\/session\/[A-Za-z0-9_-]+\/abort$/.test(path);
+  }
+  return false;
+}
+
+function isDirectSegment(value: string): boolean {
+  return typeof value === "string" && value.length > 0 && value.length <= 256 && /^[A-Za-z0-9_-]+$/.test(value);
+}
+

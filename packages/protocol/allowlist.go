@@ -44,12 +44,48 @@ func IsAllowedOpencodeRequest(method string, path string) bool {
 	return false
 }
 
-// IsAllowedDirectReadRequest is the narrower browser-direct subset of the
-// Opencode allowlist. Direct peers never receive metadata or control routes.
-func IsAllowedDirectReadRequest(method string, path string) bool {
-	if method != "GET" || !canonicalDirectPath(path) {
+// IsAllowedDirectRequest is the browser-direct surface of the relay allowlist.
+// It accepts the same protocol shape as the relay for the target backend, minus
+// the requests Cloud must observe or authorize itself (ADR-0028, ADR-0094),
+// the event relay (which uses the direct subscribe control), and every non-read
+// request when the lease scope is read-only.
+//
+// The direct channel reaches the Agent without a Cloud hop, so a direct request
+// may never carry identity, project, or session claims. Callers must keep the
+// envelope bare and let the Agent derive scope from its own configuration.
+func IsAllowedDirectRequest(target RouteTarget, method string, path string, readOnly bool) bool {
+	switch target {
+	case RouteTargetOpencode:
+		if !canonicalDirectPath(path) || path == "/event" {
+			return false
+		}
+		if readOnly && method != "GET" {
+			return false
+		}
+		if method == "GET" {
+			return isAllowedDirectReadPath(path)
+		}
+		return IsAllowedOpencodeRequest(method, path) && !isRelayOnlyWrite(method, path)
+	case RouteTargetPi:
+		if method != "POST" || path != PiCodingAgentPath {
+			return false
+		}
+		// The Pi runtime validates the operation union. The level check needs the
+		// decoded operation, so callers use IsPiReadOperation for a read-only
+		// lease.
+		return true
+	default:
 		return false
 	}
+}
+
+// isAllowedDirectReadPath is the narrow direct read surface. It deliberately
+// stays smaller than the relay read allowlist: every OpenCode read that Cloud
+// persists as project or session metadata must keep crossing the relay, because
+// the Agent has no metadata push and a stale resource row could authorize a
+// later share (ADR-0028). Only content endpoints with fixed route shapes cross
+// directly.
+func isAllowedDirectReadPath(path string) bool {
 	switch path {
 	case "/global/health", "/cm/models", "/cm/model-limits", "/agent", "/config", "/command", "/lsp", "/mcp", "/path", "/permission", "/question", "/vcs", "/vcs/diff", "/file/status", "/file", "/file/content", "/session/status":
 		return true
@@ -58,8 +94,6 @@ func IsAllowedDirectReadRequest(method string, path string) bool {
 	if len(parts) < 4 || parts[1] != "session" || !safeSessionID(parts[2]) {
 		return false
 	}
-	// Session metadata, list children, and the event relay are intentionally
-	// excluded. Only content endpoints with fixed route shapes cross directly.
 	switch parts[3] {
 	case "message":
 		if len(parts) == 4 {
@@ -76,6 +110,72 @@ func IsAllowedDirectReadRequest(method string, path string) bool {
 		return len(parts) == 4
 	}
 	return false
+}
+
+// isDirectMetadataWrite reports whether a non-read request makes Cloud persist
+// project or session metadata. Session creation and title regeneration return
+// the session record that Cloud stores, so they stay on the relay.
+func isDirectMetadataWrite(method string, path string) bool {
+	if method != "POST" {
+		return false
+	}
+	return path == "/session" || IsSessionTitleRegenerationPath(path)
+}
+
+// isRelayOnlyWrite reports the non-read requests that must keep crossing Cloud
+// even on a writable direct lease:
+//
+//   - Session creation and title regeneration, because Cloud persists their
+//     responses as project or session metadata (ADR-0028).
+//   - prompt_async, because Cloud arms a fail-closed completion watch on it and
+//     refuses the prompt when that watch is unavailable.
+//   - The blocking message send, because it starts an agent turn that Cloud must
+//     observe for the same completion watch.
+//   - Session deletion, because Cloud owns authorization, the audience
+//     snapshot, and the durable tombstone on its dedicated resource route.
+//   - Question replies, because Cloud validates the question, session, and
+//     directory relationship before it forwards the mutation.
+//
+// What remains is the write surface Cloud does not need to observe: abort,
+// permission responses, and the serve restart. Cloud authorizes the device at
+// lease time, and the Agent enforces the same request allowlist.
+func isRelayOnlyWrite(method string, path string) bool {
+	if isDirectMetadataWrite(method, path) {
+		return true
+	}
+	if method == "POST" {
+		return isPromptStartPath(path) || isQuestionResponsePath(path)
+	}
+	if method == "DELETE" {
+		_, ok := IsCanonicalSessionDeletePath(path)
+		return ok
+	}
+	return false
+}
+
+// isPromptStartPath matches /session/{id}/prompt_async and the blocking
+// /session/{id}/message, the two requests that start an agent turn.
+func isPromptStartPath(path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	return len(parts) == 3 && parts[0] == "session" && parts[1] != "" && (parts[2] == "prompt_async" || parts[2] == "message")
+}
+
+// PiReadOperations is the subset of the Pi coding-agent operation union that
+// only reads. A read-only direct lease admits exactly these operations.
+var PiReadOperations = map[string]struct{}{
+	PiOpProjectList:     {},
+	PiOpSessionList:     {},
+	PiOpSessionGet:      {},
+	PiOpChatHistory:     {},
+	PiOpModelList:       {},
+	PiOpApprovalList:    {},
+	PiOpApprovalHistory: {},
+}
+
+// IsPiReadOperation reports whether a Pi coding-agent operation only reads.
+func IsPiReadOperation(operation string) bool {
+	_, ok := PiReadOperations[operation]
+	return ok
 }
 
 func canonicalDirectPath(value string) bool {

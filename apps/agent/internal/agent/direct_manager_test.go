@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,47 +17,82 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-func TestDirectManagerInternalDispatchIsExact(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/global/health" {
-			t.Fatalf("unexpected upstream path %s", r.URL.Path)
-		}
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	defer upstream.Close()
-	proxy := &OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return upstream.URL, nil }}
-	manager := NewDirectManager("device", proxy)
+// testDirectBackend 把一个 OpencodeProxy 包装成单后端直连后端，供单元测试
+// 直接驱动 DirectManager。生产路径由 BackendRouter 按路由目标分发。
+type testDirectBackend struct{ proxy *OpencodeProxy }
+
+func (b testDirectBackend) HandleDirect(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	if b.proxy == nil {
+		return protocol.Envelope{OK: false, Status: http.StatusServiceUnavailable, Error: "opencode proxy is unavailable"}, nil
+	}
+	return b.proxy.Handle(ctx, request)
+}
+
+func (b testDirectBackend) SubscribeDirectEvents(ctx context.Context, request protocol.Envelope, emit func(protocol.Envelope) error) error {
+	if b.proxy == nil {
+		return errors.New("opencode events are unavailable")
+	}
+	return b.proxy.SubscribeEvents(ctx, request, emit)
+}
+
+func newDirectTestManager(deviceID string, proxy *OpencodeProxy) *DirectManager {
+	if proxy == nil {
+		return NewDirectManager(deviceID, nil)
+	}
+	return NewDirectManager(deviceID, testDirectBackend{proxy: proxy})
+}
+
+func TestDirectManagerDispatchIsExact(t *testing.T) {
+	manager := newDirectTestManager("device", nil)
+	// Ordinary relay requests no longer pass through the direct manager: the
+	// router dispatches them to a backend, so an unexpected path fails closed
+	// instead of being proxied.
 	response, err := manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/global/health"})
-	if err != nil || !response.OK || response.Status != http.StatusOK {
-		t.Fatalf("ordinary relay request was not delegated: %#v %v", response, err)
+	if err != nil || response.Status != http.StatusNotImplemented {
+		t.Fatalf("ordinary relay request was served by the direct manager: %#v %v", response, err)
 	}
 	response, err = manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: protocol.DirectOfferPath})
-	if err != nil || response.Status != http.StatusForbidden {
-		t.Fatalf("non-exact offer dispatch: %#v %v", response, err)
+	if err != nil || response.Status != http.StatusNotImplemented {
+		t.Fatalf("non-POST offer dispatch: %#v %v", response, err)
 	}
-	response, err = manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectOfferPath + "/extra"})
+	for _, path := range []string{protocol.DirectOfferPath + "/extra", protocol.DirectRenewPath + "/extra", protocol.DirectClosePath + "/extra"} {
+		response, err = manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: path, CloudOrigin: true})
+		if err != nil || response.Status != http.StatusNotImplemented {
+			t.Fatalf("child dispatch %q: %#v %v", path, response, err)
+		}
+	}
+	// An offer without the trusted Cloud origin is rejected before parsing.
+	response, err = manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectOfferPath, Body: []byte("{}")})
 	if err != nil || response.Status != http.StatusForbidden {
-		t.Fatalf("offer child dispatch: %#v %v", response, err)
+		t.Fatalf("untrusted offer dispatch: %#v %v", response, err)
+	}
+	// Renew and close both require the trusted Cloud origin too.
+	for _, path := range []string{protocol.DirectRenewPath, protocol.DirectClosePath} {
+		response, err = manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: path, Body: []byte("{}")})
+		if err != nil || response.Status != http.StatusForbidden {
+			t.Fatalf("untrusted %q dispatch: %#v %v", path, response, err)
+		}
 	}
 }
 
-func TestDirectManagerMarksOnlyProxyGoErrorsForFallback(t *testing.T) {
-	manager := NewDirectManager("device", &OpencodeProxy{ResolveBaseURL: func(string) (string, error) {
-		return "", context.DeadlineExceeded
-	}})
-	response, err := manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/global/health"})
-	if err != nil || response.Headers[protocol.DirectFallbackHeader] != "true" {
-		t.Fatalf("proxy Go error was not marked for fallback: %#v %v", response, err)
+func TestDirectBackendResponseNeverMarksABackendError(t *testing.T) {
+	// A backend Go error has an unknown outcome: the request may already have
+	// reached the backend, so the browser must not replay it on the relay.
+	failed := directBackendResponse(protocol.Envelope{}, errors.New("backend failed"))
+	if failed.Headers[protocol.DirectFallbackHeader] != "" {
+		t.Fatalf("backend Go error was marked for fallback: %#v", failed)
 	}
-
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "upstream failure", http.StatusBadGateway)
-	}))
-	defer upstream.Close()
-	manager.Proxy = &OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return upstream.URL, nil }}
-	response, err = manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/global/health"})
-	if err != nil || response.Status != http.StatusBadGateway || response.Headers[protocol.DirectFallbackHeader] != "" {
-		t.Fatalf("upstream envelope error was incorrectly marked: %#v %v", response, err)
+	if failed.OK || failed.Status != http.StatusInternalServerError {
+		t.Fatalf("backend Go error envelope = %#v", failed)
+	}
+	// An error envelope from the backend is equally authoritative.
+	envelope := directBackendResponse(protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "upstream failure"}, nil)
+	if envelope.Headers[protocol.DirectFallbackHeader] != "" {
+		t.Fatalf("backend error envelope was incorrectly marked: %#v", envelope)
+	}
+	ok := directBackendResponse(protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{}`)}, nil)
+	if ok.Headers != nil || !ok.OK {
+		t.Fatalf("successful response was rewritten: %#v", ok)
 	}
 }
 
@@ -70,10 +106,11 @@ func TestDirectFallbackErrorHeader(t *testing.T) {
 }
 
 func TestDirectOfferScopeAndExpiry(t *testing.T) {
-	manager := NewDirectManager("device", nil)
+	manager := newDirectTestManager("device", nil)
 	for _, scope := range []protocol.DirectAccessScope{
 		{FullDevice: true, ReadOnly: true, ExpiresAt: time.Now().Add(-time.Second)},
-		{FullDevice: true, ReadOnly: false, ExpiresAt: time.Now().Add(time.Minute)},
+		{ReadOnly: true, ExpiresAt: time.Now().Add(time.Minute)},
+		{FullDevice: true, ReadOnly: true},
 		{FullDevice: true, ReadOnly: true, ExpiresAt: time.Now().Add(protocol.MaxDirectLeaseDuration + time.Minute)},
 	} {
 		body, _ := json.Marshal(protocol.DirectOfferRequest{DeviceID: "device", LeaseID: "lease", Scope: scope, OfferSDP: "v=0"})
@@ -85,7 +122,7 @@ func TestDirectOfferScopeAndExpiry(t *testing.T) {
 }
 
 func TestDirectOfferRequiresTrustedCloudOrigin(t *testing.T) {
-	manager := NewDirectManager("device", nil)
+	manager := newDirectTestManager("device", nil)
 	body, err := json.Marshal(protocol.DirectOfferRequest{
 		DeviceID: "device",
 		LeaseID:  "untrusted",
@@ -102,7 +139,7 @@ func TestDirectOfferRequiresTrustedCloudOrigin(t *testing.T) {
 }
 
 func TestDirectOfferPeerCapIncludesPendingAndActivePeers(t *testing.T) {
-	manager := NewDirectManager("device", nil)
+	manager := newDirectTestManager("device", nil)
 	manager.MaxPeers = 2
 	manager.pending["pending"] = true
 	manager.peers["active"] = nil
@@ -145,7 +182,7 @@ func TestDirectManagerLocalPionEndToEnd(t *testing.T) {
 		}
 		return upstream.URL, nil
 	}}
-	manager := NewDirectManager("device", proxy)
+	manager := newDirectTestManager("device", proxy)
 	t.Cleanup(manager.CloseAll)
 
 	browserPC, err := webrtc.NewPeerConnection(webrtc.Configuration{})
@@ -219,7 +256,7 @@ func TestDirectManagerLocalPionEndToEnd(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("direct ready control timed out")
 	}
-	request, err := json.Marshal(protocol.DirectControlMessage{Type: protocol.DirectControlRequest, ID: 73, Method: http.MethodGet, Path: "/global/health", ProjectPath: projectPath, TimeoutMS: 5_000})
+	request, err := json.Marshal(protocol.DirectControlMessage{Type: protocol.DirectControlRequest, ID: 73, Target: protocol.RouteTargetOpencode, Method: http.MethodGet, Path: "/global/health", ProjectPath: projectPath, TimeoutMS: 5_000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,17 +340,125 @@ receivedResponse:
 }
 
 func TestDirectRequestValidation(t *testing.T) {
-	if !validDirectRequest(protocol.DirectControlMessage{Type: protocol.DirectControlRequest, ID: 1, Method: http.MethodGet, Path: "/global/health"}) {
+	if !validDirectRequest(protocol.DirectControlMessage{Type: protocol.DirectControlRequest, ID: 1, Target: protocol.RouteTargetOpencode, Method: http.MethodGet, Path: "/global/health"}, true) {
 		t.Fatal("allowed GET was rejected")
 	}
 	for _, request := range []protocol.DirectControlMessage{
-		{ID: 0, Method: http.MethodGet, Path: "/global/health"},
-		{ID: 1, Method: http.MethodPost, Path: "/session/ses_1/message"},
-		{ID: 1, Method: http.MethodGet, Path: "/project"},
-		{ID: 1, Method: http.MethodGet, Path: "/global/health", Body: json.RawMessage(`{}`)},
+		{ID: 0, Target: protocol.RouteTargetOpencode, Method: http.MethodGet, Path: "/global/health"},
+		{ID: 1, Method: http.MethodGet, Path: "/global/health"},
+		{ID: 1, Target: protocol.RouteTargetAgent, Method: http.MethodGet, Path: "/global/health"},
+		{ID: 1, Target: protocol.RouteTargetOpencode, Method: http.MethodPost, Path: "/session/ses_1/message"},
+		{ID: 1, Target: protocol.RouteTargetOpencode, Method: http.MethodGet, Path: "/project"},
+		{ID: 1, Target: protocol.RouteTargetOpencode, Method: http.MethodPost, Path: "/session"},
+		{ID: 1, Target: protocol.RouteTargetPi, Method: http.MethodGet, Path: protocol.PiCodingAgentPath},
+		{ID: 1, Target: protocol.RouteTargetPi, Method: http.MethodPost, Path: "/global/health"},
 	} {
-		if validDirectRequest(request) {
+		if validDirectRequest(request, true) {
 			t.Fatalf("invalid direct request accepted: %#v", request)
+		}
+	}
+	// A read-only lease never accepts a request body, even on a read route.
+	if validDirectRequest(protocol.DirectControlMessage{ID: 1, Target: protocol.RouteTargetOpencode, Method: http.MethodGet, Path: "/global/health", Body: json.RawMessage(`{}`)}, true) {
+		t.Fatal("read-only direct request with a body was accepted")
+	}
+}
+
+func TestDirectRequestValidationWritable(t *testing.T) {
+	allowed := []protocol.DirectControlMessage{
+		{ID: 1, Target: protocol.RouteTargetOpencode, Method: http.MethodGet, Path: "/session/ses_1/message"},
+		{ID: 4, Target: protocol.RouteTargetOpencode, Method: http.MethodPost, Path: "/session/ses_1/abort"},
+		{ID: 5, Target: protocol.RouteTargetOpencode, Method: http.MethodPost, Path: "/session/ses_1/permissions/per_1", Body: json.RawMessage(`{"response":"once"}`)},
+		{ID: 6, Target: protocol.RouteTargetOpencode, Method: http.MethodPost, Path: "/cm/restart"},
+		{ID: 7, Target: protocol.RouteTargetPi, Method: http.MethodPost, Path: protocol.PiCodingAgentPath, Body: json.RawMessage(`{"operation":"chat.history","sessionId":"pis_1"}`)},
+	}
+	for _, request := range allowed {
+		if !validDirectRequest(request, false) {
+			t.Fatalf("writable lease rejected %#v", request)
+		}
+	}
+	// Cloud must observe or authorize these writes itself, so a writable lease
+	// still keeps them on the relay.
+	for _, request := range []protocol.DirectControlMessage{
+		{ID: 1, Target: protocol.RouteTargetOpencode, Method: http.MethodPost, Path: "/session"},
+		{ID: 1, Target: protocol.RouteTargetOpencode, Method: http.MethodPost, Path: "/session/ses_1/title/regenerate"},
+		{ID: 1, Target: protocol.RouteTargetOpencode, Method: http.MethodPost, Path: "/session/ses_1/prompt_async", Body: json.RawMessage(`{}`)},
+		{ID: 1, Target: protocol.RouteTargetOpencode, Method: http.MethodPost, Path: "/session/ses_1/message", Body: json.RawMessage(`{"parts":[]}`)},
+		{ID: 1, Target: protocol.RouteTargetOpencode, Method: http.MethodPost, Path: "/question/que_1/reply", Body: json.RawMessage(`{}`)},
+		{ID: 1, Target: protocol.RouteTargetOpencode, Method: http.MethodDelete, Path: "/session/ses_1"},
+		{ID: 1, Target: protocol.RouteTargetOpencode, Method: http.MethodGet, Path: "/project"},
+	} {
+		if validDirectRequest(request, false) {
+			t.Fatalf("relay-only request crossed directly: %#v", request)
+		}
+	}
+}
+
+func TestDirectPiReadLeaseRejectsMutatingOperation(t *testing.T) {
+	operation := func(body string) bool {
+		return validDirectRequest(protocol.DirectControlMessage{ID: 1, Target: protocol.RouteTargetPi, Method: http.MethodPost, Path: protocol.PiCodingAgentPath, Body: json.RawMessage(body)}, true)
+	}
+	if !operation(`{"operation":"chat.history","sessionId":"pis_1"}`) {
+		t.Fatal("a read-only lease rejected a read operation")
+	}
+	for _, body := range []string{
+		`{"operation":"chat.prompt","sessionId":"pis_1","prompt":"hi"}`,
+		`{"operation":"session.create"}`,
+		`{"operation":"approval.respond"}`,
+		`{}`,
+		`not json`,
+	} {
+		if operation(body) {
+			t.Fatalf("a read-only lease accepted %s", body)
+		}
+	}
+}
+
+func TestDirectPeerRenewOnlyExtends(t *testing.T) {
+	manager := newDirectTestManager("device", nil)
+	peer := &directPeer{manager: manager, leaseID: "lease", expires: time.Now().Add(time.Minute), requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]struct{}), eventQueue: make(chan queuedDirectEvent, directEventQueue)}
+	current := peer.expires
+	// A duplicate or earlier deadline must never shorten a lease.
+	for _, earlier := range []time.Time{current, current.Add(-time.Minute), {}} {
+		if got := peer.renew(earlier); !got.Equal(current) {
+			t.Fatalf("renew(%v) = %v, want %v", earlier, got, current)
+		}
+	}
+	later := current.Add(30 * time.Minute)
+	if got := peer.renew(later); !got.Equal(later) {
+		t.Fatalf("renew = %v, want %v", got, later)
+	}
+	peer.mu.Lock()
+	timer := peer.timer
+	peer.mu.Unlock()
+	if timer == nil {
+		t.Fatal("renew did not reschedule the expiry timer")
+	}
+	peer.mu.Lock()
+	peer.closed = true
+	peer.mu.Unlock()
+	if got := peer.renew(later.Add(time.Hour)); !got.Equal(later) {
+		t.Fatalf("a closed peer accepted a renewal: %v", got)
+	}
+}
+
+func TestDirectManagerRenewAndCloseRequireKnownLease(t *testing.T) {
+	manager := newDirectTestManager("device", nil)
+	now := time.Now()
+	body, _ := json.Marshal(protocol.DirectRenewRequest{LeaseID: "lease", ExpiresAt: now.Add(time.Minute)})
+	response, err := manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectRenewPath, Body: body, CloudOrigin: true})
+	if err != nil || response.Status != http.StatusNotFound {
+		t.Fatalf("renew of an unknown lease = %#v, %v", response, err)
+	}
+	for _, invalid := range []protocol.DirectRenewRequest{
+		{LeaseID: "lease"},
+		{LeaseID: "lease", ExpiresAt: now.Add(-time.Minute)},
+		{LeaseID: "lease", ExpiresAt: now.Add(protocol.MaxDirectLeaseDuration + time.Hour)},
+		{},
+	} {
+		body, _ := json.Marshal(invalid)
+		response, err := manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectRenewPath, Body: body, CloudOrigin: true})
+		if err != nil || response.Status != http.StatusBadRequest {
+			t.Fatalf("invalid renew %#v = %#v, %v", invalid, response, err)
 		}
 	}
 }
@@ -323,7 +468,7 @@ func TestDirectCancelAndPeerCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager := NewDirectManager("device", nil)
+	manager := newDirectTestManager("device", nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	peer := &directPeer{manager: manager, leaseID: "lease", expires: time.Now().Add(time.Minute), pc: pc, ctx: ctx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]struct{}), eventQueue: make(chan queuedDirectEvent, directEventQueue), fast: make(chan struct{}, 8), heavy: make(chan struct{}, 1)}
 	manager.peers[peer.leaseID] = peer
@@ -347,7 +492,7 @@ func TestDirectPeerExpires(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager := NewDirectManager("device", nil)
+	manager := newDirectTestManager("device", nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	peer := &directPeer{manager: manager, leaseID: "expiring", expires: time.Now().Add(10 * time.Millisecond), pc: pc, ctx: ctx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]struct{}), eventQueue: make(chan queuedDirectEvent, directEventQueue), fast: make(chan struct{}, 8), heavy: make(chan struct{}, 1)}
 	manager.peers[peer.leaseID] = peer

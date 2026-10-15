@@ -35,7 +35,7 @@ func TestDirectConfigDisabledAndNoStore(t *testing.T) {
 	}
 }
 
-func TestDirectDisabledForPiDevice(t *testing.T) {
+func TestDirectDisabledForPiOnlyDevice(t *testing.T) {
 	server := newDirectTestServerWithSettings(t, Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
 	cookie := login(t, server)
 	device := createDeviceForTestBackend(t, server, cookie, "pi-box", "pi").Device
@@ -45,13 +45,31 @@ func TestDirectDisabledForPiDevice(t *testing.T) {
 		t.Fatalf("config = %d: %s", recorder.Code, recorder.Body.String())
 	}
 	var response directConfigResponse
-	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil || response.Enabled || len(response.STUNURLs) != 0 {
+	// Pi traffic keeps crossing Cloud, so a Pi-only device has no direct use.
+	// See ADR-0094.
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil || response.Enabled {
 		t.Fatalf("pi direct config = %#v, %v", response, err)
 	}
+	if len(response.STUNURLs) != 1 {
+		t.Fatalf("the operator's STUN list is still reported = %#v", response)
+	}
+}
 
-	recorder = directRequest(t, server, cookie, http.MethodPost, "/api/devices/"+device.ID+"/direct/offer", `{"offerSdp":"v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=sctp-port:5000\r\na=candidate:1 1 udp 1 192.0.2.1 9 typ host\r\n"}`)
-	if recorder.Code != http.StatusNotImplemented {
-		t.Fatalf("pi direct offer = %d, want 501", recorder.Code)
+func TestDirectHybridDeviceKeepsAWritableLevel(t *testing.T) {
+	server := newDirectTestServerWithSettings(t, Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	cookie := login(t, server)
+	device := createDeviceForTestBackend(t, server, cookie, "hybrid-box", "hybrid").Device
+
+	recorder := directRequest(t, server, cookie, http.MethodGet, "/api/devices/"+device.ID+"/direct/config", nil)
+	var response directConfigResponse
+	if recorder.Code != http.StatusOK || json.NewDecoder(recorder.Body).Decode(&response) != nil {
+		t.Fatalf("config = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if !response.Enabled {
+		t.Fatal("a hybrid device should keep direct mode enabled")
+	}
+	if response.ReadOnly {
+		t.Fatal("device owner must receive a writable direct level")
 	}
 }
 
@@ -81,7 +99,7 @@ func TestDirectOfferForwardsAuthoritativeScopeAndSTUN(t *testing.T) {
 	}
 	select {
 	case offer := <-requests:
-		if offer.DeviceID != device.Device.ID || offer.LeaseID == "" || !offer.Scope.FullDevice || !offer.Scope.ReadOnly || offer.Scope.ExpiresAt.After(time.Now().Add(protocol.MaxDirectLeaseDuration)) || len(offer.STUNURLs) != 1 || offer.STUNURLs[0] != "stun:stun.example.com:3478" {
+		if offer.DeviceID != device.Device.ID || offer.LeaseID == "" || !offer.Scope.FullDevice || !offer.Scope.WritesAllowed() || offer.Scope.ExpiresAt.After(time.Now().Add(protocol.MaxDirectLeaseDuration)) || len(offer.STUNURLs) != 1 || offer.STUNURLs[0] != "stun:stun.example.com:3478" {
 			t.Fatalf("unexpected authoritative offer: %#v", offer)
 		}
 	case <-time.After(time.Second):

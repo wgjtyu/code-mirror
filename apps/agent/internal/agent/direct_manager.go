@@ -29,9 +29,19 @@ const (
 	directEstablishWait  = 30 * time.Second
 )
 
+// DirectBackend 是直连数据面需要的后端能力。DirectManager 通过它分发请求和
+// 事件订阅，因此一条 Cloud 签发的租约能同时服务 OpenCode 和 Pi 两个后端
+// （ADR-0094），DirectManager 不再直接依赖 OpencodeProxy。
+type DirectBackend interface {
+	// HandleDirect 处理一条已通过直连 allowlist 校验的请求。
+	HandleDirect(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error)
+	// SubscribeDirectEvents 订阅指定路由目标的事件流。
+	SubscribeDirectEvents(ctx context.Context, request protocol.Envelope, emit func(protocol.Envelope) error) error
+}
+
 type DirectManager struct {
 	DeviceID string
-	Proxy    *OpencodeProxy
+	Backend  DirectBackend
 	MaxPeers int
 
 	mu      sync.Mutex
@@ -44,9 +54,12 @@ type directPeer struct {
 	manager *DirectManager
 	leaseID string
 	expires time.Time
-	pc      *webrtc.PeerConnection
-	ctx     context.Context
-	cancel  context.CancelFunc
+	// readOnly 来自 Cloud 签发的租约 scope。只读租约只接受读请求，
+	// 可写租约才放行写入。
+	readOnly bool
+	pc       *webrtc.PeerConnection
+	ctx      context.Context
+	cancel   context.CancelFunc
 
 	mu             sync.Mutex
 	dc             *webrtc.DataChannel
@@ -70,25 +83,22 @@ type queuedDirectEvent struct {
 	size     int
 }
 
-func NewDirectManager(deviceID string, proxy *OpencodeProxy) *DirectManager {
-	return &DirectManager{DeviceID: deviceID, Proxy: proxy, MaxPeers: maxDirectPeers, peers: make(map[string]*directPeer), pending: make(map[string]bool)}
+func NewDirectManager(deviceID string, backend DirectBackend) *DirectManager {
+	return &DirectManager{DeviceID: deviceID, Backend: backend, MaxPeers: maxDirectPeers, peers: make(map[string]*directPeer), pending: make(map[string]bool)}
 }
 
+// Handle 只处理 Cloud 签发的直连控制请求。数据面上的请求走 directPeer.request，
+// 不经过隧道。
 func (m *DirectManager) Handle(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
 	switch {
 	case request.Method == http.MethodPost && request.Path == protocol.DirectOfferPath:
 		return m.handleOffer(ctx, request)
+	case request.Method == http.MethodPost && request.Path == protocol.DirectRenewPath:
+		return m.handleRenew(request)
 	case request.Method == http.MethodPost && request.Path == protocol.DirectClosePath:
 		return m.handleClose(request)
 	}
-	if m.Proxy == nil {
-		return directError(http.StatusServiceUnavailable, "opencode proxy is unavailable"), nil
-	}
-	response, err := m.Proxy.Handle(ctx, request)
-	if err != nil {
-		return directFallbackError(http.StatusInternalServerError, "direct request failed"), nil
-	}
-	return response, nil
+	return directError(http.StatusNotImplemented, "direct manager does not serve this request"), nil
 }
 
 func (m *DirectManager) handleOffer(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
@@ -125,7 +135,7 @@ func (m *DirectManager) handleOffer(ctx context.Context, request protocol.Envelo
 		return directError(http.StatusBadRequest, "invalid direct offer"), nil
 	}
 	peerCtx, cancel := context.WithCancel(context.Background())
-	peer := &directPeer{manager: m, leaseID: offer.LeaseID, expires: offer.Scope.ExpiresAt, pc: pc, ctx: peerCtx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]struct{}), eventQueue: make(chan queuedDirectEvent, directEventQueue), fast: make(chan struct{}, 8), heavy: make(chan struct{}, 1)}
+	peer := &directPeer{manager: m, leaseID: offer.LeaseID, expires: offer.Scope.ExpiresAt, readOnly: offer.Scope.ReadOnly, pc: pc, ctx: peerCtx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]struct{}), eventQueue: make(chan queuedDirectEvent, directEventQueue), fast: make(chan struct{}, 8), heavy: make(chan struct{}, 1)}
 	pc.OnDataChannel(peer.attachDataChannel)
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
@@ -178,7 +188,32 @@ func (m *DirectManager) handleOffer(ctx context.Context, request protocol.Envelo
 	return protocol.Envelope{OK: true, Status: http.StatusOK, Body: body}, nil
 }
 
+// handleRenew 把一个 Cloud 重新授权的截止时间推给 Agent。Agent 只把截止时间
+// 往后推，所以重复或过期的续期请求不会缩短现有租约（ADR-0094）。
+func (m *DirectManager) handleRenew(request protocol.Envelope) (protocol.Envelope, error) {
+	if !request.CloudOrigin {
+		return directError(http.StatusForbidden, "trusted Cloud origin required"), nil
+	}
+	var renew protocol.DirectRenewRequest
+	now := time.Now()
+	if len(request.Body) == 0 || len(request.Body) > maxDirectControlBody || json.Unmarshal(request.Body, &renew) != nil || renew.LeaseID == "" || renew.ExpiresAt.IsZero() || !renew.ExpiresAt.After(now) || renew.ExpiresAt.After(now.Add(protocol.MaxDirectLeaseDuration)) {
+		return directError(http.StatusBadRequest, "invalid direct renew"), nil
+	}
+	m.mu.Lock()
+	peer := m.peers[renew.LeaseID]
+	m.mu.Unlock()
+	if peer == nil {
+		return directError(http.StatusNotFound, "direct lease not found"), nil
+	}
+	expires := peer.renew(renew.ExpiresAt)
+	body, _ := json.Marshal(protocol.DirectRenewResponse{LeaseID: renew.LeaseID, ExpiresAt: expires})
+	return protocol.Envelope{OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
 func (m *DirectManager) handleClose(request protocol.Envelope) (protocol.Envelope, error) {
+	if !request.CloudOrigin {
+		return directError(http.StatusForbidden, "trusted Cloud origin required"), nil
+	}
 	var closeRequest protocol.DirectCloseRequest
 	if len(request.Body) == 0 || len(request.Body) > maxDirectControlBody || json.Unmarshal(request.Body, &closeRequest) != nil || closeRequest.LeaseID == "" {
 		return directError(http.StatusBadRequest, "invalid direct close"), nil
@@ -281,7 +316,7 @@ func (p *directPeer) request(control protocol.DirectControlMessage) {
 		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, Error: "direct request ID is required"})
 		return
 	}
-	if !validDirectRequest(control) {
+	if !validDirectRequest(control, p.readOnly) {
 		p.response(control.ID, directFallbackError(http.StatusForbidden, "direct request is not allowed"))
 		return
 	}
@@ -308,11 +343,10 @@ func (p *directPeer) request(control protocol.DirectControlMessage) {
 	case queue <- struct{}{}:
 		go func() {
 			defer func() { <-queue; p.finishRequest(control.ID) }()
-			response, err := p.manager.Proxy.Handle(requestCtx, protocol.Envelope{ID: fmt.Sprintf("%d", control.ID), Type: protocol.MessageTypeRequest, Method: control.Method, Path: control.Path, Query: control.Query, ProjectID: control.ProjectID, ProjectPath: control.ProjectPath, Headers: control.Headers})
-			if err != nil {
-				response = directFallbackError(http.StatusInternalServerError, "direct request failed")
-			}
-			p.response(control.ID, response)
+			// CloudOrigin 在这里由 Agent 自己盖上：租约本身就是 Cloud 签发的授权，
+			// 浏览器无法伪造它，因为直连请求不经过 Cloud 回环。
+			response, err := p.manager.Backend.HandleDirect(requestCtx, protocol.Envelope{ID: fmt.Sprintf("%d", control.ID), Type: protocol.MessageTypeRequest, Target: control.Target, Method: control.Method, Path: control.Path, Query: control.Query, ProjectID: control.ProjectID, ProjectPath: control.ProjectPath, Headers: control.Headers, Body: control.Body, CloudOrigin: true})
+			p.response(control.ID, directBackendResponse(response, err))
 		}()
 	default:
 		p.finishRequest(control.ID)
@@ -320,8 +354,44 @@ func (p *directPeer) request(control protocol.DirectControlMessage) {
 	}
 }
 
-func validDirectRequest(control protocol.DirectControlMessage) bool {
-	return control.ID != 0 && control.Method == http.MethodGet && protocol.IsAllowedDirectReadRequest(control.Method, control.Path) && len(bytes.TrimSpace(control.Body)) == 0
+// directBackendResponse 把后端返回映射成直连响应。后端自己的 Go 错误结果不明，
+// 一律返回不带回退标记的错误：浏览器会把它当成普通失败上报，不会在中继上重放。
+// 只有明确没有执行请求的拒绝（不在 allowlist、队列饱和）才带回退标记。
+func directBackendResponse(response protocol.Envelope, err error) protocol.Envelope {
+	if err != nil {
+		return directError(http.StatusInternalServerError, "direct request failed")
+	}
+	return response
+}
+
+// validDirectRequest 使用与中继相同的 allowlist 校验直连请求，因此直连通道
+// 不会比中继更宽（ADR-0094）。只读租约只放行读请求；Pi 用操作枚举而不是
+// REST 路径，所以它的只读判断要解码 body。
+func validDirectRequest(control protocol.DirectControlMessage, readOnly bool) bool {
+	if control.ID == 0 || !protocol.IsAllowedDirectRequest(control.Target, control.Method, control.Path, readOnly) {
+		return false
+	}
+	if !readOnly {
+		return true
+	}
+	switch control.Target {
+	case protocol.RouteTargetPi:
+		return protocol.IsPiReadOperation(directPiOperation(control.Body))
+	default:
+		// 只读请求不接受 body：直连读取保持无正文，与中继上的 GET 语义一致。
+		return len(bytes.TrimSpace(control.Body)) == 0
+	}
+}
+
+// directPiOperation 提取 Pi coding-agent 请求的操作名。
+func directPiOperation(body json.RawMessage) string {
+	var command struct {
+		Operation string `json:"operation"`
+	}
+	if len(body) == 0 || json.Unmarshal(body, &command) != nil {
+		return ""
+	}
+	return command.Operation
 }
 
 func directTimeout(value int64) time.Duration {
@@ -349,7 +419,11 @@ func (p *directPeer) response(id uint64, response protocol.Envelope) {
 }
 
 func (p *directPeer) subscribe(control protocol.DirectControlMessage) {
-	if control.ID == 0 || control.SubscriptionID == "" || p.manager.Proxy == nil {
+	if control.ID == 0 || control.SubscriptionID == "" || p.manager.Backend == nil {
+		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, ID: control.ID, Error: "invalid direct subscription"})
+		return
+	}
+	if control.Target != protocol.RouteTargetOpencode && control.Target != protocol.RouteTargetPi {
 		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, ID: control.ID, Error: "invalid direct subscription"})
 		return
 	}
@@ -364,7 +438,7 @@ func (p *directPeer) subscribe(control protocol.DirectControlMessage) {
 	eventCtx := p.eventCtx
 	p.mu.Unlock()
 	// The lease-scoped ID is internal. Browser project metadata is never forwarded.
-	if err := p.manager.Proxy.SubscribeEvents(eventCtx, protocol.Envelope{ID: "direct:" + p.leaseID, Type: protocol.MessageTypeRequest, Method: http.MethodGet, Path: "/event", SubscriptionID: "direct:" + p.leaseID}, p.enqueueEvent); err != nil {
+	if err := p.manager.Backend.SubscribeDirectEvents(eventCtx, protocol.Envelope{ID: "direct:" + p.leaseID, Type: protocol.MessageTypeRequest, Target: control.Target, Method: http.MethodGet, Path: "/event", SubscriptionID: "direct:" + p.leaseID}, p.enqueueEvent); err != nil {
 		p.mu.Lock()
 		eventCancel := p.eventCancel
 		if p.eventCtx == eventCtx {
@@ -553,6 +627,22 @@ func (p *directPeer) sendEnvelope(kind protocol.DirectFrameKind, streamID uint64
 	return nil
 }
 
+// renew 只把租约截止时间往后推。重复的、更早的或已关闭的续期请求不会缩短
+// 现有租约，调用方应回报当前的截止时间。
+func (p *directPeer) renew(expiresAt time.Time) time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || !expiresAt.After(p.expires) {
+		return p.expires
+	}
+	p.expires = expiresAt
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+	p.timer = time.AfterFunc(time.Until(expiresAt), p.close)
+	return p.expires
+}
+
 func (p *directPeer) close() {
 	p.mu.Lock()
 	if p.closed {
@@ -574,7 +664,9 @@ func (p *directPeer) close() {
 	eventCancel := p.eventCancel
 	dc := p.dc
 	p.mu.Unlock()
-	p.cancel()
+	if p.cancel != nil {
+		p.cancel()
+	}
 	if eventCancel != nil {
 		eventCancel()
 	}
@@ -584,7 +676,9 @@ func (p *directPeer) close() {
 	if dc != nil {
 		_ = dc.Close()
 	}
-	_ = p.pc.Close()
+	if p.pc != nil {
+		_ = p.pc.Close()
+	}
 	p.manager.mu.Lock()
 	if p.manager.peers[p.leaseID] == p {
 		delete(p.manager.peers, p.leaseID)

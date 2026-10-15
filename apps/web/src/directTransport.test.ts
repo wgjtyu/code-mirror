@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { opencode } from "./api";
-import { DIRECT_HEADER_BYTES, DIRECT_MAX_STUN_URLS, DirectFrameReassembler, closeAllDirectTransports, closeDirectTransport, decodeDirectEnvelope, directTransportState, isEligibleDirectRead, parseDirectFrame, selectReachableSTUNServers, subscribeDirectEventStream, tryDirectOpencode, warmDirectTransport } from "./directTransport";
+import { DIRECT_HEADER_BYTES, DIRECT_MAX_STUN_URLS, DirectFrameReassembler, closeAllDirectTransports, closeDirectTransport, decodeDirectEnvelope, directTransportState, isEligibleDirectRequest, parseDirectFrame, selectReachableSTUNServers, subscribeDirectEventStream, tryDirectOpencode, warmDirectTransport } from "./directTransport";
 
 function frame(kind: number, id: number, index: number, total: number, final: boolean, payload: Uint8Array) {
   const bytes = new Uint8Array(DIRECT_HEADER_BYTES + payload.length);
@@ -232,13 +232,116 @@ describe("direct transport lifecycle", () => {
     vi.useRealTimers();
   });
 
-  it("returns null while unavailable and keeps metadata and writes in relay", async () => {
+  it("returns null while unavailable and keeps metadata in relay", async () => {
     vi.stubGlobal("RTCPeerConnection", undefined);
     await expect(tryDirectOpencode("dev", { method: "GET", path: "/global/health" })).resolves.toBeNull();
-    expect(isEligibleDirectRead({ method: "GET", path: "/session" })).toBe(false);
-    expect(isEligibleDirectRead({ method: "POST", path: "/session" })).toBe(false);
-    expect(isEligibleDirectRead({ method: "GET", path: "/session/ses_1/message" })).toBe(true);
-    expect(isEligibleDirectRead({ method: "GET", path: "/session/ses_1/message/msg_1" })).toBe(true);
+    // 生成 Cloud 元数据的读取始终走中继（ADR-0028）。
+    expect(isEligibleDirectRequest("opencode", { method: "GET", path: "/session" }, "writable")).toBe(false);
+    expect(isEligibleDirectRequest("opencode", { method: "GET", path: "/project" }, "writable")).toBe(false);
+    expect(isEligibleDirectRequest("opencode", { method: "GET", path: "/session/ses_1" }, "writable")).toBe(false);
+    expect(isEligibleDirectRequest("opencode", { method: "GET", path: "/session/ses_1/message" }, "writable")).toBe(true);
+    expect(isEligibleDirectRequest("opencode", { method: "GET", path: "/session/ses_1/message/msg_1" }, "writable")).toBe(true);
+  });
+
+  it("measures the request body in UTF-8 bytes", () => {
+    const write = (text: string) => ({ method: "POST", path: "/session/ses_1/permissions/per_1", body: { response: text } });
+    // 每个汉字占 3 个 UTF-8 字节，所以 12k 个汉字超过 32 KiB 上限。
+    expect(isEligibleDirectRequest("opencode", write("汉".repeat(12_000)), "writable")).toBe(false);
+    expect(isEligibleDirectRequest("opencode", write("汉".repeat(8_000)), "writable")).toBe(true);
+  });
+
+  it("allows only the writes Cloud does not need to observe", async () => {
+    const write = { method: "POST", path: "/session/ses_1/permissions/per_1", body: { response: "once" } };
+    expect(isEligibleDirectRequest("opencode", write, "readOnly")).toBe(false);
+    expect(isEligibleDirectRequest("opencode", write, "writable")).toBe(true);
+    expect(isEligibleDirectRequest("opencode", { method: "POST", path: "/cm/restart" }, "writable")).toBe(true);
+    expect(isEligibleDirectRequest("opencode", { method: "POST", path: "/session/ses_1/abort" }, "writable")).toBe(true);
+    expect(isEligibleDirectRequest("opencode", { method: "PUT", path: "/session/ses_1/message/msg_1" }, "writable")).toBe(false);
+    // 会话创建与标题重生成会生成 Cloud 元数据。
+    expect(isEligibleDirectRequest("opencode", { method: "POST", path: "/session" }, "writable")).toBe(false);
+    expect(isEligibleDirectRequest("opencode", { method: "POST", path: "/session/ses_1/title/regenerate" }, "writable")).toBe(false);
+    // prompt_async 和阻塞式 message 触发 Cloud 失败即拒的完成通知挂载。
+    expect(isEligibleDirectRequest("opencode", { method: "POST", path: "/session/ses_1/prompt_async" }, "writable")).toBe(false);
+    expect(isEligibleDirectRequest("opencode", { method: "POST", path: "/session/ses_1/message", body: { parts: [] } }, "writable")).toBe(false);
+    // 会话删除必须走 Cloud 的专用路由，提问回复由 Cloud 先校验。
+    expect(isEligibleDirectRequest("opencode", { method: "DELETE", path: "/session/ses_1" }, "writable")).toBe(false);
+    expect(isEligibleDirectRequest("opencode", { method: "POST", path: "/question/que_1/reply" }, "writable")).toBe(false);
+    // 正文超过单帧上限的写入退回中继。
+    expect(isEligibleDirectRequest("opencode", { method: "POST", path: "/session/ses_1/permissions/per_1", body: { response: "x".repeat(40 * 1024) } }, "writable")).toBe(false);
+    expect(isEligibleDirectRequest("opencode", { method: "GET", path: "/global/health", body: {} }, "writable")).toBe(false);
+    expect(isEligibleDirectRequest("opencode", { method: "GET", path: "/session/../secret" }, "writable")).toBe(false);
+  });
+
+  it("keeps pi traffic on the relay until Cloud can hand out native routing", () => {
+    // Cloud 把公开 Pi 会话标识翻译成原生 id 和 cwd，浏览器没有这两个值。
+    expect(isEligibleDirectRequest("pi", { method: "POST", path: "/cm/coding-agent", body: { operation: "session.list" } }, "writable")).toBe(false);
+    expect(isEligibleDirectRequest("pi", { method: "POST", path: "/cm/coding-agent", body: { operation: "project.list" } }, "readOnly")).toBe(false);
+  });
+
+  it("carries the target and the body on the direct request frame", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/config")
+      ? new Response(JSON.stringify({ enabled: true, stunUrls: [], readOnly: false }))
+      : new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }))));
+    warmDirectTransport("dev");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev")).toBe("ready"));
+    const request = tryDirectOpencode("dev", { method: "POST", path: "/session/ses_1/abort", body: { reason: "user" } });
+    await vi.waitFor(() => expect(peer.channel.sent).toHaveLength(1));
+    expect(JSON.parse(peer.channel.sent[0])).toMatchObject({ type: "request", target: "opencode", method: "POST", path: "/session/ses_1/abort", body: { reason: "user" } });
+    const sent = JSON.parse(peer.channel.sent[0]);
+    const response = await gzip({ id: String(sent.id), ok: true, status: 200, body: { aborted: true } });
+    peer.channel.onmessage?.({ data: frame(1, sent.id, 0, response.length, true, response).buffer } as MessageEvent);
+    await expect(request).resolves.toMatchObject({ body: { aborted: true } });
+  });
+
+  it("renews the lease before it expires", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    const renewBodies: string[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/config")) return new Response(JSON.stringify({ enabled: true, stunUrls: [] }));
+      if (url.endsWith("/offer")) return new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 600_000).toISOString() }));
+      renewBodies.push(String(init?.body));
+      return new Response(JSON.stringify({ leaseId: "lease_1", expiresAt: new Date(Date.now() + 1_800_000).toISOString() }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    warmDirectTransport("dev");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev")).toBe("ready"));
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/renew"))).toBe(false);
+    await vi.advanceTimersByTimeAsync(330_000);
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/renew"))).toBe(true));
+    expect(String(fetchMock.mock.calls.find(([url]) => String(url).endsWith("/renew"))![0])).toBe("/api/devices/dev/direct/renew");
+    expect(renewBodies).toEqual([JSON.stringify({ leaseId: "lease_1" })]);
+    // 续期成功后连接保持就绪，并安排下一次续期。
+    expect(directTransportState("dev")).toBe("ready");
+    await vi.advanceTimersByTimeAsync(900_000);
+    await vi.waitFor(() => expect(renewBodies).toHaveLength(2));
+    expect(directTransportState("dev")).toBe("ready");
+    vi.useRealTimers();
+  });
+
+  it("closes the transport when the lease cannot be renewed", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.endsWith("/config")) return new Response(JSON.stringify({ enabled: true, stunUrls: [] }));
+      if (url.endsWith("/offer")) return new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 600_000).toISOString() }));
+      return new Response(JSON.stringify({ error: "expired" }), { status: 404 });
+    }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    warmDirectTransport("dev");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev")).toBe("ready"));
+    await vi.advanceTimersByTimeAsync(330_000);
+    await vi.waitFor(() => expect(directTransportState("dev")).toBe("closed"));
+    vi.useRealTimers();
   });
 
   it("aborts warming work and ignores continuations after close", async () => {
@@ -376,5 +479,81 @@ describe("direct transport lifecycle", () => {
     peer.channel.onmessage?.({ data: frame(1, sent.id, 0, response.length, true, response).buffer } as MessageEvent);
     await expect(request).resolves.toEqual({ relay: true });
     expect(fetchMock.mock.calls.map(([url]) => String(url))).toContain("/api/devices/dev/opencode");
+  });
+
+  it("sends a write over the ready channel", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    const fetchMock = vi.fn(async (url: string) => url.endsWith("/config")
+      ? new Response(JSON.stringify({ enabled: true, stunUrls: [], readOnly: false }))
+      : url.endsWith("/offer")
+        ? new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }))
+        : new Response(JSON.stringify({ ok: true, status: 200, body: { relay: true } })));
+    vi.stubGlobal("fetch", fetchMock);
+    warmDirectTransport("dev");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev")).toBe("ready"));
+    const request = opencode("dev", { method: "POST", path: "/session/ses_1/permissions/per_1", body: { response: "once" } });
+    await vi.waitFor(() => expect(peer.channel.sent).toHaveLength(1));
+    const sent = JSON.parse(peer.channel.sent[0]);
+    expect(sent).toMatchObject({ target: "opencode", method: "POST", path: "/session/ses_1/permissions/per_1", body: { response: "once" } });
+    const response = await gzip({ id: String(sent.id), ok: true, status: 200, body: {} });
+    peer.channel.onmessage?.({ data: frame(1, sent.id, 0, response.length, true, response).buffer } as MessageEvent);
+    await expect(request).resolves.toEqual({});
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain("/api/devices/dev/opencode");
+  });
+
+  it("replays a write only when the direct plane did not execute it", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    const fetchMock = vi.fn(async (url: string) => url.endsWith("/config")
+      ? new Response(JSON.stringify({ enabled: true, stunUrls: [], readOnly: false }))
+      : url.endsWith("/offer")
+        ? new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }))
+        : new Response(JSON.stringify({ ok: true, status: 200, body: { relay: true } })));
+    vi.stubGlobal("fetch", fetchMock);
+    warmDirectTransport("dev");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev")).toBe("ready"));
+    const write = () => opencode("dev", { method: "POST", path: "/session/ses_1/permissions/per_1", body: { response: "once" } });
+    const relayWrites = () => fetchMock.mock.calls.filter(([url]) => String(url) === "/api/devices/dev/opencode").length;
+
+    // Agent 声明无法服务：请求没有执行，打上回退标记，在中继上重放。
+    const rejected = write();
+    await vi.waitFor(() => expect(peer.channel.sent).toHaveLength(1));
+    const sent = JSON.parse(peer.channel.sent[0]);
+    const failed = await gzip({ id: String(sent.id), ok: false, status: 429, error: "direct request is unavailable", headers: { "x-code-mirror-direct-fallback": "true" } });
+    peer.channel.onmessage?.({ data: frame(1, sent.id, 0, failed.length, true, failed).buffer } as MessageEvent);
+    await expect(rejected).resolves.toEqual({ relay: true });
+    expect(relayWrites()).toBe(1);
+
+    // 通道在写入发出前就关闭：没有副作用风险，回退中继。
+    peer.channel.readyState = "closed";
+    await expect(write()).resolves.toEqual({ relay: true });
+    expect(relayWrites()).toBe(2);
+  });
+
+  it("does not replay a write whose outcome is unknown", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    const fetchMock = vi.fn(async (url: string) => url.endsWith("/config")
+      ? new Response(JSON.stringify({ enabled: true, stunUrls: [], readOnly: false }))
+      : url.endsWith("/offer")
+        ? new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }))
+        : new Response(JSON.stringify({ ok: true, status: 200, body: { relay: true } })));
+    vi.stubGlobal("fetch", fetchMock);
+    warmDirectTransport("dev");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev")).toBe("ready"));
+    vi.useFakeTimers();
+    const request = opencode("dev", { method: "POST", path: "/session/ses_1/permissions/per_1", body: { response: "once" } });
+    const failed = expect(request).rejects.toMatchObject({ name: "DirectTransportUnavailableError", attempted: true });
+    await vi.advanceTimersByTimeAsync(240_000);
+    await failed;
+    vi.useRealTimers();
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain("/api/devices/dev/opencode");
   });
 });

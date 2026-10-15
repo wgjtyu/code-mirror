@@ -63,6 +63,7 @@ import { stringPartValue } from "./messageUtils";
 import { useMessageScroll } from "./useMessageScroll";
 import { useResourceSharing } from "./useResourceSharing";
 import { useDeviceResources } from "./useDeviceResources";
+import { useDirectTransportKeepAlive } from "./useDirectTransportKeepAlive";
 import { useSessionStatusRefresh } from "./useSessionStatusRefresh";
 import { useRealtimeEventStream } from "./useRealtimeEventStream";
 import { useModelManagement } from "./useModelManagement";
@@ -1523,6 +1524,9 @@ export function App() {
   useEffect(() => {
     visibleSessionKeysRef.current = new Set();
   }, [selectedDeviceId, derived.activeOpencodeProjectId]);
+
+  // 直连通道属于设备，不属于会话视图（ADR-0094）。
+  useDirectTransportKeepAlive(selectedDeviceId, auth === "authenticated");
 
   useRealtimeEventStream({
     auth,

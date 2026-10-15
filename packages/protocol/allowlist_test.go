@@ -108,19 +108,75 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 	}
 }
 
-func TestIsAllowedDirectReadRequest(t *testing.T) {
+func TestIsAllowedDirectRequestOpencodeReadOnly(t *testing.T) {
 	for _, path := range []string{"/global/health", "/cm/models", "/file", "/file/content", "/vcs/diff", "/session/status", "/session/ses_1/message", "/session/ses_1/message/msg_1", "/session/ses_1/message/msg_1/part/prt_1/blob/blob_1", "/session/ses_1/todo", "/session/ses_1/diff"} {
-		if !IsAllowedDirectReadRequest("GET", path) {
+		if !IsAllowedDirectRequest(RouteTargetOpencode, "GET", path, true) {
 			t.Errorf("GET %s should be allowed", path)
 		}
 	}
 	for _, path := range []string{"/project", "/project/current", "/session", "/session/ses_1", "/session/ses_1/children", "/event", "/internal/direct/offer", "/session//ses_1/message", "/session/ses_1/../message", "/session/ses_1/./message", "/session/ses_1/message/", "/session/ses_1/message%2Fmsg", "/session/ses_1/message?x=1", "/session/ses_1/message#part", "/session\\ses_1\\message"} {
-		if IsAllowedDirectReadRequest("GET", path) {
+		if IsAllowedDirectRequest(RouteTargetOpencode, "GET", path, true) {
 			t.Errorf("GET %s should be denied", path)
 		}
 	}
-	if IsAllowedDirectReadRequest("POST", "/session/ses_1/message") {
-		t.Fatal("direct write was allowed")
+	// A read-only lease admits reads only, even for an allowlisted route.
+	for _, tc := range [][2]string{{"POST", "/session/ses_1/message"}, {"POST", "/session/ses_1/abort"}, {"POST", "/session"}, {"DELETE", "/session/ses_1"}} {
+		if IsAllowedDirectRequest(RouteTargetOpencode, tc[0], tc[1], true) {
+			t.Errorf("%s %s should be denied for a read-only lease", tc[0], tc[1])
+		}
+	}
+}
+
+func TestIsAllowedDirectRequestOpencodeWritable(t *testing.T) {
+	for _, tc := range [][2]string{{"GET", "/session/ses_1/message"}, {"POST", "/session/ses_1/abort"}, {"POST", "/session/ses_1/permissions/per_1"}, {"POST", "/cm/restart"}} {
+		if !IsAllowedDirectRequest(RouteTargetOpencode, tc[0], tc[1], false) {
+			t.Errorf("%s %s should be allowed for a writable lease", tc[0], tc[1])
+		}
+	}
+	// Cloud must observe or authorize these writes itself:
+	//
+	//   - project and session metadata (ADR-0028),
+	//   - the fail-closed completion watch that Cloud arms on prompt_async and on
+	//     the blocking message send,
+	//   - the dedicated session-deletion route with its tombstone,
+	//   - the question, session, and directory validation before a reply.
+	for _, tc := range [][2]string{{"GET", "/project"}, {"GET", "/project/current"}, {"GET", "/session"}, {"GET", "/session/ses_1"}, {"POST", "/session"}, {"POST", "/session/ses_1/title/regenerate"}, {"POST", "/session/ses_1/prompt_async"}, {"POST", "/session/ses_1/message"}, {"POST", "/question/que_1/reply"}, {"POST", "/question/que_1/reject"}, {"DELETE", "/session/ses_1"}} {
+		if IsAllowedDirectRequest(RouteTargetOpencode, tc[0], tc[1], false) {
+			t.Errorf("%s %s must stay on the relay", tc[0], tc[1])
+		}
+	}
+}
+
+func TestIsAllowedDirectRequestPi(t *testing.T) {
+	if !IsAllowedDirectRequest(RouteTargetPi, "POST", PiCodingAgentPath, false) {
+		t.Fatal("POST /cm/coding-agent should be allowed for pi")
+	}
+	if !IsAllowedDirectRequest(RouteTargetPi, "POST", PiCodingAgentPath, true) {
+		t.Fatal("the pi action route shape is level-independent; the operation decides")
+	}
+	for _, tc := range [][2]string{{"GET", PiCodingAgentPath}, {"POST", "/cm/backend-capabilities"}, {"POST", "/global/health"}, {"POST", "/session"}} {
+		if IsAllowedDirectRequest(RouteTargetPi, tc[0], tc[1], false) {
+			t.Errorf("%s %s should be denied for pi", tc[0], tc[1])
+		}
+	}
+	if IsAllowedDirectRequest(RouteTargetAgent, "GET", "/global/health", true) {
+		t.Fatal("the aggregate agent target must not cross directly")
+	}
+	if IsAllowedDirectRequest("", "GET", "/global/health", true) {
+		t.Fatal("an empty target must not cross directly")
+	}
+}
+
+func TestIsPiReadOperation(t *testing.T) {
+	for _, operation := range []string{PiOpProjectList, PiOpSessionList, PiOpSessionGet, PiOpChatHistory, PiOpModelList, PiOpApprovalList, PiOpApprovalHistory} {
+		if !IsPiReadOperation(operation) {
+			t.Errorf("%s should be a read operation", operation)
+		}
+	}
+	for _, operation := range []string{PiOpSessionCreate, PiOpSessionClose, PiOpSessionDelete, PiOpSessionNameRegenerate, PiOpChatPrompt, PiOpChatCancel, PiOpModelSet, PiOpApprovalRespond, PiOpApprovalClear, PiOpDiagnosticsHealth, "", "session.unknown"} {
+		if IsPiReadOperation(operation) {
+			t.Errorf("%s should not be a read operation", operation)
+		}
 	}
 }
 

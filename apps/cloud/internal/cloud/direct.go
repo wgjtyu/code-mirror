@@ -25,6 +25,9 @@ const (
 type directConfigResponse struct {
 	Enabled  bool     `json:"enabled"`
 	STUNURLs []string `json:"stunUrls"`
+	// ReadOnly reports the level Cloud will stamp on a lease for this user and
+	// device. The Browser uses it to decide which requests may skip the relay.
+	ReadOnly bool `json:"readOnly"`
 }
 
 type browserDirectOfferRequest struct {
@@ -32,9 +35,12 @@ type browserDirectOfferRequest struct {
 }
 
 type directLease struct {
-	leaseID   string
-	userID    string
-	deviceID  string
+	leaseID  string
+	userID   string
+	deviceID string
+	// readOnly is the authorized level Cloud granted at offer time. Renewal
+	// re-decides the level; a role change requires a new lease.
+	readOnly  bool
 	tunnel    *agentTunnel
 	expiresAt time.Time
 	active    bool
@@ -86,6 +92,30 @@ func (r *directLeaseRegistry) remove(leaseID string) *directLease {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.removeLocked(leaseID)
+}
+
+// get returns the lease without removing it. Callers must not mutate the
+// returned entry; use renew for that.
+func (r *directLeaseRegistry) get(leaseID string) *directLease {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.entries[leaseID]
+}
+
+// renew extends an active lease that the given user and device own. The
+// caller has already re-authorized the request; this only guards registry
+// ownership, activation state, and the current deadline, so a renewal can
+// never resurrect a lease that a revocation removed.
+func (r *directLeaseRegistry) renew(leaseID string, userID string, deviceID string, expiresAt time.Time, onExpire func(*directLease)) (*directLease, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry := r.entries[leaseID]
+	if entry == nil || !entry.active || entry.userID != userID || entry.deviceID != deviceID {
+		return nil, false
+	}
+	entry.expiresAt = expiresAt
+	r.scheduleLocked(entry, onExpire)
+	return entry, true
 }
 
 func (r *directLeaseRegistry) removeOwned(userID string, deviceID string, leaseID string) *directLease {
@@ -190,16 +220,17 @@ func (s *Server) handleDirectConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
-	if !protocol.SupportsOpencode(s.devices.backendKind(deviceID)) {
-		writeJSON(w, http.StatusOK, directConfigResponse{Enabled: false, STUNURLs: nil})
-		return
-	}
 	stunURLs, err := s.directSettings.stunURLs()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "direct_unavailable", "direct mode is unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, directConfigResponse{Enabled: len(stunURLs) > 0, STUNURLs: stunURLs})
+	// 目前只有 OpenCode 流量能走直连（Pi 路由需要 Cloud 翻译原生会话 id，见
+	// ADR-0094），所以 Pi 专用设备不建立连接：省下一个空转的 peer 和租约。
+	enabled := len(stunURLs) > 0 && protocol.SupportsOpencode(s.devices.backendKind(deviceID))
+	// The level is device-scoped, so it is answered once at config time and
+	// re-decided at every renewal. See ADR-0094.
+	writeJSON(w, http.StatusOK, directConfigResponse{Enabled: enabled, STUNURLs: stunURLs, ReadOnly: !s.canAccessDevice(user, deviceID, resourceRoleOperator)})
 }
 
 func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
@@ -214,8 +245,10 @@ func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
+	// Direct currently serves OpenCode traffic only, so a Pi-only device has no
+	// use for a lease and must not spend a peer on one (ADR-0094).
 	if !protocol.SupportsOpencode(s.devices.backendKind(deviceID)) {
-		writeError(w, http.StatusNotImplemented, "direct_not_supported", "direct mode is not supported for pi devices")
+		writeError(w, http.StatusNotImplemented, "direct_not_supported", "direct mode is not supported for pi-only devices")
 		return
 	}
 	stunURLs, err := s.directSettings.stunURLs()
@@ -248,7 +281,11 @@ func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	lease := &directLease{leaseID: "lease_" + leaseToken, userID: user.ID, deviceID: deviceID, tunnel: tunnel, expiresAt: expiresAt}
+	// Device-level operator access makes the lease writable. A viewer-only user
+	// keeps a read-only lease, and a user whose access is only a project or
+	// session share never reaches this handler with device access at all.
+	readOnly := !s.canAccessDevice(user, deviceID, resourceRoleOperator)
+	lease := &directLease{leaseID: "lease_" + leaseToken, userID: user.ID, deviceID: deviceID, readOnly: readOnly, tunnel: tunnel, expiresAt: expiresAt}
 	if err := s.directLeases.reserve(lease, s.expireDirectLease); err != nil {
 		writeError(w, http.StatusTooManyRequests, "direct_saturated", "direct lease limit reached")
 		return
@@ -258,7 +295,7 @@ func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 		LeaseID:  lease.leaseID,
 		Scope: protocol.DirectAccessScope{
 			FullDevice: true,
-			ReadOnly:   true,
+			ReadOnly:   readOnly,
 			ExpiresAt:  expiresAt,
 		},
 		OfferSDP: browserRequest.OfferSDP,
@@ -342,6 +379,123 @@ func directLeaseExpiry(now, sessionExpiry time.Time) (time.Time, bool) {
 		expiresAt = sessionExpiry
 	}
 	return expiresAt, expiresAt.After(now)
+}
+
+func (s *Server) handleDirectRenew(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	user, sessionExpiry, ok := s.directSession(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	deviceID := r.PathValue("id")
+	if !s.canAccessDevice(user, deviceID, resourceRoleViewer) {
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	// An administrator who disables direct mode expects it to stop. The existing
+	// lease keeps working until this renewal, which then refuses to extend it.
+	stunURLs, err := s.directSettings.stunURLs()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "direct_unavailable", "direct mode is unavailable")
+		return
+	}
+	if len(stunURLs) == 0 {
+		writeError(w, http.StatusNotFound, "direct_disabled", "direct mode is disabled")
+		return
+	}
+	var request protocol.DirectRenewRequest
+	if err := readJSON(r, &request); err != nil || request.LeaseID == "" {
+		writeError(w, http.StatusBadRequest, "invalid_direct_renew", "invalid direct renew")
+		return
+	}
+	expiresAt, validLifetime := directLeaseExpiry(time.Now().UTC(), sessionExpiry)
+	if !validLifetime {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	// A role grant can change without removing the lease, so a demotion must
+	// surface here as a read-only level. Widening in place would let the Agent
+	// keep accepting writes the user no longer has.
+	readOnly := !s.canAccessDevice(user, deviceID, resourceRoleOperator)
+	lease, tunnel, valid := s.renewableDirectLease(user.ID, deviceID, request.LeaseID, readOnly)
+	if !valid {
+		writeError(w, http.StatusNotFound, "direct_lease_not_found", "direct lease not found")
+		return
+	}
+	body, _ := json.Marshal(protocol.DirectRenewRequest{LeaseID: lease.leaseID, ExpiresAt: expiresAt})
+	ctx, cancel := context.WithTimeout(r.Context(), directSignalingTimeout)
+	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectRenewPath, Body: body, CloudOrigin: true, Target: protocol.RouteTargetOpencode})
+	cancel()
+	if err != nil {
+		s.discardDirectLease(lease)
+		status, code := tunnelHTTPError(err)
+		writeError(w, status, code, "direct renew failed")
+		return
+	}
+	answer, valid := validDirectRenewAnswer(response, lease, expiresAt)
+	if !valid {
+		s.discardDirectLease(lease)
+		writeError(w, http.StatusBadGateway, "invalid_direct_renew", "invalid direct renew answer")
+		return
+	}
+	currentUser, sessionExpiry, valid := s.directSession(r)
+	if !valid || currentUser.ID != user.ID {
+		s.discardDirectLease(lease)
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	finalExpiry, validLifetime := directLeaseExpiry(time.Now().UTC(), sessionExpiry)
+	if !validLifetime {
+		s.discardDirectLease(lease)
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	if answer.ExpiresAt.Before(finalExpiry) {
+		finalExpiry = answer.ExpiresAt
+	}
+	if !finalExpiry.After(time.Now().UTC()) || !s.canAccessDevice(currentUser, deviceID, resourceRoleViewer) || s.tunnels.get(deviceID) != tunnel {
+		s.discardDirectLease(lease)
+		writeError(w, http.StatusServiceUnavailable, "tunnel_lost", "device agent is offline")
+		return
+	}
+	if _, ok := s.directLeases.renew(lease.leaseID, user.ID, deviceID, finalExpiry, s.expireDirectLease); !ok {
+		s.closeDirectLease(lease, protocol.DirectCloseRequest{LeaseID: lease.leaseID, Reason: "revoked"})
+		writeError(w, http.StatusNotFound, "direct_lease_not_found", "direct lease not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, protocol.DirectRenewResponse{LeaseID: lease.leaseID, ExpiresAt: finalExpiry})
+}
+
+// renewableDirectLease resolves a lease the user and device own and keeps a
+// reference to the tunnel that must still be current. A lease whose level no
+// longer matches the current role is discarded so the Browser re-negotiates
+// instead of continuing on a stale level.
+func (s *Server) renewableDirectLease(userID string, deviceID string, leaseID string, readOnly bool) (*directLease, *agentTunnel, bool) {
+	lease := s.directLeases.get(leaseID)
+	if lease == nil || !lease.active || lease.userID != userID || lease.deviceID != deviceID {
+		return nil, nil, false
+	}
+	if lease.readOnly != readOnly {
+		s.discardDirectLease(lease)
+		return nil, nil, false
+	}
+	if s.tunnels.get(deviceID) != lease.tunnel {
+		s.discardDirectLease(lease)
+		return nil, nil, false
+	}
+	return lease, lease.tunnel, true
+}
+
+func validDirectRenewAnswer(response protocol.Envelope, lease *directLease, requested time.Time) (protocol.DirectRenewResponse, bool) {
+	if !response.OK || response.Status != http.StatusOK || len(response.Body) == 0 || len(response.Body) > directMaxSDPBytes {
+		return protocol.DirectRenewResponse{}, false
+	}
+	var answer protocol.DirectRenewResponse
+	if json.Unmarshal(response.Body, &answer) != nil || answer.LeaseID != lease.leaseID || answer.ExpiresAt.IsZero() || !answer.ExpiresAt.After(time.Now().UTC()) || answer.ExpiresAt.After(requested) {
+		return protocol.DirectRenewResponse{}, false
+	}
+	return answer, true
 }
 
 func (s *Server) handleDirectClose(w http.ResponseWriter, r *http.Request) {

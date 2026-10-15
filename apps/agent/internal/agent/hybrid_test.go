@@ -855,8 +855,7 @@ func TestEventHandlerWrapperDelegatesAndChecksStopped(t *testing.T) {
 	manager := NewOpencodeManager(Config{WorkspaceRoots: []string{workspace}})
 	setServeInstanceForTest(t, manager, workspace, opencode.URL)
 	proxy := &OpencodeProxy{Manager: manager}
-	direct := NewDirectManager("dev_1", proxy)
-	router := &BackendRouter{opencode: &opencodeBackend{manager: manager, proxy: proxy, direct: direct}}
+	router := &BackendRouter{opencode: &opencodeBackend{manager: manager, proxy: proxy}}
 
 	handler := router.EventHandler()
 	if handler == nil {

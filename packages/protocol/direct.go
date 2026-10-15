@@ -15,15 +15,24 @@ const (
 	DirectDataChannelLabel            = "code-mirror-direct-v1"
 	DirectOfferPath                   = "/internal/direct/offer"
 	DirectClosePath                   = "/internal/direct/close"
+	DirectRenewPath                   = "/internal/direct/renew"
 	DirectFallbackHeader              = "X-Code-Mirror-Direct-Fallback"
 	RealtimeSnapshotHeader            = "X-Code-Mirror-Realtime-Snapshot"
 	OpencodeEventEpochHeader          = "X-Code-Mirror-Event-Epoch"
 	OpencodeEventSequenceHeader       = "X-Code-Mirror-Event-Sequence"
 	MaxDirectFramePayload             = 16 << 10
 	DirectFrameHeaderSize             = 20
-	DefaultDirectLeaseDuration        = 5 * time.Minute
-	MaxDirectLeaseDuration            = 15 * time.Minute
+	// A direct lease is long-lived because the Browser keeps one connection per
+	// device for the whole console session and renews it while in use. Cloud
+	// re-decides on every renewal, so lease length is not the revocation
+	// deadline; see ADR-0094.
+	DefaultDirectLeaseDuration = 30 * time.Minute
+	MaxDirectLeaseDuration     = 12 * time.Hour
 )
+
+// PiCodingAgentPath is the single Pi backend action route. Pi requests carry a
+// typed operation union instead of a REST path.
+const PiCodingAgentPath = "/cm/coding-agent"
 
 const (
 	directFrameFlagFinal uint8 = 1 << iota
@@ -39,17 +48,24 @@ func (s DirectAccessScope) Expired(now time.Time) bool {
 	return s.ExpiresAt.IsZero() || !s.ExpiresAt.After(now)
 }
 
+// Validate rejects a scope that does not cover the whole device or that has
+// already expired. ReadOnly selects the authorized level: a read-only scope
+// admits reads only, and a writable scope admits the relay allowlist. Cloud
+// issues a writable scope only for device-level operator access, so the Agent
+// trusts the level but still enforces it per request.
 func (s DirectAccessScope) Validate(now time.Time) error {
 	if !s.FullDevice {
 		return errors.New("direct access scope must cover the full device")
-	}
-	if !s.ReadOnly {
-		return errors.New("direct access scope must be read-only")
 	}
 	if s.Expired(now) {
 		return errors.New("direct access scope is expired")
 	}
 	return nil
+}
+
+// WritesAllowed reports whether the scope authorizes non-read requests.
+func (s DirectAccessScope) WritesAllowed() bool {
+	return !s.ReadOnly
 }
 
 type DirectOfferRequest struct {
@@ -71,6 +87,22 @@ type DirectCloseRequest struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
+// DirectRenewRequest extends an existing lease. Cloud re-authorizes the session,
+// the device access, and the role before it extends the expiry, then forwards
+// the same expiry to the Agent so both peers keep one lease deadline.
+//
+// A Browser request carries only LeaseID. A Cloud to Agent request adds
+// ExpiresAt, and the Agent only ever moves a deadline later.
+type DirectRenewRequest struct {
+	LeaseID   string    `json:"leaseId"`
+	ExpiresAt time.Time `json:"expiresAt,omitempty"`
+}
+
+type DirectRenewResponse struct {
+	LeaseID   string    `json:"leaseId"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
 type DirectControlType string
 
 const (
@@ -88,6 +120,7 @@ const (
 type DirectControlMessage struct {
 	Type           DirectControlType `json:"type"`
 	ID             uint64            `json:"id"`
+	Target         RouteTarget       `json:"target,omitempty"`
 	Method         string            `json:"method,omitempty"`
 	Path           string            `json:"path,omitempty"`
 	Query          string            `json:"query,omitempty"`

@@ -12,18 +12,34 @@ import (
 
 func TestDirectAccessScopeValidate(t *testing.T) {
 	now := time.Date(2026, 7, 31, 12, 0, 0, 0, time.UTC)
-	valid := DirectAccessScope{FullDevice: true, ReadOnly: true, ExpiresAt: now.Add(time.Minute)}
-	if err := valid.Validate(now); err != nil {
-		t.Fatalf("valid scope: %v", err)
+	for _, scope := range []DirectAccessScope{
+		{FullDevice: true, ReadOnly: true, ExpiresAt: now.Add(time.Minute)},
+		// A writable scope is valid: ReadOnly selects the authorized level, not
+		// whether the lease is acceptable (ADR-0094).
+		{FullDevice: true, ReadOnly: false, ExpiresAt: now.Add(time.Minute)},
+	} {
+		if err := scope.Validate(now); err != nil {
+			t.Fatalf("valid scope: %v", err)
+		}
 	}
 	for _, scope := range []DirectAccessScope{
 		{ReadOnly: true, ExpiresAt: now.Add(time.Minute)},
-		{FullDevice: true, ExpiresAt: now.Add(time.Minute)},
+		{ReadOnly: false, ExpiresAt: now.Add(time.Minute)},
 		{FullDevice: true, ReadOnly: true, ExpiresAt: now},
+		{FullDevice: true, ReadOnly: true},
 	} {
 		if err := scope.Validate(now); err == nil {
 			t.Fatal("invalid scope was accepted")
 		}
+	}
+}
+
+func TestDirectAccessScopeWritesAllowed(t *testing.T) {
+	if !(DirectAccessScope{ReadOnly: false}).WritesAllowed() {
+		t.Fatal("a writable scope must allow writes")
+	}
+	if (DirectAccessScope{ReadOnly: true}).WritesAllowed() {
+		t.Fatal("a read-only scope must not allow writes")
 	}
 }
 

@@ -37,6 +37,9 @@ type BackendRouter struct {
 	logger   *zap.Logger
 	opencode *opencodeBackend
 	pi       *PiRuntime
+	// direct 是设备级直连数据面。它不隶属于某个后端，因此一条 Cloud 签发的
+	// 租约可以同时服务 OpenCode 和 Pi（ADR-0094）。
+	direct *DirectManager
 
 	mu      sync.Mutex
 	stopped bool
@@ -47,7 +50,6 @@ type BackendRouter struct {
 type opencodeBackend struct {
 	manager *OpencodeManager
 	proxy   *OpencodeProxy
-	direct  *DirectManager
 }
 
 // NewBackendRouter builds the composite for the given config. The opencode and
@@ -67,12 +69,15 @@ func NewBackendRouterWithDiagnostics(config Config, logger *zap.Logger, diagnost
 	if protocol.SupportsOpencode(protocol.BackendKind(config.BackendKind)) {
 		manager := NewOpencodeManager(config, logger)
 		proxy := &OpencodeProxy{Manager: manager}
-		direct := NewDirectManager(config.DeviceID, proxy)
-		rt.opencode = &opencodeBackend{manager: manager, proxy: proxy, direct: direct}
+		rt.opencode = &opencodeBackend{manager: manager, proxy: proxy}
 	}
 	if protocol.SupportsPi(protocol.BackendKind(config.BackendKind)) {
 		rt.pi = NewPiRuntimeWithDiagnostics(config, logger, diagnostics)
 	}
+	// The direct data plane is device-scoped and needs at least one backend to
+	// dispatch to. NewDirectManager takes the router as its backend, so the
+	// assignment below must stay after the backend fields are set.
+	rt.direct = NewDirectManager(config.DeviceID, rt)
 	return rt
 }
 
@@ -157,7 +162,9 @@ func (rt *BackendRouter) SetPiApprovalReviewer(enabled bool, providerID, modelID
 	return true, pi.SetApprovalReviewer(enabled, providerID, modelID, timeoutSeconds, maxConcurrent, maxQueued)
 }
 
-// Handle dispatches a tunnel request to the correct backend.
+// Handle dispatches a tunnel request to the correct backend. Direct control
+// paths are device-scoped rather than backend-scoped, so they are answered
+// before target dispatch.
 func (rt *BackendRouter) Handle(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
 	rt.mu.Lock()
 	if rt.stopped {
@@ -165,8 +172,13 @@ func (rt *BackendRouter) Handle(ctx context.Context, request protocol.Envelope) 
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusServiceUnavailable, OK: false, Error: "agent is stopping"}, nil
 	}
 	rt.active++
+	direct := rt.direct
 	rt.mu.Unlock()
 	defer rt.decrementActive()
+
+	if isDirectControlPath(request) && direct != nil {
+		return direct.Handle(ctx, request)
+	}
 
 	target, err := rt.resolveTarget(request)
 	if err != nil {
@@ -188,12 +200,90 @@ func (rt *BackendRouter) Handle(ctx context.Context, request protocol.Envelope) 
 		if oc == nil {
 			return rt.unavailable(request.ID, "opencode backend is not available"), nil
 		}
-		return oc.direct.Handle(ctx, request)
+		// 中继以前总是收到信封，所以后端错误也必须是一个错误信封，而不是把内部
+		// 错误文本变成隧道级错误。
+		response, err := oc.proxy.Handle(ctx, request)
+		if err != nil {
+			return relayBackendError(request.ID, "opencode request failed"), nil
+		}
+		return response, nil
 	case protocol.RouteTargetAgent:
 		return rt.handleAgent(ctx, request)
 	default:
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "unsupported route target"}, nil
 	}
+}
+
+// HandleDirect serves one request that arrived over a direct data channel. The
+// lease already authorized the scope, so this dispatches by target without
+// re-entering the direct manager.
+func (rt *BackendRouter) HandleDirect(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	rt.mu.Lock()
+	if rt.stopped {
+		rt.mu.Unlock()
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusServiceUnavailable, OK: false, Error: "agent is stopping"}, nil
+	}
+	rt.active++
+	pi, oc := rt.pi, rt.opencode
+	rt.mu.Unlock()
+	defer rt.decrementActive()
+
+	switch request.Target {
+	case protocol.RouteTargetPi:
+		if pi == nil {
+			return rt.unavailable(request.ID, "pi backend is not available"), nil
+		}
+		return pi.Handle(ctx, request)
+	case protocol.RouteTargetOpencode:
+		if oc == nil {
+			return rt.unavailable(request.ID, "opencode backend is not available"), nil
+		}
+		return oc.proxy.Handle(ctx, request)
+	default:
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "unsupported direct target"}, nil
+	}
+}
+
+// SubscribeDirectEvents serves one event subscription that arrived over a direct
+// data channel. Pi and OpenCode keep independent streams and cursor domains, so
+// the stream follows the subscription target.
+func (rt *BackendRouter) SubscribeDirectEvents(ctx context.Context, request protocol.Envelope, emit func(protocol.Envelope) error) error {
+	rt.mu.Lock()
+	if rt.stopped {
+		rt.mu.Unlock()
+		return errors.New("agent is stopping")
+	}
+	rt.active++
+	pi, oc := rt.pi, rt.opencode
+	rt.mu.Unlock()
+	defer rt.decrementActive()
+
+	if request.Target == protocol.RouteTargetPi {
+		if pi == nil {
+			return errors.New("pi events unavailable")
+		}
+		return pi.SubscribeEvents(ctx, request, emit)
+	}
+	if request.Target == protocol.RouteTargetOpencode {
+		if oc == nil {
+			return errors.New("opencode events unavailable")
+		}
+		return oc.proxy.SubscribeEvents(ctx, request, emit)
+	}
+	return errors.New("unsupported direct event target")
+}
+
+// isDirectControlPath reports whether a tunnel request is a device-scoped direct
+// control message rather than a backend request.
+func isDirectControlPath(request protocol.Envelope) bool {
+	if request.Method != http.MethodPost {
+		return false
+	}
+	switch request.Path {
+	case protocol.DirectOfferPath, protocol.DirectRenewPath, protocol.DirectClosePath:
+		return true
+	}
+	return false
 }
 
 // decrementActive tracks in-flight Handle calls so Stop can wait for them to
@@ -305,7 +395,7 @@ func (rt *BackendRouter) aggregateBackendCapabilities(request protocol.Envelope)
 	resp := hybridCapabilities{}
 	if rt.opencode != nil {
 		resp.Backends = append(resp.Backends, string(protocol.BackendKindOpencode))
-		resp.Opencode = &opencodeCapabilities{Health: true, Chat: true, Events: true, Direct: true, ModelInvocation: true, Projects: true, SessionCatalog: true, SessionCreate: true, SessionClose: true, MultiProject: true}
+		resp.Opencode = &opencodeCapabilities{Health: true, Chat: true, Events: true, Direct: rt.direct != nil, ModelInvocation: true, Projects: true, SessionCatalog: true, SessionCreate: true, SessionClose: true, MultiProject: true}
 	}
 	if rt.pi != nil {
 		resp.Backends = append(resp.Backends, string(protocol.BackendKindPi))
@@ -452,15 +542,17 @@ func (rt *BackendRouter) EventHandler() EventHandler {
 // waits for it to finish rather than racing with StopAll.
 func (rt *BackendRouter) OnDisconnect() {
 	rt.mu.Lock()
-	if rt.stopped || rt.opencode == nil {
+	if rt.stopped {
 		rt.mu.Unlock()
 		return
 	}
 	rt.active++
-	direct := rt.opencode.direct
+	direct := rt.direct
 	rt.mu.Unlock()
 
-	direct.CloseAll()
+	if direct != nil {
+		direct.CloseAll()
+	}
 
 	rt.mu.Lock()
 	rt.active--
@@ -523,11 +615,14 @@ func (rt *BackendRouter) Stop() *PiRuntime {
 		rt.mu.Lock()
 	}
 	var opencode *opencodeBackend
+	direct := rt.direct
 	if rt.opencode != nil {
 		rt.opencode.manager.SetStatusChange(nil)
 		opencode = rt.opencode
 	}
 	pi := rt.pi
+	// Detach the direct manager so a later Handle cannot serve a stopped router.
+	rt.direct = nil
 	rt.pi = nil
 	rt.mu.Unlock()
 
@@ -536,9 +631,16 @@ func (rt *BackendRouter) Stop() *PiRuntime {
 	// and holding the lock across them would deadlock.
 	if opencode != nil {
 		opencode.manager.StopAll()
-		opencode.direct.CloseAll()
+	}
+	if direct != nil {
+		direct.CloseAll()
 	}
 	return pi
+}
+
+// relayBackendError 把一个后端 Go 错误映射成中继可用的错误信封。
+func relayBackendError(id string, message string) protocol.Envelope {
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusInternalServerError, OK: false, Error: message}
 }
 
 func (rt *BackendRouter) unavailable(id, msg string) protocol.Envelope {
