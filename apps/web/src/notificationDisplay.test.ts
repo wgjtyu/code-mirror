@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ProjectResource } from "./api";
-import { resolveNotificationDisplayText } from "./notificationDisplay";
+import { isApprovalNotification, resolveNotificationDisplayText } from "./notificationDisplay";
 import { InboxHistoryItem, PendingPermission, PendingQuestion } from "./store";
 import { sessionProjectIndexKey } from "./pending";
 
@@ -230,5 +230,19 @@ describe("resolveNotificationDisplayText", () => {
         const second = resolveNotificationDisplayText(item, { sessionTitles, pendingPermissions: [pendingPermission({ title: "Edit" })] });
         expect(first.message).toBe("app / Build checkout flow: Bash needs approval.");
         expect(second.message).toBe("app / Build checkout flow: Edit needs approval.");
+    });
+});
+
+describe("isApprovalNotification", () => {
+    it("classifies opencode permission and Pi approval notifications as approvals only", () => {
+        expect(isApprovalNotification({ title: "opencode needs approval", sourceKey: "opencode:dev_1:app:ses_1:permission:perm_1" })).toBe(true);
+        expect(isApprovalNotification({ title: "Pi needs approval", sourceKey: "pi:dev_1:app:ses_1:pi-approval:appr_1" })).toBe(true);
+        expect(isApprovalNotification({ title: "opencode needs input", sourceKey: "opencode:dev_1:app:ses_1:question:q_1" })).toBe(false);
+        expect(isApprovalNotification({ title: "Build finished", sourceKey: "task:dev_1:ses_1" })).toBe(false);
+        expect(isApprovalNotification({ title: "Plain", sourceKey: undefined })).toBe(false);
+    });
+
+    it("still classifies an opencode permission when the source key is normalized", () => {
+        expect(isApprovalNotification({ title: "opencode needs approval", sourceKey: "opencode:dev_1:_2Fworkspace_2Fapp:ses_1:permission:perm_1-abc123" })).toBe(true);
     });
 });

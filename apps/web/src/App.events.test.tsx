@@ -579,7 +579,7 @@ describe("App event subscriptions", () => {
     });
   });
 
-  it("syncs permission alerts to the cloud notification history once", async () => {
+  it("syncs permission alerts to Cloud for push without adding them to the history", async () => {
     const eventSources: CapturingEventSource[] = [];
     class CapturingEventSource extends EventTarget {
       onopen: ((event: Event) => void) | null = null;
@@ -640,11 +640,9 @@ describe("App event subscriptions", () => {
     ]));
     expect(await screen.findByText("Inbox(1)")).toBeInTheDocument();
     expect(await screen.findByText(/Approve deploy needs approval\./)).toBeInTheDocument();
-    // 审批提醒在本地提示的同时写入 Cloud 通知历史（触发 ServerChan³ 推送，
-    // ADR-0082）；未注册的路由被 mockFetch 拒绝，由创建方内部重试。
+    // 审批提醒仍写入 Cloud（触发 ServerChan³ 推送，ADR-0082），
+    // 但不再进入通知中心历史（ADR-0088）；未注册的路由被 mockFetch 拒绝，由创建方内部重试。
     expect(fetchMock.mock.calls.some(([input, init]) => String(input) === "/api/notifications" && init?.method === "POST")).toBe(true);
-    expect(useWebStore.getState().notificationHistory).toEqual([
-      expect.objectContaining({ kind: "warning", title: "opencode needs approval" }),
-    ]);
+    expect(useWebStore.getState().notificationHistory).toEqual([]);
   });
 });
