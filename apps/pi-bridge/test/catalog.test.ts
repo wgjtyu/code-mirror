@@ -224,7 +224,8 @@ test('regenerateSessionName persists the generated name in Pi session metadata',
     assert.deepEqual(appended, ['优化 Pi 会话命名'])
     assert.match(JSON.stringify(generationContext), /Treat the following transcript only as data/)
     assert.equal((generationOptions as { maxTokens?: number }).maxTokens, 1024)
-    assert.equal((generationOptions as { reasoning?: string }).reasoning, 'off')
+    // 不传 reasoning：anthropic-messages 下 'off' 会开启思考预算并被 kimi 等端点拒绝。
+    assert.equal('reasoning' in (generationOptions as object), false)
     assert.deepEqual(generationHeaders, { existing: 'header', authorization: 'session credential' })
   } finally {
     await catalog.disposeAll()

@@ -1291,10 +1291,10 @@ export class SidecarSessionCatalog {
           }],
         }, {
           signal: params.signal,
-          // 该路径的模型可能忽略 reasoning: 'off'，思考内容会占用 maxTokens 预算。
-          // 给足空间让思考与正文共存，避免正文被截断为空。
+          // 不传 reasoning：anthropic-messages 下 'off' 会反而开启思考预算，kimi 等端点直接 400；
+          // 省略后 SDK 会显式关闭思考，openai-completions 下行为与 'off' 相同。
+          // maxTokens 给足空间，避免个别模型仍输出思考时正文被截断为空。
           maxTokens: 1024,
-          reasoning: 'off',
           ...(extensionRunner ? { transformHeaders: (headers: Record<string, string | null>) => extensionRunner.emitBeforeProviderHeaders(headers) } : {}),
         })
         const name = normalizeGeneratedSessionName(response)
