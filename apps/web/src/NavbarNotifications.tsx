@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 import { ActionIcon, Badge, Box, Button, Card, Group, Popover, ScrollArea, Stack, Text, UnstyledButton } from "@mantine/core";
 import { IconBell, IconTrash } from "@tabler/icons-react";
-import { NotificationHistoryItem, SessionProjectInfo } from "./store";
-import { resolveNotificationDisplayText, NotificationDisplayText } from "./notificationDisplay";
+import { NotificationHistoryItem } from "./store";
+import { NotificationDisplayContext, NotificationDisplayText, resolveNotificationDisplayText } from "./notificationDisplay";
 import { formatCalendarTime } from "./timeUtils";
 
 const NOTIFICATION_PAGE_SIZE = 50;
@@ -16,9 +16,8 @@ export type NavbarNotificationsContentProps = {
   onOpenNotification?: (item: NotificationHistoryItem) => void;
   onItemActivated?: () => void;
   showHeader?: boolean;
-    // 展示时按会话 id 解析最新会话名所需的索引（可选；缺省时保留冻结文本）。
-    sessionProjectIndex?: Record<string, SessionProjectInfo>;
-    sessionTitles?: Record<string, string>;
+    // 展示时按条目类型现场拼装所需的结构化数据（可选；缺省时保留冻结文本）。
+    displayContext?: NotificationDisplayContext;
 };
 
 export function NavbarNotificationsContent({
@@ -30,8 +29,7 @@ export function NavbarNotificationsContent({
   onOpenNotification,
   onItemActivated,
   showHeader = true,
-    sessionProjectIndex,
-    sessionTitles,
+    displayContext,
 }: NavbarNotificationsContentProps) {
   const [visibleCount, setVisibleCount] = useState(NOTIFICATION_PAGE_SIZE);
   const isPriority = (item: NotificationHistoryItem) => item.color === "orange" || item.color === "red";
@@ -65,8 +63,8 @@ export function NavbarNotificationsContent({
       ) : (
         <Stack gap="xs" className="notifications-content-list">
           {visibleNotifications.map((item) => {
-            // 展示时按会话 id 解析最新会话名；aria-label 与正文保持同一份文本。
-            const display = resolveNotificationDisplayText(item, { sessionProjectIndex, sessionTitles });
+            // 按条目类型现场拼装标题与正文；aria-label 与正文保持同一份文本。
+            const display = resolveNotificationDisplayText(item, displayContext);
             return (
             <Card
               key={item.id}
@@ -124,8 +122,7 @@ export function NavbarNotificationsPopover({
   onOpen,
   onOpenNotification,
   compact = false,
-  sessionProjectIndex,
-  sessionTitles,
+  displayContext,
 }: NavbarNotificationsContentProps & { compact?: boolean }) {
   const [opened, setOpened] = useState(false);
   const count = notifications.length;
@@ -170,8 +167,7 @@ export function NavbarNotificationsPopover({
             onOpen={onOpen}
             onOpenNotification={onOpenNotification}
             onItemActivated={() => setOpened(false)}
-            sessionProjectIndex={sessionProjectIndex}
-            sessionTitles={sessionTitles}
+            displayContext={displayContext}
           />
         </ScrollArea.Autosize>
       </Popover.Dropdown>

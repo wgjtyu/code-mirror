@@ -11,6 +11,7 @@ import { InboxManualApprovalDialog } from "./InboxInteractionModal";
 import type { InboxInteraction } from "./inboxPresentation";
 import type { ApprovingPiApprovalAction } from "./usePiApprovalResponses";
 import { NavbarNotificationsPopover } from "./NavbarNotifications";
+import type { NotificationDisplayContext } from "./notificationDisplay";
 import { NavbarSharedPopover } from "./NavbarShared";
 import { BrowserNotificationPermission } from "./useNotifications";
 import { ServerChanController } from "./useServerChan";
@@ -51,6 +52,7 @@ export function ConsoleHeader({
   opencodeProjects,
   sessionProjectIndex,
   sessionTitles,
+  notificationDisplayContext,
   ownedProjects,
   ownedSessions,
   sharedProjects,
@@ -95,6 +97,8 @@ export function ConsoleHeader({
   opencodeProjects: OpencodeProject[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   sessionTitles?: Record<string, string>;
+    // 通知列表按条目类型现场拼装所需的结构化数据。
+    notificationDisplayContext?: NotificationDisplayContext;
   notificationHistory: NotificationHistoryItem[];
   inboxHistory: InboxHistoryItem[];
   notificationUnreadCount: number;
@@ -151,9 +155,7 @@ export function ConsoleHeader({
     onDeleteNotification,
     onOpen: onOpenNotifications,
     onOpenNotification,
-    // 通知列表按会话 id 解析最新会话名，避免显示产生时冻结的旧名称。
-    sessionProjectIndex,
-    sessionTitles,
+    displayContext: notificationDisplayContext,
   };
 
   return (

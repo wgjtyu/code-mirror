@@ -123,16 +123,18 @@ describe("NavbarNotificationsContent session names", () => {
               title: "app / Session ses_abcd...mnop is idle",
               message: "",
               color: "green",
+              sourceKey: "task:watch_1",
               createdAt: 1,
               target: { deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1" },
             },
             {
               id: "n_2",
               title: "opencode needs approval",
-              message: "app / Session ses_abcd...mnop: Bash needs approval.",
+              message: "app / Session ses_abcd...mnop: Edit needs approval.",
               color: "orange",
+              sourceKey: "opencode:key_2",
               createdAt: 2,
-              target: { deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1" },
+              target: { deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1" },
             },
           ]}
           unreadCount={2}
@@ -140,7 +142,18 @@ describe("NavbarNotificationsContent session names", () => {
           onDeleteNotification={vi.fn()}
           onOpen={vi.fn()}
           showHeader
-          sessionTitles={{ "dev_1:ses_1": "Build checkout flow" }}
+          displayContext={{
+            sessionTitles: { "dev_1:ses_1": "Build checkout flow" },
+            pendingPermissions: [{
+              id: "perm_1",
+              deviceId: "dev_1",
+              projectPath: "/workspace/app",
+              sessionID: "ses_1",
+              messageID: "msg_1",
+              title: "Bash",
+              createdAt: 1,
+            }],
+          }}
         />
       </MantineProvider>,
     );
@@ -161,6 +174,7 @@ describe("NavbarNotificationsContent session names", () => {
               title: "app / Old name is idle",
               message: "",
               color: "green",
+              sourceKey: "task:watch_1",
               createdAt: 1,
               target: { deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1" },
             },

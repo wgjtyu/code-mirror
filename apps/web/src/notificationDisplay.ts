@@ -1,14 +1,29 @@
+import { ProjectResource } from "./api";
 import { getSessionProjectInfo } from "./pending";
 import { sessionKey } from "./sessionKeys";
-import { NotificationHistoryItem, SessionProjectInfo } from "./store";
+import {
+    InboxHistoryItem,
+    NotificationHistoryItem,
+    NotificationTarget,
+    PendingPermission,
+    PendingQuestion,
+    SessionProjectInfo,
+} from "./store";
 
-const IDLE_TITLE_SUFFIX = " is idle";
-const SUBJECT_SEPARATOR = " / ";
-const MESSAGE_SEPARATOR = ": ";
+type NotificationKind = "idle" | "permission" | "question" | "pi-approval";
+
+const IDLE_TITLE_CONSTANT = " is idle";
+const PI_APPROVAL_BODY = "Pi needs tool approval.";
+const DEFAULT_PERMISSION_LABEL = "Permission requested";
+const DEFAULT_QUESTION_LABEL = "Question requested";
 
 export type NotificationDisplayContext = {
     sessionProjectIndex?: Record<string, SessionProjectInfo>;
     sessionTitles?: Record<string, string>;
+    projectResources?: readonly ProjectResource[];
+    pendingPermissions?: readonly PendingPermission[];
+    pendingQuestions?: readonly PendingQuestion[];
+    inboxHistory?: readonly InboxHistoryItem[];
 };
 
 export type NotificationDisplayText = {
@@ -16,21 +31,39 @@ export type NotificationDisplayText = {
     message: string;
 };
 
-// 通知文本在产生时会冻结当时的会话名。展示层按 target.sessionID 重新解析
-// 最新会话名，只替换文本中的会话名片段，项目名与正文等其余部分保持原样。
-// 无法解析到最新名称（会话已删除或尚未同步）时保留原文。
+// 按条目类型用结构化数据现场拼装展示文本，不解析旧的标题或正文。
+// 类型取自产生方写入的 sourceKey 前缀；会话名由 target.sessionID 解析，
+// 项目名由 target.projectPath 解析，正文按类型使用常量或实时交互数据。
+// 解析不到必需数据时返回冻结原文（旧会话不改）。
 export function resolveNotificationDisplayText(
-    item: Pick<NotificationHistoryItem, "title" | "message" | "target">,
-    context: NotificationDisplayContext,
+    item: Pick<NotificationHistoryItem, "title" | "message" | "target" | "sourceKey">,
+    context: NotificationDisplayContext = {},
 ): NotificationDisplayText {
-    const sessionID = item.target?.sessionID?.trim() || "";
-    if (!sessionID) return { title: item.title, message: item.message };
-    const sessionName = resolveLatestSessionName(sessionID, item.target?.deviceId || "", context);
-    if (!sessionName) return { title: item.title, message: item.message };
-    return {
-        title: replaceIdleTitleSessionName(item.title, sessionName),
-        message: replaceMessageSessionName(item.message, sessionName),
-    };
+    const stored = { title: item.title, message: item.message };
+    const kind = notificationKind(item.title, item.sourceKey);
+    const target = item.target;
+    const sessionID = target?.sessionID?.trim() || "";
+    if (!kind || !target || !sessionID) return stored;
+    const sessionName = resolveLatestSessionName(sessionID, target.deviceId || "", context);
+    if (!sessionName) return stored;
+    const subject = [resolveProjectName(target.projectPath, context), sessionName].filter(Boolean).join(" / ");
+    if (kind === "idle") return { title: `${subject}${IDLE_TITLE_CONSTANT}`, message: item.message };
+    if (kind === "pi-approval") return { title: item.title, message: `${subject}: ${PI_APPROVAL_BODY}` };
+    const label = interactionBodyLabel(kind, target, context);
+    if (!label) return stored;
+    const body = kind === "permission" ? `${label} needs approval.` : `${label} needs your input.`;
+    return { title: item.title, message: `${subject}: ${body}` };
+}
+
+// sourceKey 前缀由通知产生方固定写入：task: 为空闲完成通知，
+// opencode: 为 opencode 审批或提问，pi: 为 Pi 审批。其余通知不拼装。
+// 审批与提问共用 opencode: 前缀，用产生方固定的标题区分。
+function notificationKind(title: string, sourceKey: string | undefined): NotificationKind | undefined {
+    const value = sourceKey || "";
+    if (value.startsWith("task:")) return "idle";
+    if (value.startsWith("pi:")) return "pi-approval";
+    if (value.startsWith("opencode:")) return title === "opencode needs input" ? "question" : "permission";
+    return undefined;
 }
 
 function resolveLatestSessionName(
@@ -47,29 +80,121 @@ function resolveLatestSessionName(
     return titles[sessionID]?.trim() || "";
 }
 
-// 空闲通知标题格式为 `[项目名 / ]会话名 is idle`。项目名是路径 basename，
-// 不含 " / "，因此第一个 " / " 之后即会话名片段。
-function replaceIdleTitleSessionName(title: string, sessionName: string): string {
-    if (!title.endsWith(IDLE_TITLE_SUFFIX)) return title;
-    const subject = title.slice(0, title.length - IDLE_TITLE_SUFFIX.length);
-    const separatorIndex = subject.indexOf(SUBJECT_SEPARATOR);
-    const prefix = separatorIndex >= 0 ? subject.slice(0, separatorIndex + SUBJECT_SEPARATOR.length) : "";
-    const oldSessionName = separatorIndex >= 0 ? subject.slice(separatorIndex + SUBJECT_SEPARATOR.length) : subject;
-    if (!oldSessionName || oldSessionName === sessionName) return title;
-    return `${prefix}${sessionName}${IDLE_TITLE_SUFFIX}`;
+// 项目名解析顺序与通知产生方一致：项目资源标题优先，否则取路径 basename。
+function resolveProjectName(
+    projectPath: string | undefined,
+    context: NotificationDisplayContext,
+): string {
+    const path = projectPath?.trim() || "";
+    if (!path) return "";
+    const resourceTitle = context.projectResources
+        ?.find((resource) => resource.directory === path)
+        ?.title?.trim();
+    if (resourceTitle) return resourceTitle;
+    return path.split("/").filter(Boolean).pop() || path;
 }
 
-// 交互通知正文格式为 `[项目名 / ]会话名: 正文`。先在第一个 ": " 处切出
-// subject，再按 " / " 切出会话名片段进行替换。
-function replaceMessageSessionName(message: string, sessionName: string): string {
-    if (!message) return message;
-    const splitIndex = message.indexOf(MESSAGE_SEPARATOR);
-    if (splitIndex < 0) return message;
-    const subject = message.slice(0, splitIndex);
-    const rest = message.slice(splitIndex);
-    const separatorIndex = subject.indexOf(SUBJECT_SEPARATOR);
-    const prefix = separatorIndex >= 0 ? subject.slice(0, separatorIndex + SUBJECT_SEPARATOR.length) : "";
-    const oldSessionName = separatorIndex >= 0 ? subject.slice(separatorIndex + SUBJECT_SEPARATOR.length) : subject;
-    if (!oldSessionName || oldSessionName === sessionName) return message;
-    return `${prefix}${sessionName}${rest}`;
+// 审批与提问的正文标签来自实时数据：待处理条目或 Inbox 历史。
+// 范围先按设备+会话过滤，再用 messageID 和项目路径消歧；无法唯一确定时
+// 返回空字符串，由调用方保留冻结原文。
+function interactionBodyLabel(
+    kind: "permission" | "question",
+    target: NotificationTarget,
+    context: NotificationDisplayContext,
+): string {
+    const deviceId = target.deviceId || "";
+    const sessionID = target.sessionID || "";
+    if (!deviceId || !sessionID) return "";
+    const pendingLabel = kind === "permission"
+        ? selectUniqueLabel(pendingPermissionCandidates(context.pendingPermissions, deviceId, sessionID), target)
+        : selectUniqueLabel(pendingQuestionCandidates(context.pendingQuestions, deviceId, sessionID), target);
+    if (pendingLabel) return pendingLabel;
+    const historyLabel = kind === "permission"
+        ? selectUniqueLabel(historyPermissionCandidates(context.inboxHistory, deviceId, sessionID), target)
+        : selectUniqueLabel(historyQuestionCandidates(context.inboxHistory, deviceId, sessionID), target);
+    return historyLabel;
+}
+
+type InteractionCandidate = {
+    messageID: string;
+    projectPath: string;
+    label: string;
+};
+
+function pendingPermissionCandidates(
+    permissions: readonly PendingPermission[] | undefined,
+    deviceId: string,
+    sessionID: string,
+): InteractionCandidate[] {
+    return (permissions || [])
+        .filter((permission) => permission.deviceId === deviceId && permission.sessionID === sessionID)
+        .map(permissionCandidate);
+}
+
+function historyPermissionCandidates(
+    history: readonly InboxHistoryItem[] | undefined,
+    deviceId: string,
+    sessionID: string,
+): InteractionCandidate[] {
+    return (history || []).flatMap((entry) => (
+        entry.kind === "permission"
+            && entry.item.deviceId === deviceId
+            && entry.item.sessionID === sessionID
+            ? [permissionCandidate(entry.item)]
+            : []
+    ));
+}
+
+function permissionCandidate(permission: PendingPermission): InteractionCandidate {
+    return {
+        messageID: (permission.messageID || "").trim(),
+        projectPath: (permission.projectPath || "").trim(),
+        label: permission.title || permission.type || DEFAULT_PERMISSION_LABEL,
+    };
+}
+
+function pendingQuestionCandidates(
+    questions: readonly PendingQuestion[] | undefined,
+    deviceId: string,
+    sessionID: string,
+): InteractionCandidate[] {
+    return (questions || [])
+        .filter((question) => question.deviceId === deviceId && question.sessionID === sessionID)
+        .map(questionCandidate);
+}
+
+function historyQuestionCandidates(
+    history: readonly InboxHistoryItem[] | undefined,
+    deviceId: string,
+    sessionID: string,
+): InteractionCandidate[] {
+    return (history || []).flatMap((entry) => (
+        entry.kind === "question"
+            && entry.item.deviceId === deviceId
+            && entry.item.sessionID === sessionID
+            ? [questionCandidate(entry.item)]
+            : []
+    ));
+}
+
+function questionCandidate(question: PendingQuestion): InteractionCandidate {
+    return {
+        messageID: (question.tool?.messageID || "").trim(),
+        projectPath: (question.projectPath || "").trim(),
+        label: question.questions[0]?.header || DEFAULT_QUESTION_LABEL,
+    };
+}
+
+function selectUniqueLabel(candidates: InteractionCandidate[], target: NotificationTarget): string {
+    const messageID = target.messageID?.trim() || "";
+    const messageMatches = messageID
+        ? candidates.filter((candidate) => candidate.messageID === messageID)
+        : candidates;
+    const scoped = messageMatches.length > 0 ? messageMatches : candidates;
+    const projectPath = target.projectPath?.trim() || "";
+    const projectMatches = projectPath
+        ? scoped.filter((candidate) => candidate.projectPath === projectPath)
+        : scoped;
+    const matches = projectMatches.length > 0 ? projectMatches : scoped;
+    return matches.length === 1 ? matches[0].label : "";
 }

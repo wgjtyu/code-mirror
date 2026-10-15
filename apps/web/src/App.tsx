@@ -99,6 +99,7 @@ import { useSelectedSessionTodos } from "./useSelectedSessionTodos";
 import { useInteractionRefs } from "./useInteractionRefs";
 import { useConsoleUiState } from "./useConsoleUiState";
 import { buildSessionTitleIndex, createSessionResolution } from "./sessionResolution";
+import type { NotificationDisplayContext } from "./notificationDisplay";
 import { errorMessage, isEditableTarget, upsertSession } from "./appHelpers";
 import { MobileOverlayProvider } from "./useMobileOverlayHistory";
 import {
@@ -263,6 +264,9 @@ export function App() {
     upsertPendingQuestion,
   } = useAppStoreBindings();
   const pendingPiApprovals = useWebStore((state) => state.pendingPiApprovals);
+  // 通知列表按条目类型现场拼装时，需要全设备的待处理审批与提问做标签查找。
+  const allPendingPermissions = useWebStore((state) => state.pendingPermissions);
+  const allPendingQuestions = useWebStore((state) => state.pendingQuestions);
   const [promptWithoutSession, setPromptWithoutSession] = useState("");
   const prompt = selectedSessionId
     ? promptDraftBySessionId[selectedSessionId] || ""
@@ -598,6 +602,18 @@ export function App() {
         sessionResources,
       }),
     [selectedDeviceId, sessions, sessionResources],
+  );
+  // 通知列表展示时按条目类型现场拼装；所有查找数据在这里一次性组装。
+  const notificationDisplayContext = useMemo<NotificationDisplayContext>(
+    () => ({
+      sessionProjectIndex,
+      sessionTitles: sessionTitleIndex,
+      projectResources,
+      pendingPermissions: allPendingPermissions,
+      pendingQuestions: allPendingQuestions,
+      inboxHistory,
+    }),
+    [allPendingPermissions, allPendingQuestions, inboxHistory, projectResources, sessionProjectIndex, sessionTitleIndex],
   );
   refreshSessionResourcesRef.current = refreshSessionResources;
 
@@ -2068,6 +2084,7 @@ export function App() {
     desktopPermission: notificationPermission,
     notificationHistory,
     notificationUnreadCount,
+    notificationDisplayContext,
     serverChan,
     onChangePassword: () => setPasswordModalOpen(true),
     onClearNotifications: clearNotificationHistory,
@@ -2165,9 +2182,7 @@ export function App() {
     onDeleteNotification: removeNotificationHistory,
     onOpen: markNotificationsRead,
     onOpenNotification: handleOpenNotification,
-    // 通知列表按会话 id 解析最新会话名，避免显示产生时冻结的旧名称。
-    sessionProjectIndex,
-    sessionTitles: sessionTitleIndex,
+    displayContext: notificationDisplayContext,
   };
 
   const consoleContextValue = {
