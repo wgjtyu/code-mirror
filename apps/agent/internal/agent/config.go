@@ -72,7 +72,7 @@ func isPiBridgeWrapper(path string) bool {
 var Version = "dev"
 
 const (
-	DefaultPiApprovalReviewerTimeoutSeconds = 30
+	DefaultPiApprovalReviewerTimeoutSeconds = 90
 	MinPiApprovalReviewerTimeoutSeconds     = 1
 	MaxPiApprovalReviewerTimeoutSeconds     = 300
 )

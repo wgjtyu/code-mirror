@@ -3070,15 +3070,23 @@ function isCancelFrame(value: unknown): value is CancelFrame {
 // scan remain residual local-memory risks that are bounded elsewhere (request
 // body limits, MAX_LINE_BYTES) but not eliminated.
 const MAX_PENDING_REQUESTS = 64
-const MAX_CONCURRENT_SIDE_REQUESTS = 4
+export const MAX_CONCURRENT_SIDE_REQUESTS = 10
+// MAX_QUEUED_SIDE_REQUESTS bounds the FIFO of side operations that wait for a
+// slot. The queue absorbs review bursts without failing closed, but it stays
+// bounded: when it is full, new side requests get a correlated 503-ish error
+// frame instead of waiting indefinitely behind the Agent-side review deadline.
+export const MAX_QUEUED_SIDE_REQUESTS = 32
 
 // readLines reads stdio v2 frames. Ordinary requests are dispatched through a
 // serialized promise chain (one at a time) so catalog mutations are not
 // concurrent. Bounded approval.review and read-only model.catalog operations
 // run beside the active chat request: approval review would otherwise deadlock,
-// while settings catalog reads must not time out behind a long prompt. Each
-// request carries its own AbortController registered by id. Cancel frames abort
-// the matching controller immediately. The returned promise resolves only after
+// while settings catalog reads must not time out behind a long prompt. These
+// side operations use a slot pool of MAX_CONCURRENT_SIDE_REQUESTS; requests
+// above the pool wait in a FIFO of MAX_QUEUED_SIDE_REQUESTS instead of failing
+// immediately, because a rejected review costs a human approval. Each request
+// carries its own AbortController registered by id. Cancel frames abort the
+// matching controller immediately. The returned promise resolves only after
 // both the queue and concurrent operations drain.
 export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBroker, input: Readable = stdin, write: (frame: Frame) => Promise<void> = writeFrame): Promise<void> {
     const rl = createInterface({ input, terminal: false, crlfDelay: Infinity })
@@ -3088,6 +3096,53 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBr
   const pending = { count: 0 }
   const concurrentOperations = new Set<Promise<void>>()
   let concurrentOperationError: unknown
+  // Side-operation slot pool and its FIFO wait queue. Only the reader loop and
+  // the operation finally blocks touch this state. A granted slot transfers
+  // directly to the oldest waiter, so the counter changes only on release to
+  // the pool.
+  let activeSideOperations = 0
+  const sideSlotWaiters: Array<() => void> = []
+
+  // acquireSideSlot claims one side-operation slot. It resolves true when a
+  // slot is granted, and false when the request is canceled while waiting or
+  // when the wait queue is full. A granted slot must be released exactly once.
+  const acquireSideSlot = (signal: AbortSignal): Promise<boolean> => {
+    if (signal.aborted) return Promise.resolve(false)
+    if (activeSideOperations < MAX_CONCURRENT_SIDE_REQUESTS) {
+      activeSideOperations++
+      return Promise.resolve(true)
+    }
+    if (sideSlotWaiters.length >= MAX_QUEUED_SIDE_REQUESTS) return Promise.resolve(false)
+    return new Promise<boolean>((resolve) => {
+      let settled = false
+      const grant = () => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', onAbort)
+        resolve(true)
+      }
+      const onAbort = () => {
+        if (settled) return
+        settled = true
+        const index = sideSlotWaiters.indexOf(grant)
+        if (index >= 0) sideSlotWaiters.splice(index, 1)
+        resolve(false)
+      }
+      sideSlotWaiters.push(grant)
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+
+  // releaseSideSlot hands the freed slot to the oldest waiter, or returns it to
+  // the pool when nobody waits.
+  const releaseSideSlot = () => {
+    const next = sideSlotWaiters.shift()
+    if (next) {
+      next()
+      return
+    }
+    activeSideOperations = Math.max(0, activeSideOperations - 1)
+  }
     let readFailed = false
     try {
   for await (const line of rl) {
@@ -3143,12 +3198,6 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBr
       continue
     }
     const runsConcurrently = parsed.operation === 'approval.review' || parsed.operation === 'model.catalog'
-    if (runsConcurrently && concurrentOperations.size >= MAX_CONCURRENT_SIDE_REQUESTS) {
-      await writeResultFrame(parsed.id, false, 503, {
-        error: parsed.operation === 'approval.review' ? 'reviewer_capacity_limited' : 'concurrent operation limit reached',
-      }, write)
-      continue
-    }
     const controller = new AbortController()
     controllers.set(parsed.id, controller)
     pending.count++
@@ -3157,19 +3206,34 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBr
     const params = (parsed.params ?? {}) as Record<string, unknown>
     if (runsConcurrently) {
       // Approval review and the read-only settings catalog bypass the serialized
-      // request queue. They are separately bounded above.
+      // request queue. They run inside the bounded slot pool and wait in its
+      // FIFO when every slot is busy.
       const operation = (async () => {
         try {
-          if (controller.signal.aborted) {
-            await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
+          if (!(await acquireSideSlot(controller.signal))) {
+            if (controller.signal.aborted) {
+              await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
+            } else {
+              await writeResultFrame(id, false, 503, {
+                error: op === 'approval.review' ? 'reviewer_capacity_limited' : 'concurrent operation limit reached',
+              }, write)
+            }
             return
           }
-          const { status, body, ok } = await bridge.handle(op, params, controller.signal)
-          if (controller.signal.aborted) {
-            await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
-            return
+          try {
+            if (controller.signal.aborted) {
+              await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
+              return
+            }
+            const { status, body, ok } = await bridge.handle(op, params, controller.signal)
+            if (controller.signal.aborted) {
+              await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
+              return
+            }
+            await writeResultFrame(id, ok, status, body, write)
+          } finally {
+            releaseSideSlot()
           }
-          await writeResultFrame(id, ok, status, body, write)
         } finally {
           if (controllers.get(id) === controller) {
             controllers.delete(id)

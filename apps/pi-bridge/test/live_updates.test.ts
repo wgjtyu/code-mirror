@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
-import { CHAT_UPDATE_THROTTLE_MS, MAX_PENDING_OUTPUT_FRAMES, PiBridge, SidecarSessionCatalog, ToolBroker, createFrameWriter, readLines, type Frame, type PiChatMessage } from '../dist/main.js'
+import { CHAT_UPDATE_THROTTLE_MS, MAX_CONCURRENT_SIDE_REQUESTS, MAX_PENDING_OUTPUT_FRAMES, MAX_QUEUED_SIDE_REQUESTS, PiBridge, SidecarSessionCatalog, ToolBroker, createFrameWriter, readLines, type Frame, type PiChatMessage } from '../dist/main.js'
 
 const ref = { cwd: '/work/proj', sessionId: 'pi_live' }
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -628,6 +628,97 @@ test('readLines runs bounded reviewer and model catalog operations outside the s
     assert.equal(chatFinished, false)
     releaseChat()
     await waitFor(() => written.some((frame) => frame.kind === 'result' && frame.id === 'chat'))
+    input.end()
+    await reading
+    broker.shutdown()
+})
+
+test('readLines queues side operations above the concurrency limit and runs the oldest waiter first', async () => {
+    const input = new PassThrough()
+    const written: Frame[] = []
+    const gates: Array<() => void> = []
+    const bridge: Pick<PiBridge, 'handle'> = { async handle(operation) {
+        assert.equal(operation, 'approval.review')
+        await new Promise<void>((resolve) => { gates.push(resolve) })
+        return { ok: true, status: 200, body: { decision: 'allow', reason: 'safe', providerId: 'p', modelId: 'm', policy: 'balanced-v2' } }
+    } }
+    const broker = new ToolBroker()
+    const reading = readLines(bridge, broker, input, async (frame) => { written.push(frame) })
+    const total = MAX_CONCURRENT_SIDE_REQUESTS + 1
+    for (let index = 0; index < total; index++) {
+        input.write(JSON.stringify({ type: 'request', id: `review-${index}`, operation: 'approval.review', params: {} }) + '\n')
+    }
+    await waitFor(() => gates.length === MAX_CONCURRENT_SIDE_REQUESTS)
+    await delay(10)
+    assert.equal(gates.length, MAX_CONCURRENT_SIDE_REQUESTS, 'a review above the limit must wait for a slot')
+    assert.equal(written.some((frame) => frame.kind === 'result' && frame.id === `review-${MAX_CONCURRENT_SIDE_REQUESTS}`), false)
+    gates[0]()
+    // The freed slot goes to the oldest waiter, which is the extra review.
+    await waitFor(() => gates.length === total)
+    for (let index = 1; index < total; index++) gates[index]()
+    await waitFor(() => written.filter((frame) => frame.kind === 'result').length === total)
+    assert.equal(written.some((frame) => frame.kind === 'result' && frame.status === 503), false)
+    input.end()
+    await reading
+    broker.shutdown()
+})
+
+test('readLines cancels a queued side operation without consuming a slot', async () => {
+    const input = new PassThrough()
+    const written: Frame[] = []
+    const gates: Array<() => void> = []
+    const bridge: Pick<PiBridge, 'handle'> = { async handle() {
+        await new Promise<void>((resolve) => { gates.push(resolve) })
+        return { ok: true, status: 200, body: { decision: 'allow', reason: 'safe', providerId: 'p', modelId: 'm', policy: 'balanced-v2' } }
+    } }
+    const broker = new ToolBroker()
+    const reading = readLines(bridge, broker, input, async (frame) => { written.push(frame) })
+    for (let index = 0; index < MAX_CONCURRENT_SIDE_REQUESTS; index++) {
+        input.write(JSON.stringify({ type: 'request', id: `running-${index}`, operation: 'approval.review', params: {} }) + '\n')
+    }
+    await waitFor(() => gates.length === MAX_CONCURRENT_SIDE_REQUESTS)
+    input.write(JSON.stringify({ type: 'request', id: 'queued', operation: 'approval.review', params: {} }) + '\n')
+    await delay(10)
+    assert.equal(gates.length, MAX_CONCURRENT_SIDE_REQUESTS, 'a queued review must not start before a slot frees')
+    input.write(JSON.stringify({ type: 'cancel', id: 'queued' }) + '\n')
+    await waitFor(() => written.some((frame) => frame.kind === 'result' && frame.id === 'queued'))
+    const canceled = written.find((frame) => frame.kind === 'result' && frame.id === 'queued')
+    assert.equal(canceled?.kind === 'result' ? canceled.status : undefined, 499)
+    gates[0]()
+    await delay(10)
+    assert.equal(gates.length, MAX_CONCURRENT_SIDE_REQUESTS, 'a canceled waiter must never start')
+    for (let index = 1; index < MAX_CONCURRENT_SIDE_REQUESTS; index++) gates[index]()
+    await waitFor(() => written.filter((frame) => frame.kind === 'result').length === MAX_CONCURRENT_SIDE_REQUESTS + 1)
+    input.end()
+    await reading
+    broker.shutdown()
+})
+
+test('readLines rejects side operations when the side wait queue is full', async () => {
+    const input = new PassThrough()
+    const written: Frame[] = []
+    let started = 0
+    let releaseAll!: () => void
+    const gate = new Promise<void>((resolve) => { releaseAll = resolve })
+    const bridge: Pick<PiBridge, 'handle'> = { async handle() {
+        started++
+        await gate
+        return { ok: true, status: 200, body: { decision: 'allow', reason: 'safe', providerId: 'p', modelId: 'm', policy: 'balanced-v2' } }
+    } }
+    const broker = new ToolBroker()
+    const reading = readLines(bridge, broker, input, async (frame) => { written.push(frame) })
+    const accepted = MAX_CONCURRENT_SIDE_REQUESTS + MAX_QUEUED_SIDE_REQUESTS
+    const total = accepted + 1
+    for (let index = 0; index < total; index++) {
+        input.write(JSON.stringify({ type: 'request', id: `review-${index}`, operation: 'approval.review', params: {} }) + '\n')
+    }
+    await waitFor(() => started === MAX_CONCURRENT_SIDE_REQUESTS && written.some((frame) => frame.kind === 'result' && frame.id === `review-${accepted}`))
+    const rejected = written.find((frame) => frame.kind === 'result' && frame.id === `review-${accepted}`)
+    assert.equal(rejected?.kind === 'result' ? rejected.status : undefined, 503)
+    assert.deepEqual(rejected?.kind === 'result' ? rejected.body : undefined, { error: 'reviewer_capacity_limited' })
+    releaseAll()
+    await waitFor(() => written.filter((frame) => frame.kind === 'result').length === total)
+    assert.equal(started, accepted, 'every accepted side operation must run after the queue drains')
     input.end()
     await reading
     broker.shutdown()
