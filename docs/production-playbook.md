@@ -55,7 +55,7 @@ STUN service, and no inventory variable or firewall rule configures one.
 Configure the server list in the admin console at `/admin` under "直连 STUN".
 An unconfigured installation uses a built-in list of public STUN servers, and an
 empty list disables the direct data plane while the Cloud relay stays available.
-See `docs/deployment.md` and ADR-0087.
+See `docs/deployment.md` and ADR-0090.
 
 Public STUN servers are third-party services without an availability guarantee.
 If direct transport cannot be established, Code Mirror keeps using the existing

@@ -13,7 +13,7 @@ import (
 // directSTUNSettingKey stores the administrator-configured STUN server list as
 // a comma-separated value in app_settings. An empty value disables the direct
 // WebRTC data plane, and an absent row means the default list applies
-// (ADR-0087).
+// (ADR-0090).
 const directSTUNSettingKey = "direct.stun_urls"
 
 // defaultDirectSTUNURLs seeds an unconfigured installation with public STUN

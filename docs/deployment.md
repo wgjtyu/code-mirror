@@ -194,7 +194,7 @@ full list.
 Public STUN servers are third-party services without an availability guarantee.
 If direct transport cannot be established, Code Mirror continues through its
 existing Cloud tunnel. The deployment does not provide TURN, so symmetric NAT
-and other blocked peer-to-peer cases have no relay fallback.
+and other blocked peer-to-peer cases have no relay fallback. See ADR-0090.
 
 ## Optional Idle Web Push (VAPID)
 
