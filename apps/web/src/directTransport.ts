@@ -758,6 +758,8 @@ export function subscribeDirectEvents(listener: (deviceId: string, envelope: Dir
 }
 type DirectEventOptions = { onOpen: () => void; onEvent: (data: string) => void; onUnavailable: () => void; onActivity: () => void };
 type DirectEventSubscription = { listeners: Set<DirectEventOptions>; subscriptionId?: string; /** 事件流所属的后端。 */ target: DirectTarget; retry?: ReturnType<typeof setTimeout>; ping?: ReturnType<typeof setInterval>; retryDelay: number; stopped: boolean; cleanup: Array<() => void> };
+// 事件订阅按（设备, target）索引：同一设备上 Pi 与 OpenCode 的事件流
+// 互相独立，共享一个订阅会导致帧投递到错误的后端消费者（ADR-0098）。
 const eventSubscriptions = new Map<string, DirectEventSubscription>();
 let nextSubscriptionID = 1;
 
@@ -788,12 +790,14 @@ function scheduleDirectEventRetry(deviceId: string, subscription: DirectEventSub
   subscription.retryDelay = Math.min(subscription.retryDelay * 2, EVENT_RETRY_MAX_MS);
   subscription.retry = setTimeout(() => { subscription.retry = undefined; startDirectEventSubscription(deviceId, subscription); }, delay);
 }
-// 每个设备只有一个事件订阅，因此首次订阅确定事件流所属的后端。
+// 每个（设备, target）只有一个事件订阅，因此首次订阅确定该订阅的后端。
+// 不同 target 各自维护订阅与重试，互不影响。
 export function subscribeDirectEventStream(deviceId: string, options: DirectEventOptions, target: DirectTarget = "opencode") {
-  let subscription = eventSubscriptions.get(deviceId);
+  const subscriptionKey = `${deviceId}\u0000${target}`;
+  let subscription = eventSubscriptions.get(subscriptionKey);
   if (!subscription) {
     subscription = { listeners: new Set(), target, retryDelay: 1_000, stopped: false, cleanup: [] };
-    eventSubscriptions.set(deviceId, subscription);
+    eventSubscriptions.set(subscriptionKey, subscription);
     subscription.cleanup.push(subscribeDirectTransport((id, state) => {
       if (id !== deviceId || subscription!.stopped) return;
       if (state === "ready") startDirectEventSubscription(deviceId, subscription!);
@@ -817,7 +821,7 @@ export function subscribeDirectEventStream(deviceId: string, options: DirectEven
     if (subscription!.listeners.size) return;
     subscription!.stopped = true; clearTimeout(subscription!.retry); clearInterval(subscription!.ping);
     if (subscription!.subscriptionId) get(deviceId).unsubscribe(subscription!.subscriptionId);
-    subscription!.cleanup.forEach((cleanup) => cleanup()); eventSubscriptions.delete(deviceId);
+    subscription!.cleanup.forEach((cleanup) => cleanup()); eventSubscriptions.delete(subscriptionKey);
   };
 }
 export async function tryDirectOpencode(deviceId: string, payload: DirectPayload, signal?: AbortSignal): Promise<DirectEnvelope | null> {

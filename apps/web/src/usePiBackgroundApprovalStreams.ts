@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import { isValidPiSessionId, listPiApprovals, listPiChatHistory, piEventsURL, type PiApprovalEvent } from "./api";
+import { isValidPiSessionId, listPiApprovals, listPiChatHistory, type PiApprovalEvent } from "./api";
+import { subscribePiSessionEvents } from "./piEventStream";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { isDefinitivePiApprovalError } from "./piApprovalErrors";
 import { parsePiChatReplacement } from "./piEvent";
@@ -49,7 +50,6 @@ export function usePiBackgroundApprovalStreams({
     const sessions = JSON.parse(backgroundSessionKey) as Array<[string, string]>;
     if (sessions.length === 0) return;
     const trustedUserId = currentUserId;
-    const sources: EventSource[] = [];
     const cleanups: Array<() => void> = [];
     let cancelled = false;
     const isCurrent = () => !cancelled && useWebStore.getState().currentUserId === trustedUserId;
@@ -77,14 +77,14 @@ export function usePiBackgroundApprovalStreams({
       let retryDelay = 250;
       const controller = new AbortController();
       let retired = false;
-      let source: EventSource | undefined;
+      let stream: (() => void) | undefined;
       const retire = () => {
         if (!isSessionCurrent()) return;
         retired = true;
         snapshotGeneration++;
         if (retryTimer !== undefined) clearTimeout(retryTimer);
         controller.abort();
-        source?.close();
+        stream?.();
         const store = useWebStore.getState();
         setRuntimeStatus(deviceId, sessionId, "idle");
         notifyTaskCompletedRef.current(sessionId);
@@ -179,9 +179,7 @@ export function usePiBackgroundApprovalStreams({
           if (retryTimer !== undefined) clearTimeout(retryTimer);
           invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
       });
-      source = new EventSource(piEventsURL(deviceId, sessionId), { withCredentials: true });
-      sources.push(source);
-      source.addEventListener("connected", () => {
+      const handleStreamOpen = () => {
         if (!isSessionCurrent()) return;
         cursor = undefined;
         snapshotGeneration++;
@@ -190,10 +188,10 @@ export function usePiBackgroundApprovalStreams({
         invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
         void refreshSnapshot(snapshotGeneration);
         void refreshCompletion();
-      });
-      source.addEventListener("pi-approval", (event) => {
-        if (!isSessionCurrent() || accountInteractionCovers("pi", deviceId) || !(event instanceof MessageEvent)) return;
-        const replacement = parsePiApprovalEvent(String(event.data));
+      };
+      const handleApprovalEvent = (data: string) => {
+        if (!isSessionCurrent() || accountInteractionCovers("pi", deviceId)) return;
+        const replacement = parsePiApprovalEvent(data);
         if (!replacement || replacement.sessionId !== sessionId || replacement.type === "approval.resync") {
           snapshotGeneration++;
           void refreshSnapshot(snapshotGeneration);
@@ -204,10 +202,10 @@ export function usePiBackgroundApprovalStreams({
           snapshotGeneration++;
           void refreshSnapshot(snapshotGeneration);
         }
-      });
-      source.addEventListener("pi", (event) => {
-        if (!isSessionCurrent() || !(event instanceof MessageEvent)) return;
-        const replacement = parsePiChatReplacement(String(event.data));
+      };
+      const handleChatEvent = (data: string) => {
+        if (!isSessionCurrent()) return;
+        const replacement = parsePiChatReplacement(data);
         if (!replacement || replacement.sessionId !== sessionId) {
             void refreshCompletion();
             return;
@@ -246,8 +244,8 @@ export function usePiBackgroundApprovalStreams({
         if (boundary.status === "idle"
           && !isPiPromptSubmissionInFlight(trustedUserId, deviceId, sessionId)
           && isPiCompletionAfterFloor(trustedUserId, deviceId, sessionId, boundary)) retire();
-      });
-      source.onerror = () => {
+      };
+      const handleStreamError = () => {
         if (!isSessionCurrent()) return;
         snapshotGeneration++;
         chatGeneration++;
@@ -255,12 +253,19 @@ export function usePiBackgroundApprovalStreams({
         void refreshSnapshot(snapshotGeneration);
         void refreshCompletion();
       };
+      // 事件来源由 piEventStream 选择：直连可用时走 STUN 隧道，否则回退中继 SSE。
+      stream = subscribePiSessionEvents(deviceId, sessionId, {
+        onOpen: handleStreamOpen,
+        onChat: handleChatEvent,
+        onApproval: handleApprovalEvent,
+        onError: handleStreamError,
+      });
+      cleanups.push(stream);
     }
 
     return () => {
       cancelled = true;
       for (const cleanup of cleanups) cleanup();
-      for (const source of sources) source.close();
     };
   }, [auth, backgroundSessionKey, currentUserId]);
 }

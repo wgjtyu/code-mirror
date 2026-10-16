@@ -61,12 +61,13 @@ type directPeer struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 
-	mu             sync.Mutex
-	dc             *webrtc.DataChannel
-	requests       map[uint64]context.CancelFunc
-	subscribers    map[string]struct{}
-	eventCtx       context.Context
-	eventCancel    context.CancelFunc
+	mu       sync.Mutex
+	dc       *webrtc.DataChannel
+	requests map[uint64]context.CancelFunc
+	// subscribers 记录订阅 ID 到 target 的映射；每个 target 最多一个事件
+	// 订阅，因为 Pi 与 OpenCode 的事件流和游标域互相独立（ADR-0098）。
+	subscribers    map[string]protocol.RouteTarget
+	eventCancels   map[protocol.RouteTarget]context.CancelFunc
 	eventQueue     chan queuedDirectEvent
 	eventQueueSize int
 	inFlight       int
@@ -135,7 +136,7 @@ func (m *DirectManager) handleOffer(ctx context.Context, request protocol.Envelo
 		return directError(http.StatusBadRequest, "invalid direct offer"), nil
 	}
 	peerCtx, cancel := context.WithCancel(context.Background())
-	peer := &directPeer{manager: m, leaseID: offer.LeaseID, expires: offer.Scope.ExpiresAt, readOnly: offer.Scope.ReadOnly, pc: pc, ctx: peerCtx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]struct{}), eventQueue: make(chan queuedDirectEvent, directEventQueue), fast: make(chan struct{}, 8), heavy: make(chan struct{}, 1)}
+	peer := &directPeer{manager: m, leaseID: offer.LeaseID, expires: offer.Scope.ExpiresAt, readOnly: offer.Scope.ReadOnly, pc: pc, ctx: peerCtx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]protocol.RouteTarget), eventCancels: make(map[protocol.RouteTarget]context.CancelFunc), eventQueue: make(chan queuedDirectEvent, directEventQueue), fast: make(chan struct{}, 8), heavy: make(chan struct{}, 1)}
 	pc.OnDataChannel(peer.attachDataChannel)
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
@@ -435,27 +436,18 @@ func (p *directPeer) subscribe(control protocol.DirectControlMessage) {
 		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, ID: control.ID, Error: "invalid direct subscription"})
 		return
 	}
-	p.mu.Lock()
-	if p.closed || len(p.subscribers) > 0 {
-		p.mu.Unlock()
+	eventCtx, eventCancel := context.WithCancel(p.ctx)
+	// 每个 target 只允许一个订阅：同一租约上的 Pi 与 OpenCode 流可以并存，
+	// 同一 target 的重复订阅必须失败，否则无法确定游标边界。
+	if !p.registerSubscription(control.SubscriptionID, control.Target, eventCancel) {
+		eventCancel()
 		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, ID: control.ID, Error: "direct subscription is unavailable"})
 		return
 	}
-	p.subscribers[control.SubscriptionID] = struct{}{}
-	p.eventCtx, p.eventCancel = context.WithCancel(p.ctx)
-	eventCtx := p.eventCtx
-	p.mu.Unlock()
 	// The lease-scoped ID is internal. Browser project metadata is never forwarded.
-	if err := p.manager.Backend.SubscribeDirectEvents(eventCtx, protocol.Envelope{ID: "direct:" + p.leaseID, Type: protocol.MessageTypeRequest, Target: control.Target, Method: http.MethodGet, Path: "/event", SubscriptionID: "direct:" + p.leaseID}, p.enqueueEvent); err != nil {
-		p.mu.Lock()
-		eventCancel := p.eventCancel
-		if p.eventCtx == eventCtx {
-			delete(p.subscribers, control.SubscriptionID)
-			p.eventCtx, p.eventCancel = nil, nil
-		}
-		p.mu.Unlock()
-		if eventCancel != nil {
-			eventCancel()
+	if err := p.manager.Backend.SubscribeDirectEvents(eventCtx, protocol.Envelope{ID: "direct:" + p.leaseID, Type: protocol.MessageTypeRequest, Target: control.Target, Method: http.MethodGet, Path: "/event", SubscriptionID: "direct:" + p.leaseID}, p.enqueueEventFor(control.Target)); err != nil {
+		if _, cancel := p.dropSubscription(control.SubscriptionID); cancel != nil {
+			cancel()
 		}
 		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, ID: control.ID, Error: "direct event subscription failed"})
 		return
@@ -463,26 +455,69 @@ func (p *directPeer) subscribe(control protocol.DirectControlMessage) {
 	_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlSubscribe, ID: control.ID, OK: true, Status: http.StatusOK, SubscriptionID: control.SubscriptionID})
 }
 
-func (p *directPeer) unsubscribe(control protocol.DirectControlMessage) {
+// registerSubscription 登记一个 target 的事件订阅。每个 target 最多一个订阅；
+// 重复订阅、未知订阅 ID 或已关闭的连接都返回 false。
+func (p *directPeer) registerSubscription(subscriptionID string, target protocol.RouteTarget, cancel context.CancelFunc) bool {
 	p.mu.Lock()
-	if _, ok := p.subscribers[control.SubscriptionID]; !ok {
-		p.mu.Unlock()
+	defer p.mu.Unlock()
+	if p.closed || subscriptionID == "" || p.subscribers[subscriptionID] != "" || p.eventCancels[target] != nil {
+		return false
+	}
+	p.subscribers[subscriptionID] = target
+	p.eventCancels[target] = cancel
+	return true
+}
+
+// dropSubscription 移除一个订阅，并在该 target 的最后一个订阅消失时返回其取消
+// 函数，供调用方在解锁后执行。未知订阅返回空 target 和 nil。
+func (p *directPeer) dropSubscription(subscriptionID string) (protocol.RouteTarget, context.CancelFunc) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	target, ok := p.subscribers[subscriptionID]
+	if !ok {
+		return "", nil
+	}
+	delete(p.subscribers, subscriptionID)
+	// 只有该 target 的最后一个订阅消失时才取消上游订阅，另一个 target
+	// 的事件流必须保持存活。
+	remaining := false
+	for _, subscribed := range p.subscribers {
+		if subscribed == target {
+			remaining = true
+			break
+		}
+	}
+	if remaining {
+		return target, nil
+	}
+	cancel := p.eventCancels[target]
+	delete(p.eventCancels, target)
+	return target, cancel
+}
+
+func (p *directPeer) unsubscribe(control protocol.DirectControlMessage) {
+	target, cancel := p.dropSubscription(control.SubscriptionID)
+	if target == "" {
 		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, ID: control.ID, Error: "unknown direct subscription"})
 		return
 	}
-	delete(p.subscribers, control.SubscriptionID)
-	if len(p.subscribers) == 0 && p.eventCancel != nil {
-		p.eventCancel()
-		p.eventCtx, p.eventCancel = nil, nil
+	if cancel != nil {
+		cancel()
 	}
-	p.mu.Unlock()
 }
 
-func (p *directPeer) enqueueEvent(event protocol.Envelope) error {
+// enqueueEventFor 把某个 target 的上游事件只投递给该 target 的订阅者。
+func (p *directPeer) enqueueEventFor(target protocol.RouteTarget) func(protocol.Envelope) error {
+	return func(event protocol.Envelope) error { return p.enqueueEvent(target, event) }
+}
+
+func (p *directPeer) enqueueEvent(target protocol.RouteTarget, event protocol.Envelope) error {
 	p.mu.Lock()
 	ids := make([]string, 0, len(p.subscribers))
-	for id := range p.subscribers {
-		ids = append(ids, id)
+	for id, subscribed := range p.subscribers {
+		if subscribed == target {
+			ids = append(ids, id)
+		}
 	}
 	closed := p.closed
 	p.mu.Unlock()
@@ -669,14 +704,18 @@ func (p *directPeer) close() {
 		cancels = append(cancels, cancel)
 	}
 	p.requests = map[uint64]context.CancelFunc{}
-	eventCancel := p.eventCancel
+	eventCancels := make([]context.CancelFunc, 0, len(p.eventCancels))
+	for _, cancel := range p.eventCancels {
+		eventCancels = append(eventCancels, cancel)
+	}
+	p.eventCancels = map[protocol.RouteTarget]context.CancelFunc{}
 	dc := p.dc
 	p.mu.Unlock()
 	if p.cancel != nil {
 		p.cancel()
 	}
-	if eventCancel != nil {
-		eventCancel()
+	for _, cancel := range eventCancels {
+		cancel()
 	}
 	for _, cancel := range cancels {
 		cancel()

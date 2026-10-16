@@ -1577,6 +1577,7 @@ export const useWebStore = create<WebState>()(
           projectsByDeviceId: {},
           sessionRuntimeStatusByProjectKey: {},
           piFallbackRuntimeStatusByProjectKey: {},
+          piRoutingBySessionKey: {},
           piAccountStatusDeviceIds: [],
           mainSessionIDsByProjectKey: {},
           selectedSessionId: "",

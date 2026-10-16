@@ -1,5 +1,6 @@
 import { useEffect, useRef, type MutableRefObject } from "react";
-import { isValidPiSessionId, listPiApprovals, piEventsURL, supportsPi, type BackendKind, type PiApprovalEvent } from "./api";
+import { isValidPiSessionId, listPiApprovals, supportsPi, type BackendKind, type PiApprovalEvent } from "./api";
+import { subscribePiSessionEvents } from "./piEventStream";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { isDefinitivePiApprovalError } from "./piApprovalErrors";
 import { parsePiChatReplacement, type PiChatReplacement } from "./piEvent";
@@ -290,8 +291,8 @@ export function usePiRealtimeEventStream({
     };
 
     setEventState("connecting");
-    const source = new EventSource(piEventsURL(trustedDeviceId, trustedSessionId), { withCredentials: true });
-    source.addEventListener("connected", () => {
+    // 事件来源由 piEventStream 选择：直连可用时走 STUN 隧道，否则回退中继 SSE。
+    const handleStreamOpen = () => {
       if (!isCurrent()) return;
       connectionGeneration++;
       invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
@@ -305,10 +306,9 @@ export function usePiRealtimeEventStream({
       approvalBufferedBytes = 0;
       approvalSnapshotGeneration++;
       void refreshApprovalSnapshot();
-    });
-    source.addEventListener("pi", (event) => {
-      if (!isCurrent() || !(event instanceof MessageEvent)) return;
-      const data = String(event.data);
+    };
+    const handleChatEvent = (data: string) => {
+      if (!isCurrent()) return;
       const replacement = parsePiChatReplacement(data);
       if (!replacement || replacement.sessionId !== trustedSessionId) {
         cursor = undefined;
@@ -344,10 +344,9 @@ export function usePiRealtimeEventStream({
         cursor = undefined;
         void refreshAuthoritativeSnapshot();
       }
-    });
-    source.addEventListener("pi-approval", (event) => {
-      if (!isCurrent() || accountInteractionCovers("pi", trustedDeviceId) || !(event instanceof MessageEvent)) return;
-      const data = String(event.data);
+    };
+    const handleApprovalEvent = (data: string) => {
+      if (!isCurrent() || accountInteractionCovers("pi", trustedDeviceId)) return;
       const replacement = parsePiApprovalEvent(data);
       if (!replacement || replacement.sessionId !== trustedSessionId) {
         approvalCursor = undefined;
@@ -373,8 +372,8 @@ export function usePiRealtimeEventStream({
         approvalCursor = undefined;
         void refreshApprovalSnapshot();
       }
-    });
-    source.onerror = () => {
+    };
+    const handleStreamError = () => {
       if (!isCurrent()) return;
       connectionGeneration++;
       invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
@@ -389,11 +388,17 @@ export function usePiRealtimeEventStream({
       setEventState("reconnecting");
       void refreshAuthoritativeSnapshot();
     };
+    const stream = subscribePiSessionEvents(trustedDeviceId, trustedSessionId, {
+      onOpen: handleStreamOpen,
+      onChat: handleChatEvent,
+      onApproval: handleApprovalEvent,
+      onError: handleStreamError,
+    });
     return () => {
       cancelled = true;
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
-      source.close();
+      stream();
     };
   }, [auth, backendKind, currentUserId, selectedDeviceId, selectedSessionId, selectedDeviceIdRef, selectedSessionIdRef, setEventState]);
 }

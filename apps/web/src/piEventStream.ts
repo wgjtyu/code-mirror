@@ -1,0 +1,190 @@
+import { piEventsURL, supportsPi } from "./api";
+import { subscribeDirectEventStream } from "./directTransport";
+import { useWebStore } from "./store";
+
+// Pi 事件源模块（ADR-0098）。
+//
+// 优先使用直连数据面：Agent 把 Pi runtime 的原始事件经 STUN 隧道送到浏览器。
+// 直连不可用时回退到 Cloud 中继的 SSE。两种来源对调用方是同一种输入：
+// onOpen 表示来源（重新）就绪、需要重置游标并刷新快照；onChat/onApproval
+// 携带与中继 SSE 相同的 {body: ...} 载荷。
+//
+// 直连事件的 sessionId 是原生值，必须先用路由表翻译成公开的 pis_ id，
+// 再交给调用方解析。
+
+export type PiSessionEventHandlers = {
+  /** 来源就绪或切换完成：调用方必须重置游标并刷新快照。 */
+  onOpen: () => void;
+  /** 形如 {"body": PiChatEvent} 的 JSON 字符串，sessionId 已翻译为公开 id。 */
+  onChat: (data: string) => void;
+  /** 形如 {"body": PiApprovalEvent} 的 JSON 字符串，sessionId 已翻译为公开 id。 */
+  onApproval: (data: string) => void;
+  /** 事件流中断。调用方应进入重连状态；来源恢复后会再次触发 onOpen。 */
+  onError: () => void;
+};
+
+type PiDirectFrame = {
+  event?: unknown;
+  projectPath?: unknown;
+  body?: unknown;
+};
+
+// canonicalPiSessionId 用设备 id、原生会话 id 和可选 cwd 反查公开会话 id。
+// 路由表命中多条时返回 null：宁可继续走中继，也不能把事件投给错误的会话。
+export function canonicalPiSessionId(deviceId: string, nativeId: string, cwd: string): string | null {
+  if (!deviceId || !nativeId) return null;
+  const table = useWebStore.getState().piRoutingBySessionKey;
+  let match: string | null = null;
+  for (const [key, entry] of Object.entries(table)) {
+    if (!key.startsWith(`${deviceId}:`)) continue;
+    if (entry.nativeId !== nativeId) continue;
+    if (cwd && entry.directory !== cwd) continue;
+    if (match) return null;
+    match = key.slice(deviceId.length + 1);
+  }
+  return match;
+}
+
+// translatePiDirectEvent 把一条直连原始帧翻译成与中继相同的载荷。
+// 返回 {reset} 表示 Pi runtime 重启；返回 null 表示该帧与当前会话无关。
+export function translatePiDirectEvent(
+  deviceId: string,
+  raw: string,
+): { event: "pi" | "pi-approval"; data: string } | { reset: true } | null {
+  let frame: PiDirectFrame;
+  try {
+    frame = JSON.parse(raw) as PiDirectFrame;
+  } catch {
+    return null;
+  }
+  if (frame.event === "pi.reset") return { reset: true };
+  if (frame.event !== "pi" && frame.event !== "pi-approval") return null;
+  if (!frame.body || typeof frame.body !== "object" || Array.isArray(frame.body)) return null;
+  const body = frame.body as Record<string, unknown>;
+  const nativeId = typeof body.sessionId === "string" ? body.sessionId : "";
+  if (!nativeId) return null;
+  const cwd = typeof frame.projectPath === "string" ? frame.projectPath : "";
+  const canonicalId = canonicalPiSessionId(deviceId, nativeId, cwd);
+  if (!canonicalId) return null;
+  if (frame.event === "pi") {
+    // 中继会把事件体里的 cwd 清空；直连保持同样的公开形状。
+    const { cwd: _cwd, ...rest } = body;
+    return { event: "pi", data: JSON.stringify({ body: { ...rest, sessionId: canonicalId } }) };
+  }
+  // 审批事件的字段是精确集合：重建时不能带 cwd 等额外键。
+  const approvals = Array.isArray(body.approvals)
+    ? body.approvals.map((approval) => {
+        if (!approval || typeof approval !== "object" || Array.isArray(approval)) return approval;
+        return { ...(approval as Record<string, unknown>), sessionId: canonicalId };
+      })
+    : body.approvals;
+  return {
+    event: "pi-approval",
+    data: JSON.stringify({
+      body: { type: body.type, sessionId: canonicalId, epoch: body.epoch, sequence: body.sequence, approvals },
+    }),
+  };
+}
+
+// subscribePiSessionEvents 为一个 Pi 会话建立事件流。返回的函数取消订阅。
+export function subscribePiSessionEvents(
+  deviceId: string,
+  sessionId: string,
+  handlers: PiSessionEventHandlers,
+): () => void {
+  let closed = false;
+  let source: "relay" | "direct" = "relay";
+  let relay: EventSource | undefined;
+  let unsubscribeDirect: (() => void) | undefined;
+  let directOpen = false;
+
+  const closeRelay = () => {
+    relay?.close();
+    relay = undefined;
+  };
+
+  const startRelay = () => {
+    if (closed || relay) return;
+    const next = new EventSource(piEventsURL(deviceId, sessionId), { withCredentials: true });
+    relay = next;
+    next.addEventListener("connected", () => {
+      if (closed || relay !== next) return;
+      handlers.onOpen();
+    });
+    next.addEventListener("pi", (event) => {
+      if (closed || relay !== next || !(event instanceof MessageEvent)) return;
+      handlers.onChat(String(event.data));
+    });
+    next.addEventListener("pi-approval", (event) => {
+      if (closed || relay !== next || !(event instanceof MessageEvent)) return;
+      handlers.onApproval(String(event.data));
+    });
+    next.onerror = () => {
+      if (closed || relay !== next) return;
+      handlers.onError();
+    };
+  };
+
+  const maybeTakeOver = () => {
+    if (closed || !directOpen || source === "direct") return false;
+    if (!useWebStore.getState().piRoutingBySessionKey[`${deviceId}:${sessionId}`]) return false;
+    source = "direct";
+    closeRelay();
+    handlers.onOpen();
+    return true;
+  };
+
+  const startDirect = () => {
+    if (closed || unsubscribeDirect) return;
+    unsubscribeDirect = subscribeDirectEventStream(deviceId, {
+      onOpen: () => {
+        if (closed) return;
+        directOpen = true;
+        // 路由信息已就绪时立刻接管中继；否则等第一条可翻译的事件。
+        maybeTakeOver();
+      },
+      onEvent: (data) => {
+        if (closed) return;
+        const translated = translatePiDirectEvent(deviceId, data);
+        if (!translated) return;
+        if ("reset" in translated) {
+          // Pi runtime 重启：让调用方修复，并重建直接订阅以获得新的游标边界。
+          handlers.onError();
+          restartDirect();
+          return;
+        }
+        maybeTakeOver();
+        if (translated.event === "pi") handlers.onChat(translated.data);
+        else handlers.onApproval(translated.data);
+      },
+      onUnavailable: () => {
+        directOpen = false;
+        if (closed || source !== "direct") return;
+        source = "relay";
+        handlers.onError();
+        startRelay();
+      },
+      onActivity: () => {},
+    }, "pi");
+  };
+
+  function restartDirect() {
+    unsubscribeDirect?.();
+    unsubscribeDirect = undefined;
+    directOpen = false;
+    startDirect();
+  }
+
+  const backendKind = useWebStore.getState().devices.find((device) => device.id === deviceId)?.backendKind;
+  // 中继是初始来源，保证 WebRTC 建立期间没有事件缺口；直连订阅同时建立，
+  // 就绪后接管。后端不支持 Pi 时不建立直连订阅。
+  startRelay();
+  if (supportsPi(backendKind)) startDirect();
+
+  return () => {
+    closed = true;
+    closeRelay();
+    unsubscribeDirect?.();
+    unsubscribeDirect = undefined;
+  };
+}

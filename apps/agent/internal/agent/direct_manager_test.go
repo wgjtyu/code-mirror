@@ -454,7 +454,7 @@ func TestDirectPiRequestValidation(t *testing.T) {
 
 func TestDirectPeerRenewOnlyExtends(t *testing.T) {
 	manager := newDirectTestManager("device", nil)
-	peer := &directPeer{manager: manager, leaseID: "lease", expires: time.Now().Add(time.Minute), requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]struct{}), eventQueue: make(chan queuedDirectEvent, directEventQueue)}
+	peer := &directPeer{manager: manager, leaseID: "lease", expires: time.Now().Add(time.Minute), requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]protocol.RouteTarget), eventCancels: make(map[protocol.RouteTarget]context.CancelFunc), eventQueue: make(chan queuedDirectEvent, directEventQueue)}
 	current := peer.expires
 	// A duplicate or earlier deadline must never shorten a lease.
 	for _, earlier := range []time.Time{current, current.Add(-time.Minute), {}} {
@@ -509,7 +509,7 @@ func TestDirectCancelAndPeerCleanup(t *testing.T) {
 	}
 	manager := newDirectTestManager("device", nil)
 	ctx, cancel := context.WithCancel(context.Background())
-	peer := &directPeer{manager: manager, leaseID: "lease", expires: time.Now().Add(time.Minute), pc: pc, ctx: ctx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]struct{}), eventQueue: make(chan queuedDirectEvent, directEventQueue), fast: make(chan struct{}, 8), heavy: make(chan struct{}, 1)}
+	peer := &directPeer{manager: manager, leaseID: "lease", expires: time.Now().Add(time.Minute), pc: pc, ctx: ctx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]protocol.RouteTarget), eventCancels: make(map[protocol.RouteTarget]context.CancelFunc), eventQueue: make(chan queuedDirectEvent, directEventQueue), fast: make(chan struct{}, 8), heavy: make(chan struct{}, 1)}
 	manager.peers[peer.leaseID] = peer
 	canceled := make(chan struct{})
 	var cancelOnce sync.Once
@@ -533,7 +533,7 @@ func TestDirectPeerExpires(t *testing.T) {
 	}
 	manager := newDirectTestManager("device", nil)
 	ctx, cancel := context.WithCancel(context.Background())
-	peer := &directPeer{manager: manager, leaseID: "expiring", expires: time.Now().Add(10 * time.Millisecond), pc: pc, ctx: ctx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]struct{}), eventQueue: make(chan queuedDirectEvent, directEventQueue), fast: make(chan struct{}, 8), heavy: make(chan struct{}, 1)}
+	peer := &directPeer{manager: manager, leaseID: "expiring", expires: time.Now().Add(10 * time.Millisecond), pc: pc, ctx: ctx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]protocol.RouteTarget), eventCancels: make(map[protocol.RouteTarget]context.CancelFunc), eventQueue: make(chan queuedDirectEvent, directEventQueue), fast: make(chan struct{}, 8), heavy: make(chan struct{}, 1)}
 	manager.peers[peer.leaseID] = peer
 	peer.mu.Lock()
 	peer.timer = time.AfterFunc(time.Until(peer.expires), peer.close)
@@ -544,6 +544,73 @@ func TestDirectPeerExpires(t *testing.T) {
 	}
 	if directPeerPresent(manager, peer.leaseID) {
 		t.Fatal("expired peer was retained")
+	}
+}
+
+// TestDirectPeerSubscriptionPerTarget 验证同一租约上 Pi 与 OpenCode 的事件
+// 订阅可以并存，且帧只投递给对应 target 的订阅者（ADR-0098）。
+func TestDirectPeerSubscriptionPerTarget(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	peer := &directPeer{
+		ctx:          ctx,
+		subscribers:  make(map[string]protocol.RouteTarget),
+		eventCancels: make(map[protocol.RouteTarget]context.CancelFunc),
+		eventQueue:   make(chan queuedDirectEvent, directEventQueue),
+	}
+	piCanceled := false
+	opencodeCanceled := false
+	if !peer.registerSubscription("sub_pi", protocol.RouteTargetPi, func() { piCanceled = true }) {
+		t.Fatal("pi subscription was rejected")
+	}
+	if !peer.registerSubscription("sub_oc", protocol.RouteTargetOpencode, func() { opencodeCanceled = true }) {
+		t.Fatal("opencode subscription was rejected alongside pi")
+	}
+	if peer.registerSubscription("sub_pi_dup", protocol.RouteTargetPi, func() {}) {
+		t.Fatal("a second subscription for the same target was accepted")
+	}
+
+	if err := peer.enqueueEvent(protocol.RouteTargetPi, protocol.Envelope{Event: "pi"}); err != nil {
+		t.Fatalf("enqueue pi event: %v", err)
+	}
+	if err := peer.enqueueEvent(protocol.RouteTargetOpencode, protocol.Envelope{Event: "message.updated"}); err != nil {
+		t.Fatalf("enqueue opencode event: %v", err)
+	}
+	subscriptionFor := map[string]string{}
+	for i := 0; i < 2; i++ {
+		event, ok := peer.nextEvent()
+		if !ok {
+			t.Fatal("event queue closed early")
+		}
+		subscriptionFor[event.Event] = event.SubscriptionID
+	}
+	if subscriptionFor["pi"] != "sub_pi" {
+		t.Fatalf("pi event delivered to %q, want sub_pi", subscriptionFor["pi"])
+	}
+	if subscriptionFor["message.updated"] != "sub_oc" {
+		t.Fatalf("opencode event delivered to %q, want sub_oc", subscriptionFor["message.updated"])
+	}
+
+	// 取消 Pi 订阅不得影响 OpenCode 流；只有同一 target 的最后一个订阅
+	// 消失时才取消上游。
+	if target, unsubscribe := peer.dropSubscription("sub_pi"); target != protocol.RouteTargetPi || unsubscribe == nil {
+		t.Fatalf("drop pi subscription = (%q, %v), want pi with a cancel func", target, unsubscribe)
+	} else {
+		unsubscribe()
+	}
+	if !piCanceled {
+		t.Fatal("pi subscription cancel was not invoked")
+	}
+	if opencodeCanceled {
+		t.Fatal("dropping pi also canceled the opencode subscription")
+	}
+	if _, unsubscribe := peer.dropSubscription("sub_oc"); unsubscribe == nil {
+		t.Fatal("dropping the last opencode subscription returned no cancel func")
+	} else {
+		unsubscribe()
+	}
+	if !opencodeCanceled {
+		t.Fatal("opencode subscription cancel was not invoked")
 	}
 }
 

@@ -127,6 +127,9 @@ export function purgeDeviceState<T extends StateRecord>(
     ...(state.piFallbackRuntimeStatusByProjectKey !== undefined
       ? { piFallbackRuntimeStatusByProjectKey: removeDeviceKeys(state.piFallbackRuntimeStatusByProjectKey) }
       : {}),
+    ...(state.piRoutingBySessionKey !== undefined
+      ? { piRoutingBySessionKey: removeDeviceKeys(state.piRoutingBySessionKey) }
+      : {}),
     ...(state.piAccountStatusDeviceIds !== undefined
       ? { piAccountStatusDeviceIds: array(state.piAccountStatusDeviceIds).filter((id) => id !== deviceId) }
       : {}),

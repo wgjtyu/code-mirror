@@ -113,7 +113,7 @@ func TestBackendRouterDirectRenewsPeerDeadline(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	peer := &directPeer{manager: router.direct, leaseID: "lease_renew", expires: time.Now().Add(time.Minute), pc: pc, ctx: ctx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]struct{}), eventQueue: make(chan queuedDirectEvent, directEventQueue)}
+	peer := &directPeer{manager: router.direct, leaseID: "lease_renew", expires: time.Now().Add(time.Minute), pc: pc, ctx: ctx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]protocol.RouteTarget), eventCancels: make(map[protocol.RouteTarget]context.CancelFunc), eventQueue: make(chan queuedDirectEvent, directEventQueue)}
 	router.direct.peers[peer.leaseID] = peer
 	defer peer.close()
 
