@@ -369,7 +369,8 @@ func TestDirectRequestValidationWritable(t *testing.T) {
 		{ID: 4, Target: protocol.RouteTargetOpencode, Method: http.MethodPost, Path: "/session/ses_1/abort"},
 		{ID: 5, Target: protocol.RouteTargetOpencode, Method: http.MethodPost, Path: "/session/ses_1/permissions/per_1", Body: json.RawMessage(`{"response":"once"}`)},
 		{ID: 6, Target: protocol.RouteTargetOpencode, Method: http.MethodPost, Path: "/cm/restart"},
-		{ID: 7, Target: protocol.RouteTargetPi, Method: http.MethodPost, Path: protocol.PiCodingAgentPath, Body: json.RawMessage(`{"operation":"chat.history","sessionId":"pis_1"}`)},
+		{ID: 7, Target: protocol.RouteTargetPi, Method: http.MethodPost, Path: protocol.PiCodingAgentPath, ProjectPath: "/work/app", ProjectID: "proj_1", Body: json.RawMessage(`{"operation":"chat.history","cwd":"/work/app","nativeId":"native_1"}`)},
+		{ID: 8, Target: protocol.RouteTargetPi, Method: http.MethodPost, Path: protocol.PiCodingAgentPath, ProjectPath: "/work/app", ProjectID: "proj_1", Body: json.RawMessage(`{"operation":"approval.respond","cwd":"/work/app","nativeId":"native_1","approvalId":"pia_1","decision":"once"}`)},
 	}
 	for _, request := range allowed {
 		if !validDirectRequest(request, false) {
@@ -393,23 +394,61 @@ func TestDirectRequestValidationWritable(t *testing.T) {
 	}
 }
 
-func TestDirectPiReadLeaseRejectsMutatingOperation(t *testing.T) {
-	operation := func(body string) bool {
-		return validDirectRequest(protocol.DirectControlMessage{ID: 1, Target: protocol.RouteTargetPi, Method: http.MethodPost, Path: protocol.PiCodingAgentPath, Body: json.RawMessage(body)}, true)
+// TestDirectPiRequestValidation 校验直连 Pi 命令：操作集、命令形状、以及信封
+// 与命令的路由一致性（ADR-0097）。
+func TestDirectPiRequestValidation(t *testing.T) {
+	base := func(body string, readOnly bool) protocol.DirectControlMessage {
+		return protocol.DirectControlMessage{ID: 1, Target: protocol.RouteTargetPi, Method: http.MethodPost, Path: protocol.PiCodingAgentPath, ProjectPath: "/work/app", ProjectID: "proj_1", Body: json.RawMessage(body)}
 	}
-	if !operation(`{"operation":"chat.history","sessionId":"pis_1"}`) {
+	valid := func(body string, readOnly bool) bool { return validDirectRequest(base(body, readOnly), readOnly) }
+
+	// 只读租约只放行读集合。
+	if !valid(`{"operation":"chat.history","cwd":"/work/app","nativeId":"native_1"}`, true) {
 		t.Fatal("a read-only lease rejected a read operation")
 	}
+	if !valid(`{"operation":"approval.list","cwd":"/work/app","nativeId":"native_1"}`, true) {
+		t.Fatal("a read-only lease rejected approval.list")
+	}
+	// 写集合在只读租约下拒绝。
 	for _, body := range []string{
-		`{"operation":"chat.prompt","sessionId":"pis_1","prompt":"hi"}`,
-		`{"operation":"session.create"}`,
-		`{"operation":"approval.respond"}`,
+		`{"operation":"model.set","cwd":"/work/app","nativeId":"native_1","providerId":"p","modelId":"m"}`,
+		`{"operation":"approval.respond","cwd":"/work/app","nativeId":"native_1","approvalId":"pia_1","decision":"once"}`,
+		`{"operation":"approval.clear","cwd":"/work/app","nativeId":"native_1"}`,
+	} {
+		if valid(body, true) {
+			t.Fatalf("a read-only lease accepted %s", body)
+		}
+	}
+	// 目录同步和提示提交留在中继；畸形命令两种租约都拒绝。
+	for _, body := range []string{
+		`{"operation":"session.list","cwd":"/work/app"}`,
+		`{"operation":"session.get","cwd":"/work/app","nativeId":"native_1"}`,
+		`{"operation":"session.create","cwd":"/work/app"}`,
+		`{"operation":"chat.prompt","cwd":"/work/app","nativeId":"native_1","prompt":"hi"}`,
+		`{"operation":"chat.cancel","cwd":"/work/app","nativeId":"native_1"}`,
+		`{"operation":"session.name.regenerate","cwd":"/work/app","nativeId":"native_1"}`,
 		`{}`,
 		`not json`,
 	} {
-		if operation(body) {
+		if valid(body, true) {
 			t.Fatalf("a read-only lease accepted %s", body)
 		}
+		if valid(body, false) {
+			t.Fatalf("a writable lease accepted a relay-only or malformed command %s", body)
+		}
+	}
+	// 写集合在可写租约下放行。
+	if !valid(`{"operation":"model.set","cwd":"/work/app","nativeId":"native_1","providerId":"p","modelId":"m"}`, false) {
+		t.Fatal("a writable lease rejected model.set")
+	}
+	// 信封路由必须与命令一致：缺 projectId、cwd 不匹配都会被拒绝。
+	mismatch := protocol.DirectControlMessage{ID: 1, Target: protocol.RouteTargetPi, Method: http.MethodPost, Path: protocol.PiCodingAgentPath, ProjectPath: "/other", ProjectID: "proj_1", Body: json.RawMessage(`{"operation":"chat.history","cwd":"/work/app","nativeId":"native_1"}`)}
+	if validDirectRequest(mismatch, false) {
+		t.Fatal("a mismatched project path crossed directly")
+	}
+	noProject := protocol.DirectControlMessage{ID: 1, Target: protocol.RouteTargetPi, Method: http.MethodPost, Path: protocol.PiCodingAgentPath, ProjectPath: "/work/app", Body: json.RawMessage(`{"operation":"chat.history","cwd":"/work/app","nativeId":"native_1"}`)}
+	if validDirectRequest(noProject, false) {
+		t.Fatal("a command without a project id crossed directly")
 	}
 }
 

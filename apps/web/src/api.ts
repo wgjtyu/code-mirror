@@ -1,6 +1,7 @@
 import { decodeCompressedValues } from "./compressedValue";
-import { DirectTransportUnavailableError, closeAllDirectTransports, closeDirectTransport, directTransportLevel, isEligibleDirectRequest, tryDirectOpencode } from "./directTransport";
+import { DirectTransportUnavailableError, closeAllDirectTransports, closeDirectTransport, directTransportLevel, isEligibleDirectRequest, tryDirectOpencode, tryDirectPi, type DirectLevel, type DirectPayload } from "./directTransport";
 import { parsePiApprovalList } from "./piApproval";
+import { useWebStore } from "./store";
 
 export type BackendKind = "opencode" | "pi" | "hybrid";
 
@@ -1352,6 +1353,8 @@ export type PiProject = {
   title: string;
   accessRole: ResourceAccessRole;
   updatedAt?: string;
+  // directory 是项目工作目录（cwd）。浏览器用它给直连请求路由（ADR-0097）。
+  directory?: string;
 };
 
 export type PiSession = {
@@ -1365,6 +1368,11 @@ export type PiSession = {
   modifiedAt?: string;
   persisted: boolean;
   active: boolean;
+  // nativeId/directory 是直连路由信息：会话的原生 id 和真实工作目录（cwd），
+  // 与 Cloud 响应里的字段同名（ADR-0097）。深链接还没拿到它们之前，同一条
+  // 操作会走中继。
+  nativeId?: string;
+  directory?: string;
 };
 
 export function piProjectWorkspaceKey(projectId: string): string {
@@ -1485,6 +1493,29 @@ async function piCodingAgentSend<T>(
   request: PiCodingAgentRequest,
   options: RequestSignalOptions = {},
 ): Promise<T> {
+  // 会话级 Pi 操作优先走直连：浏览器用会话的原生路由信息自己构造 Agent 命令，
+  // Cloud 需要观察的操作和缺少路由信息的会话继续走中继（ADR-0097）。
+  if ("sessionId" in request) {
+    const store = useWebStore.getState();
+    const routing = store.piRoutingBySessionKey[`${deviceId}:${request.sessionId}`];
+    const direct = routing ? piDirectAgentCommand(request, directTransportLevel(deviceId), routing) : null;
+    if (direct) {
+      try {
+        const response = await tryDirectPi(deviceId, direct.payload, options.signal);
+        if (response) {
+          if (!response.ok && hasDirectFallbackHeader(response.headers)) throw new DirectTransportUnavailableError("direct request rejected");
+          if (!response.ok) throw new RequestError(response.error || `coding-agent returned ${response.status}`, response.status || 500, typeof response.error === "string" ? response.error : undefined);
+          // 中继会把响应里的原生会话 id 改写成公开 id（approval.list/history），
+          // 直连响应要在这里做同样的翻译，浏览器解析器才能通过校验。
+          return translateDirectPiBody(response.body, routing.nativeId, request.sessionId) as T;
+        }
+      } catch (error) {
+        if (isAbortError(error) || options.signal?.aborted) throw new AbortError();
+        if (error instanceof RequestError) throw error;
+        if (!directReplayAllowed(direct.isRead, error)) throw error;
+      }
+    }
+  }
   const response = await withAbortError(
     fetch(`/api/devices/${deviceId}/coding-agent`, {
       method: 'POST',
@@ -1532,7 +1563,10 @@ export async function listPiSessions(
     { operation: 'session.list', projectId },
     options,
   );
-  return data.sessions ?? [];
+  const sessions = data.sessions ?? [];
+  // 目录同步响应同时更新直连路由表（ADR-0097）。
+  useWebStore.getState().rememberPiRouting(deviceId, sessions);
+  return sessions;
 }
 
 export async function createPiSession(
@@ -1546,6 +1580,7 @@ export async function createPiSession(
     { operation: 'session.create', projectId, title },
     options,
   );
+  useWebStore.getState().rememberPiRouting(deviceId, [data.session]);
   return data.session;
 }
 
@@ -1559,6 +1594,7 @@ export async function getPiSession(
     { operation: 'session.get', sessionId },
     options,
   );
+  useWebStore.getState().rememberPiRouting(deviceId, [data.session]);
   return data.session;
 }
 
@@ -1593,6 +1629,53 @@ export async function listPiChatHistory(deviceId: string, sessionId: string, opt
 
 export function piEventsURL(deviceId: string, sessionId: string): string {
   return `/api/devices/${encodeURIComponent(deviceId)}/coding-agent/events?sessionId=${encodeURIComponent(sessionId)}`;
+}
+
+// Pi 直连操作集合：Cloud 需要观察或落表的操作留在中继（目录同步、完成通知，
+// ADR-0097）。Agent 侧会再校验一次，这里只是本地预筛。
+const PI_DIRECT_READ_OPERATIONS = new Set(["chat.history", "model.list", "approval.list", "approval.history"]);
+const PI_DIRECT_WRITE_OPERATIONS = new Set(["model.set", "approval.respond", "approval.clear"]);
+
+// piDirectAgentCommand 把一条公开 Pi 请求换成 Agent 命令（cwd + nativeId），
+// 供直连数据面使用。目录同步、提示提交和名称再生成始终走中继；缺少路由信息
+// 的会话（例如还没水合的深链接）也走中继。返回 null 表示该请求不走直连。
+function piDirectAgentCommand(request: PiCodingAgentRequest, level: DirectLevel, routing: { nativeId: string; directory: string; projectId: string }): { payload: DirectPayload; isRead: boolean } | null {
+  const operation = request.operation;
+  const isRead = PI_DIRECT_READ_OPERATIONS.has(operation);
+  if (!isRead && !(level !== "readOnly" && PI_DIRECT_WRITE_OPERATIONS.has(operation))) return null;
+  const cmd: Record<string, unknown> = { operation, cwd: routing.directory, nativeId: routing.nativeId };
+  switch (operation) {
+    case "model.set":
+      cmd.providerId = request.providerId;
+      cmd.modelId = request.modelId;
+      cmd.thinkingLevel = request.thinkingLevel;
+      break;
+    case "approval.respond":
+      cmd.approvalId = request.approvalId;
+      cmd.decision = request.decision;
+      break;
+    case "approval.history":
+      cmd.offset = request.offset;
+      cmd.limit = request.limit;
+      break;
+  }
+  // Agent 的 scope 校验要求信封携带 projectId，且 projectPath 与 cwd 一致。
+  return { payload: { method: "POST", path: "/cm/coding-agent", projectPath: routing.directory, projectID: routing.projectId, body: cmd }, isRead };
+}
+
+// translateDirectPiBody 把直连响应里的原生会话 id 翻译回公开 id。中继上由
+// Cloud 做同样的改写（approval.list/history），这里只触碰 sessionId 字段。
+function translateDirectPiBody<T>(body: T, nativeId: string, sessionId: string): T {
+  const walk = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(walk);
+    if (value && typeof value === "object") {
+      const next: Record<string, unknown> = {};
+      for (const [key, item] of Object.entries(value)) next[key] = key === "sessionId" && item === nativeId ? sessionId : walk(item);
+      return next;
+    }
+    return value;
+  };
+  return walk(body) as T;
 }
 
 export async function promptPiChat(deviceId: string, sessionId: string, prompt: string, options: RequestSignalOptions = {}): Promise<void> {

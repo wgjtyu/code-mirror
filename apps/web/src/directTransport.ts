@@ -69,6 +69,7 @@ export type DirectPayload = {
   path: string;
   query?: string;
   projectPath?: string;
+  projectID?: string;
   body?: unknown;
   headers?: Record<string, string>;
 };
@@ -359,6 +360,7 @@ class Transport {
             path: payload.path,
             query: payload.query,
             projectPath: payload.projectPath,
+            projectID: payload.projectID,
             body: payload.body,
             headers: payload.headers,
             timeoutMs: REQUEST_TIMEOUT_MS,
@@ -828,9 +830,14 @@ export async function tryDirectOpencode(deviceId: string, payload: DirectPayload
   return transport.request("opencode", payload, signal);
 }
 
-// Pi 流量现在全部留在中继上：Cloud 把公开的 Pi 会话标识翻译成原生 id 和 cwd，
-// 浏览器手里没有这两个值，所以 Pi 请求无法在 Agent 侧直接完成（ADR-0094）。
-// 数据通道已经能携带 target，等 Cloud 能下发路由信息后再启用。
+// tryDirectPi 把一条已构造好的 Pi Agent 命令（cwd + nativeId）送到直连数据面。
+// 返回 null 表示当前连接不可用，调用方必须回退到中继（ADR-0097）。
+export async function tryDirectPi(deviceId: string, payload: DirectPayload, signal?: AbortSignal): Promise<DirectEnvelope | null> {
+  const transport = get(deviceId);
+  if (!isEligibleDirectRequest("pi", payload, transport.level)) return null;
+  if (transport.state !== "ready") return null;
+  return transport.request("pi", payload, signal);
+}
 
 export function closeDirectTransport(deviceId: string) { const transport = transports.get(deviceId); if (transport) { transport.close(); transports.delete(deviceId); } }
 export function closeAllDirectTransports() { for (const id of [...transports.keys()]) closeDirectTransport(id); }
@@ -839,14 +846,34 @@ export function directTransportLevel(deviceId: string): DirectLevel { return tra
 
 const DIRECT_OPENCODE_READ_PATHS = new Set(["/global/health", "/cm/models", "/cm/model-limits", "/agent", "/config", "/command", "/lsp", "/mcp", "/path", "/permission", "/question", "/vcs", "/vcs/diff", "/file/status", "/file", "/file/content", "/session/status"]);
 
+// Pi 直连操作集合。Agent 会再校验一次，这里是本地预筛（与
+// protocol.PiDirectReadOperations / PiDirectWriteOperations 一致，ADR-0097）。
+const PI_DIRECT_READ_OPERATIONS = new Set(["chat.history", "model.list", "approval.list", "approval.history"]);
+const PI_DIRECT_WRITE_OPERATIONS = new Set(["model.set", "approval.respond", "approval.clear"]);
+
 // isEligibleDirectRequest 判断一条请求能否走直连。它镜像 Agent 侧的
 // protocol.IsAllowedDirectRequest：只读租约只放行读，且 Cloud 必须自己处理或
 // 观察的写入始终留给中继（ADR-0028、ADR-0094）。
 export function isEligibleDirectRequest(target: DirectTarget, payload: DirectPayload, level: DirectLevel): boolean {
+  if (target === "pi") return isEligibleDirectPiRequest(payload, level);
   if (target !== "opencode" || !canonicalDirectPayload(payload)) return false;
   if (payload.method === "GET") return isEligibleDirectReadPath(payload.path);
   if (level === "readOnly") return false;
   return isEligibleDirectWritePath(payload.method, payload.path);
+}
+
+// isEligibleDirectPiRequest 校验直连 Pi 命令的形状：操作必须在直连允许集内，
+// 必须带 cwd、nativeId 和项目 id，projectPath 必须与 cwd 一致（Agent 的 scope
+// 校验会再做一次）。
+function isEligibleDirectPiRequest(payload: DirectPayload, level: DirectLevel): boolean {
+  if (payload.method !== "POST" || payload.path !== "/cm/coding-agent") return false;
+  if (typeof payload.projectID !== "string" || payload.projectID === "") return false;
+  const cmd = payload.body as { operation?: unknown; cwd?: unknown; nativeId?: unknown } | undefined;
+  if (!cmd || typeof cmd.operation !== "string") return false;
+  if (!PI_DIRECT_READ_OPERATIONS.has(cmd.operation) && !(level !== "readOnly" && PI_DIRECT_WRITE_OPERATIONS.has(cmd.operation))) return false;
+  if (typeof cmd.cwd !== "string" || cmd.cwd === "" || payload.projectPath !== cmd.cwd) return false;
+  if (typeof cmd.nativeId !== "string" || cmd.nativeId === "" || cmd.nativeId.length > 256) return false;
+  return true;
 }
 
 // canonicalDirectPayload 拒绝非规范路径、带正文的读请求和超过单帧上限的正文。

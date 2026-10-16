@@ -35,7 +35,7 @@ func TestDirectConfigDisabledAndNoStore(t *testing.T) {
 	}
 }
 
-func TestDirectDisabledForPiOnlyDevice(t *testing.T) {
+func TestDirectEnabledForPiOnlyDevice(t *testing.T) {
 	server := newDirectTestServerWithSettings(t, Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
 	cookie := login(t, server)
 	device := createDeviceForTestBackend(t, server, cookie, "pi-box", "pi").Device
@@ -45,13 +45,13 @@ func TestDirectDisabledForPiOnlyDevice(t *testing.T) {
 		t.Fatalf("config = %d: %s", recorder.Code, recorder.Body.String())
 	}
 	var response directConfigResponse
-	// Pi traffic keeps crossing Cloud, so a Pi-only device has no direct use.
-	// See ADR-0094.
-	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil || response.Enabled {
+	// Session-scoped Pi operations cross directly now (ADR-0097), so a Pi-only
+	// device builds a connection like any other device.
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil || !response.Enabled || len(response.STUNURLs) != 1 {
 		t.Fatalf("pi direct config = %#v, %v", response, err)
 	}
-	if len(response.STUNURLs) != 1 {
-		t.Fatalf("the operator's STUN list is still reported = %#v", response)
+	if response.ReadOnly {
+		t.Fatal("device owner must receive a writable direct level")
 	}
 }
 

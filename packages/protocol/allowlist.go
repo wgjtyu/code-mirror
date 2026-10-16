@@ -178,6 +178,39 @@ func IsPiReadOperation(operation string) bool {
 	return ok
 }
 
+// PiDirectReadOperations is the subset of the Pi read operations that a direct
+// request may carry. Catalog operations stay on the relay because Cloud
+// persists or reconciles its session and project rows from their responses
+// (ADR-0028, ADR-0097).
+var PiDirectReadOperations = map[string]struct{}{
+	PiOpChatHistory:     {},
+	PiOpModelList:       {},
+	PiOpApprovalList:    {},
+	PiOpApprovalHistory: {},
+}
+
+// PiDirectWriteOperations is the subset of the Pi write operations that a
+// writable direct lease may carry. Everything Cloud must observe or persist
+// (session lifecycle, prompt start and cancel) stays on the relay (ADR-0097).
+var PiDirectWriteOperations = map[string]struct{}{
+	PiOpModelSet:        {},
+	PiOpApprovalRespond: {},
+	PiOpApprovalClear:   {},
+}
+
+// IsAllowedDirectPiOperation reports whether a Pi operation may cross the
+// direct data plane at the given lease level.
+func IsAllowedDirectPiOperation(operation string, readOnly bool) bool {
+	if _, ok := PiDirectReadOperations[operation]; ok {
+		return true
+	}
+	if readOnly {
+		return false
+	}
+	_, ok := PiDirectWriteOperations[operation]
+	return ok
+}
+
 func canonicalDirectPath(value string) bool {
 	if value == "" || !strings.HasPrefix(value, "/") || strings.ContainsAny(value, "\\?#%") || strings.Contains(value, "//") || pathutil.Clean(value) != value {
 		return false

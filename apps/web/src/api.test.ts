@@ -26,6 +26,10 @@ import {
   rotateDeviceCredentials,
   supportsOpenCode,
   supportsPi,
+  listPiApprovals,
+  listPiChatHistory,
+  listPiSessions,
+  respondPiApproval,
   updateSessionPreference,
   upsertPushSubscription,
   clearNotifications,
@@ -36,13 +40,155 @@ import {
   notificationEventsURL,
   opencodeControlEventsWSURL,
 } from "./api";
+import { closeAllDirectTransports, directTransportState, warmDirectTransport } from "./directTransport";
+import { useWebStore } from "./store";
 
 const gzipJSONContentType = "application/x-code-mirror-gzip-json";
 
+// directTestChannel 是一个最小的 DataChannel 假实现，用于直连 Pi 请求测试。
+class DirectTestChannel {
+  readyState: RTCDataChannelState = "open";
+  binaryType: BinaryType = "arraybuffer";
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  onclose: ((event: Event) => void) | null = null;
+  sent: string[] = [];
+  send(value: string) { this.sent.push(value); }
+  close() { this.readyState = "closed"; }
+}
+class DirectTestPeer {
+  localDescription: RTCSessionDescription | null = { type: "offer", sdp: "offer" } as RTCSessionDescription;
+  iceGatheringState: RTCIceGatheringState = "complete";
+  connectionState: RTCPeerConnectionState = "connected";
+  onicegatheringstatechange: ((event: Event) => void) | null = null;
+  onconnectionstatechange: ((event: Event) => void) | null = null;
+  channel = new DirectTestChannel();
+  createDataChannel = vi.fn(() => this.channel);
+  createOffer = vi.fn(async () => ({ type: "offer" as RTCSdpType, sdp: "offer" }));
+  setLocalDescription = vi.fn(async () => undefined);
+  setRemoteDescription = vi.fn(async () => undefined);
+  close = vi.fn();
+  addEventListener = vi.fn();
+  removeEventListener = vi.fn();
+}
+
+async function warmDirectPeer(peer: DirectTestPeer, fetchMock: ReturnType<typeof vi.fn>, deviceId = "dev_1") {
+  vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+  vi.stubGlobal("fetch", fetchMock);
+  fetchMock.mockImplementation(async (url: string) => url.endsWith("/config")
+    ? new Response(JSON.stringify({ enabled: true, stunUrls: [], readOnly: false }))
+    : url.endsWith("/offer")
+      ? new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }))
+      : new Response(JSON.stringify({ ok: true })));
+  warmDirectTransport(deviceId);
+  await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+  peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+  await vi.waitFor(() => expect(directTransportState(deviceId)).toBe("ready"));
+}
+
 afterEach(() => {
+  closeAllDirectTransports();
+  useWebStore.setState({ piRoutingBySessionKey: {} });
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+describe("pi coding-agent over the direct data plane", () => {
+  it("routes a session-scoped operation over the channel with the native command", async () => {
+    const fetchMock = vi.fn();
+    useWebStore.getState().rememberPiRouting("dev_1", [{ id: "pis_1", nativeId: "native_1", directory: "/work/app", projectId: "proj_1" }]);
+    const peer = new DirectTestPeer();
+    await warmDirectPeer(peer, fetchMock);
+
+    const request = listPiChatHistory("dev_1", "pis_1");
+    await vi.waitFor(() => expect(peer.channel.sent).toHaveLength(1));
+    const sent = JSON.parse(peer.channel.sent[0]);
+    expect(sent).toMatchObject({
+      type: "request",
+      target: "pi",
+      method: "POST",
+      path: "/cm/coding-agent",
+      projectPath: "/work/app",
+      projectID: "proj_1",
+      body: { operation: "chat.history", cwd: "/work/app", nativeId: "native_1" },
+    });
+    const response = await gzipEnvelope({ id: String(sent.id), ok: true, status: 200, body: { messages: [], status: "idle", cursor: { epoch: "abcdefghijklmnop", sequence: 0 } } });
+    peer.channel.onmessage?.({ data: response } as MessageEvent);
+    await expect(request).resolves.toEqual({ messages: [], status: "idle", cursor: { epoch: "abcdefghijklmnop", sequence: 0 } });
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain("/api/devices/dev_1/coding-agent");
+  });
+
+  it("translates native session ids in direct approval responses", async () => {
+    const fetchMock = vi.fn();
+    useWebStore.getState().rememberPiRouting("dev_1", [{ id: "pis_1", nativeId: "native_1", directory: "/work/app", projectId: "proj_1" }]);
+    const peer = new DirectTestPeer();
+    await warmDirectPeer(peer, fetchMock);
+
+    const request = listPiApprovals("dev_1", "pis_1");
+    await vi.waitFor(() => expect(peer.channel.sent).toHaveLength(1));
+    const sent = JSON.parse(peer.channel.sent[0]);
+    // 侧车响应里的 sessionId 是原生 id，中继上由 Cloud 改写，这里由浏览器翻译。
+    const response = await gzipEnvelope({
+      id: String(sent.id),
+      ok: true,
+      status: 200,
+      body: { approvals: [{ id: "pia_read_1", sessionId: "native_1", tool: "read", path: "/work/app/a.txt", createdAt: "2026-10-16T01:00:00Z" }], cursor: { epoch: "abcdefghijklmnop", sequence: 0 } },
+    });
+    peer.channel.onmessage?.({ data: response } as MessageEvent);
+    await expect(request).resolves.toEqual({ approvals: [expect.objectContaining({ id: "pia_read_1", sessionId: "pis_1" })], cursor: { epoch: "abcdefghijklmnop", sequence: 0 } });
+  });
+
+  it("keeps catalog operations and unrouted sessions on the relay", async () => {
+    const fetchMock = vi.fn(async (url: string) => url.endsWith("/coding-agent")
+      ? new Response(JSON.stringify({ sessions: [] }))
+      : new Response(JSON.stringify({ enabled: true, stunUrls: [], readOnly: false })));
+    const peer = new DirectTestPeer();
+    await warmDirectPeer(peer, fetchMock);
+
+    // session.list 没有 sessionId，永远走中继。
+    await expect(listPiSessions("dev_1", "proj_1")).resolves.toEqual([]);
+    // 路由表里没有的会话也走中继。
+    await expect(listPiChatHistory("dev_1", "pis_unknown")).resolves.toEqual({ ok: true });
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/coding-agent"))).toHaveLength(2);
+    expect(peer.channel.sent).toHaveLength(0);
+  });
+
+  it("does not replay a pi write after an ambiguous direct failure", async () => {
+    const fetchMock = vi.fn();
+    useWebStore.getState().rememberPiRouting("dev_1", [{ id: "pis_1", nativeId: "native_1", directory: "/work/app", projectId: "proj_1" }]);
+    const peer = new DirectTestPeer();
+    await warmDirectPeer(peer, fetchMock);
+
+    vi.useFakeTimers();
+    const request = respondPiApproval("dev_1", "pis_1", "pitr_1", "once");
+    const failed = expect(request).rejects.toMatchObject({ name: "DirectTransportUnavailableError", attempted: true });
+    await vi.advanceTimersByTimeAsync(240_000);
+    await failed;
+    vi.useRealTimers();
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain("/api/devices/dev_1/coding-agent");
+  });
+
+  it("populates the routing table from catalog responses", async () => {
+    const session = { id: "pis_1", deviceId: "dev_1", projectId: "proj_1", accessRole: "operator", messageCount: 0, persisted: true, active: true, nativeId: "native_1", directory: "/work/app" };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/coding-agent")
+      ? new Response(JSON.stringify({ sessions: [session] }))
+      : new Response(JSON.stringify({ ok: true }))));
+    await expect(listPiSessions("dev_1", "proj_1")).resolves.toEqual([session]);
+    expect(useWebStore.getState().piRoutingBySessionKey["dev_1:pis_1"]).toEqual({ nativeId: "native_1", directory: "/work/app", projectId: "proj_1" });
+  });
+});
+
+async function gzipEnvelope(value: unknown) {
+  const stream = new ReadableStream<BufferSource>({ start(controller) { controller.enqueue(new TextEncoder().encode(JSON.stringify(value))); controller.close(); } }).pipeThrough(new CompressionStream("gzip"));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  const frame = new Uint8Array(20 + bytes.length);
+  const view = new DataView(frame.buffer);
+  frame[0] = 1; frame[1] = 1; frame[2] = 1;
+  view.setBigUint64(4, BigInt((value as { id: string }).id ? Number((value as { id: string }).id) : 0), false);
+  view.setUint32(12, 0, false); view.setUint32(16, bytes.length, false);
+  frame.set(bytes, 20);
+  return frame.buffer;
+}
 
 describe("opencode api", () => {
   const descriptor = {

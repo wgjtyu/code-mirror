@@ -184,6 +184,12 @@ type publicPiSession struct {
 	ModifiedAt   string `json:"modifiedAt,omitempty"`
 	Persisted    bool   `json:"persisted"`
 	Active       bool   `json:"active"`
+	// NativeID and Directory are the routing values the Browser needs to reach
+	// this session over the direct data plane. They carry no secret: the native
+	// id is a random sidecar identifier and the directory is device-visible
+	// information (ADR-0097).
+	NativeID  string `json:"nativeId"`
+	Directory string `json:"directory"`
 }
 
 func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request) {
@@ -1208,6 +1214,9 @@ func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user
 		DeviceID   string `json:"deviceId"`
 		AccessRole string `json:"accessRole"`
 		UpdatedAt  string `json:"updatedAt,omitempty"`
+		// Directory is the project working directory. The Browser uses it to
+		// route session-scoped operations over the direct data plane (ADR-0097).
+		Directory string `json:"directory"`
 	}
 	type validatedProject struct {
 		public pub
@@ -1261,7 +1270,7 @@ func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user
 		validated = append(validated, validatedProject{
 			public: pub{
 				ID: resolvedID, Title: piProjectTitle(cwd), DeviceID: deviceID,
-				UpdatedAt: updatedAt,
+				UpdatedAt: updatedAt, Directory: cwd,
 			},
 			cwd: cwd,
 		})
@@ -1788,6 +1797,8 @@ func toPublicSession(meta *piSessionRow) publicPiSession {
 		ModifiedAt:   meta.ModifiedAt.Format(time.RFC3339Nano),
 		Persisted:    meta.Persisted,
 		Active:       meta.Active,
+		NativeID:     meta.NativeID,
+		Directory:    meta.Cwd,
 	}
 }
 

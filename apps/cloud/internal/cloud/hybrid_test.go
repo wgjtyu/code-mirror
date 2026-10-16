@@ -979,13 +979,12 @@ func TestProjectListPreservesSeededPiProjectID(t *testing.T) {
 	if ownerRec.Code != http.StatusOK {
 		t.Fatalf("owner project.list status = %d, want 200 (body: %s)", ownerRec.Code, ownerRec.Body.String())
 	}
-	if strings.Contains(ownerRec.Body.String(), dir) || strings.Contains(ownerRec.Body.String(), `"cwd"`) {
-		t.Fatalf("owner project.list leaked workspace path: %s", ownerRec.Body.String())
-	}
+	// 原生路由信息现在公开：directory 就是项目工作目录（ADR-0097）。
 	var ownerResp struct {
 		Projects []struct {
 			ID        string `json:"id"`
 			UpdatedAt string `json:"updatedAt"`
+			Directory string `json:"directory"`
 		} `json:"projects"`
 	}
 	if err := json.NewDecoder(ownerRec.Body).Decode(&ownerResp); err != nil {
@@ -999,6 +998,9 @@ func TestProjectListPreservesSeededPiProjectID(t *testing.T) {
 	}
 	if ownerResp.Projects[0].UpdatedAt == "" {
 		t.Fatalf("owner project.list omitted project modified time: %+v", ownerResp.Projects[0])
+	}
+	if ownerResp.Projects[0].Directory != dir {
+		t.Fatalf("owner project.list directory = %q, want %q", ownerResp.Projects[0].Directory, dir)
 	}
 
 	recentRec := httptest.NewRecorder()
@@ -1072,14 +1074,17 @@ func TestProjectListPreservesSeededPiProjectID(t *testing.T) {
 	if createRec.Code != http.StatusOK {
 		t.Fatalf("owner session.create status = %d, want 200 (body: %s)", createRec.Code, createRec.Body.String())
 	}
-	if strings.Contains(createRec.Body.String(), dir) || strings.Contains(createRec.Body.String(), `"cwd"`) {
-		t.Fatalf("owner session.create leaked workspace path: %s", createRec.Body.String())
+	// 路由信息公开（ADR-0097），但原生命令字段名 cwd 不应出现。
+	if strings.Contains(createRec.Body.String(), `"cwd"`) {
+		t.Fatalf("owner session.create leaked the raw agent field name: %s", createRec.Body.String())
 	}
 	var createResp struct {
 		Session struct {
 			ID        string `json:"id"`
 			ProjectID string `json:"projectId"`
 			Title     string `json:"title"`
+			NativeID  string `json:"nativeId"`
+			Directory string `json:"directory"`
 		} `json:"session"`
 	}
 	if err := json.NewDecoder(createRec.Body).Decode(&createResp); err != nil {
@@ -1093,6 +1098,9 @@ func TestProjectListPreservesSeededPiProjectID(t *testing.T) {
 	}
 	if createResp.Session.Title != "Preserved Pi Session" {
 		t.Fatalf("owner session.create returned title = %q, want 'Preserved Pi Session'", createResp.Session.Title)
+	}
+	if createResp.Session.NativeID != nativeID || createResp.Session.Directory != dir {
+		t.Fatalf("owner session.create routing = (%q, %q), want (%q, %q)", createResp.Session.NativeID, createResp.Session.Directory, nativeID, dir)
 	}
 
 	// The session must be persisted with the preserved project linkage.

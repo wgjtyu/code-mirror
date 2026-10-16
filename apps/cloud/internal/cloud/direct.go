@@ -225,9 +225,8 @@ func (s *Server) handleDirectConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "direct_unavailable", "direct mode is unavailable")
 		return
 	}
-	// 目前只有 OpenCode 流量能走直连（Pi 路由需要 Cloud 翻译原生会话 id，见
-	// ADR-0094），所以 Pi 专用设备不建立连接：省下一个空转的 peer 和租约。
-	enabled := len(stunURLs) > 0 && protocol.SupportsOpencode(s.devices.backendKind(deviceID))
+	// Pi 现在也能走直连（ADR-0097），所以任何有后端能力的设备都可以建立连接。
+	enabled := len(stunURLs) > 0
 	// The level is device-scoped, so it is answered once at config time and
 	// re-decided at every renewal. See ADR-0094.
 	writeJSON(w, http.StatusOK, directConfigResponse{Enabled: enabled, STUNURLs: stunURLs, ReadOnly: !s.canAccessDevice(user, deviceID, resourceRoleOperator)})
@@ -243,12 +242,6 @@ func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
 	if !s.canAccessDevice(user, deviceID, resourceRoleViewer) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
-		return
-	}
-	// Direct currently serves OpenCode traffic only, so a Pi-only device has no
-	// use for a lease and must not spend a peer on one (ADR-0094).
-	if !protocol.SupportsOpencode(s.devices.backendKind(deviceID)) {
-		writeError(w, http.StatusNotImplemented, "direct_not_supported", "direct mode is not supported for pi-only devices")
 		return
 	}
 	stunURLs, err := s.directSettings.stunURLs()

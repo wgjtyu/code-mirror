@@ -254,7 +254,9 @@ func writeFrame(ws *websocket.Conn, env protocol.Envelope) error {
 func assertNoLeak(t *testing.T, body interface{ String() string }) {
 	t.Helper()
 	s := body.String()
-	for _, leak := range []string{"nativeId", `"cwd"`, "/opt/cm-root", "firstMessage", ".jsonl", "allMessagesText"} {
+	// nativeId 与 directory 现在是公开路由信息（ADR-0097），不再算泄露。
+	// 消息内容与原生命令字段名仍然是秘密。
+	for _, leak := range []string{"firstMessage", ".jsonl", "allMessagesText", `"cwd"`} {
 		if strings.Contains(s, leak) {
 			t.Fatalf("response body leaks %q: %s", leak, s)
 		}

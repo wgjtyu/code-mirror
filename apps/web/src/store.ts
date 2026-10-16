@@ -185,6 +185,9 @@ type WebState = {
   activeProjectPath: string;
   sessions: Session[];
   sessionsByProjectKey: Record<string, Session[]>;
+  // Pi 会话的直连路由表：`${deviceId}:${sessionId}` -> 原生 id、真实工作目录和
+  // Cloud 项目 id。中继响应（session.list/get/create）是唯一写入源（ADR-0097）。
+  piRoutingBySessionKey: Record<string, { nativeId: string; directory: string; projectId: string }>;
   selectedSessionIdByProjectKey: Record<string, string>;
   hasOlderSessionsByProjectKey: Record<string, boolean>;
   sessionProjectIndex: Record<string, SessionProjectInfo>;
@@ -247,6 +250,7 @@ type WebState = {
   setProjectPath: (value: string) => void;
   setActiveProjectPath: (value: string) => void;
   setSessions: (value: Updater<Session[]>) => void;
+  rememberPiRouting: (deviceId: string, sessions: Array<{ id: string; nativeId?: string; directory?: string; projectId?: string }>) => void;
   setProjectSessionCache: (
     projectKey: string,
     sessions: Session[],
@@ -440,6 +444,7 @@ export const useWebStore = create<WebState>()(
       activeProjectPath: "",
       sessions: [],
       sessionsByProjectKey: {},
+      piRoutingBySessionKey: {},
       selectedSessionIdByProjectKey: {},
       hasOlderSessionsByProjectKey: {},
       sessionProjectIndex: {},
@@ -500,6 +505,16 @@ export const useWebStore = create<WebState>()(
             safeArray(applyUpdater(value, state.sessions)),
           ),
         })),
+      rememberPiRouting: (deviceId, sessions) =>
+        set((state) => {
+          const next = { ...state.piRoutingBySessionKey };
+          for (const session of sessions) {
+            if (session.nativeId && session.directory && session.projectId) {
+              next[`${deviceId}:${session.id}`] = { nativeId: session.nativeId, directory: session.directory, projectId: session.projectId };
+            }
+          }
+          return { piRoutingBySessionKey: next };
+        }),
       setProjectSessionCache: (
         projectKey,
         sessions,

@@ -326,6 +326,10 @@ export function purgeSessionState<T extends StateRecord>(
       state.messageNextCursorBySessionKey,
     ),
     todosBySessionKey: removeKey(state.todosBySessionKey),
+    // Pi 直连路由表使用同一个 `${deviceId}:${sessionId}` 键（ADR-0097）。
+    ...(state.piRoutingBySessionKey !== undefined
+      ? { piRoutingBySessionKey: removeKey(state.piRoutingBySessionKey) }
+      : {}),
     olderMessagesAvailableBySessionId: removeSessionId(
       state.olderMessagesAvailableBySessionId,
     ),

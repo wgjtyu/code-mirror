@@ -366,32 +366,40 @@ func directBackendResponse(response protocol.Envelope, err error) protocol.Envel
 
 // validDirectRequest 使用与中继相同的 allowlist 校验直连请求，因此直连通道
 // 不会比中继更宽（ADR-0094）。只读租约只放行读请求；Pi 用操作枚举而不是
-// REST 路径，所以它的只读判断要解码 body。
+// REST 路径，所以它的校验要解码命令（ADR-0097）。
 func validDirectRequest(control protocol.DirectControlMessage, readOnly bool) bool {
 	if control.ID == 0 || !protocol.IsAllowedDirectRequest(control.Target, control.Method, control.Path, readOnly) {
 		return false
 	}
+	if control.Target == protocol.RouteTargetPi {
+		return validDirectPiRequest(control, readOnly)
+	}
 	if !readOnly {
 		return true
 	}
-	switch control.Target {
-	case protocol.RouteTargetPi:
-		return protocol.IsPiReadOperation(directPiOperation(control.Body))
-	default:
-		// 只读请求不接受 body：直连读取保持无正文，与中继上的 GET 语义一致。
-		return len(bytes.TrimSpace(control.Body)) == 0
-	}
+	// 只读请求不接受 body：直连读取保持无正文，与中继上的 GET 语义一致。
+	return len(bytes.TrimSpace(control.Body)) == 0
 }
 
-// directPiOperation 提取 Pi coding-agent 请求的操作名。
-func directPiOperation(body json.RawMessage) string {
-	var command struct {
-		Operation string `json:"operation"`
+// validDirectPiRequest 校验直连 Pi 命令：操作必须在直连允许集内（Cloud 需要
+// 观察的操作留在中继，ADR-0097），且命令体必须是一个严格的合法命令，cwd 和
+// envelope 的 projectPath 必须与命令一致。这样 Agent 收到直连请求时和收到
+// Cloud 中继请求时看到的是同一种输入。
+func validDirectPiRequest(control protocol.DirectControlMessage, readOnly bool) bool {
+	if len(control.Body) == 0 || len(control.Body) > maxDirectControlBody || hasDuplicateJSONKeys(control.Body) {
+		return false
 	}
-	if len(body) == 0 || json.Unmarshal(body, &command) != nil {
-		return ""
+	var cmd protocol.PiAgentCommand
+	if decodeJSONExact(&cmd, control.Body) != nil || cmd.Validate() != nil {
+		return false
 	}
-	return command.Operation
+	if !protocol.IsAllowedDirectPiOperation(cmd.Operation, readOnly) {
+		return false
+	}
+	if control.ProjectPath == "" || control.ProjectPath != cmd.Cwd || control.ProjectID == "" {
+		return false
+	}
+	return true
 }
 
 func directTimeout(value int64) time.Duration {
