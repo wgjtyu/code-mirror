@@ -9,7 +9,7 @@ import type { Readable, Writable } from 'node:stream'
 
 const sepAlt = sep === '/' ? '\\' : '/'
 
-export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v10'
+export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v11'
 export const EXPECTED_SDK_VERSION = '0.84.1'
 export const EXPECTED_SDK_PACKAGE = '@earendil-works/pi-coding-agent'
 // MAX_LINE_BYTES bounds an input line read from stdin. It mirrors the Go side's
@@ -28,6 +28,10 @@ const MAX_TOOL_FILE_BYTES = 4 << 20
 const MAX_TOOL_TRANSCRIPT_BYTES = 128 << 10
 const MAX_CHAT_HISTORY_MESSAGES = 1000
 const MAX_CHAT_HISTORY_SOURCE_RECORDS = 4000
+// Context usage bounds mirror the Go protocol package so an out-of-range SDK
+// value is dropped instead of failing relay validation.
+const MAX_CONTEXT_WINDOW_TOKENS = 1 << 24
+const MAX_CONTEXT_TOKENS = 1 << 26
 const MAX_MESSAGE_CONTENT_PARTS = 128
 export const MAX_MODELS = 4096
 export const MAX_PROVIDER_ID_BYTES = 128
@@ -142,6 +146,7 @@ interface AgentSessionRuntimeLike {
     state?: { messages?: unknown[]; streamingMessage?: unknown }
     subscribe?(listener: (event: { type: string }) => void): () => void
     model?: unknown
+    getContextUsage?(): { tokens: number | null; contextWindow: number; percent: number | null } | undefined
     thinkingLevel?: PiThinkingLevel
     modelRuntime?: {
       getAvailableSnapshot(): readonly unknown[]
@@ -255,6 +260,36 @@ interface ChatSnapshot {
     messages: PiChatMessage[]
     status: 'busy' | 'idle'
     sequence: number
+    contextUsage: PiContextUsageSnapshot | null
+}
+
+// PiContextUsageSnapshot is the public context-usage shape. tokens is null when
+// the SDK cannot estimate it (e.g. right after compaction).
+export interface PiContextUsageSnapshot {
+    tokens: number | null
+    contextWindow: number
+}
+
+// normalizeContextUsage turns an SDK ContextUsage value into the public shape.
+// Out-of-range values become null (unknown) instead of failing relay validation.
+function normalizeContextUsage(value: { tokens: number | null; contextWindow: number; percent: number | null } | undefined): PiContextUsageSnapshot | null {
+    if (!value) return null
+    const contextWindow = value.contextWindow
+    if (!Number.isSafeInteger(contextWindow) || contextWindow <= 0 || contextWindow > MAX_CONTEXT_WINDOW_TOKENS) return null
+    const tokens = value.tokens
+    if (tokens === null || tokens === undefined) return { tokens: null, contextWindow }
+    if (!Number.isSafeInteger(tokens) || tokens < 0 || tokens > MAX_CONTEXT_TOKENS) return null
+    return { tokens, contextWindow }
+}
+
+// readContextUsage reads usage from a live runtime; an SDK failure means unknown.
+function readContextUsage(session: AgentSessionRuntimeLike['session'] | undefined): PiContextUsageSnapshot | null {
+    if (!session) return null
+    try {
+        return normalizeContextUsage(session.getContextUsage?.())
+    } catch {
+        return null
+    }
 }
 
 export function activeKey(cwd: string, nativeId: string): string {
@@ -1317,13 +1352,16 @@ export class SidecarSessionCatalog {
         const partial = entry.chatRun ? state?.streamingMessage : undefined
         const messages = normalizeTextMessages(source, entry.cwd, source.at(-1) !== partial ? partial : undefined)
         const status = entry.chatRun ? 'busy' : 'idle'
+        // Context usage is snapshot metadata: it must not move the chat cursor,
+        // so it stays out of the fingerprint.
+        const contextUsage = readContextUsage(entry.runtime.session)
         // Capture content and revision synchronously; never reserve a cursor for queued work.
         const fingerprint = createHash('sha256').update(JSON.stringify({ messages, status })).digest('hex')
         const key = activeKey(params.cwd, params.sessionId)
         const previous = this.chatRevisions.get(key)
         const sequence = previous?.fingerprint === fingerprint ? previous.sequence : (previous?.sequence ?? 0) + 1
         this.chatRevisions.set(key, { fingerprint, sequence })
-        return { messages, status, sequence }
+        return { messages, status, sequence, contextUsage }
     }
 
   async refreshExternallyModifiedSessions(): Promise<Array<{ sessionId: string; cwd: string }>> {
@@ -2321,10 +2359,10 @@ export class PiBridge {
             if (!current()) return
             update.dirty = false
             try {
-                const { messages, status, sequence } = await this.catalog.chatHistory({ sessionId, cwd })
-                let frame: Frame = { kind: 'event', event: 'pi', body: { type: 'chat.replaced', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages } }
+                const { messages, status, sequence, contextUsage } = await this.catalog.chatHistory({ sessionId, cwd })
+                let frame: Frame = { kind: 'event', event: 'pi', body: { type: 'chat.replaced', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages, contextUsage } }
                 if (Buffer.byteLength(JSON.stringify(frame), 'utf8') > 256 << 10) {
-                    frame = { kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages: [] } }
+                    frame = { kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages: [], contextUsage } }
                 }
                 if (!current()) return
                 await this.writeEvent(frame)
@@ -2335,8 +2373,9 @@ export class PiBridge {
                 // follow-up snapshot.
                 update.dirty = false
                 const sequence = this.catalog.invalidateChatSnapshot(cwd, sessionId)
-                const status = this.catalog.activeEntry(cwd, sessionId)?.chatRun ? 'busy' : 'idle'
-                await this.writeEvent({ kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages: [] } })
+                const entry = this.catalog.activeEntry(cwd, sessionId)
+                const status = entry?.chatRun ? 'busy' : 'idle'
+                await this.writeEvent({ kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages: [], contextUsage: readContextUsage(entry?.runtime.session) } })
             }
             this.queueStatusIndexReplacement()
         }).catch(() => {

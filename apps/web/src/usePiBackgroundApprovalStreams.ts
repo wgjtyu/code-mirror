@@ -138,7 +138,7 @@ export function usePiBackgroundApprovalStreams({
               chatQueued = true;
               return;
           }
-          const committed = commitPiChatSnapshot(trustedUserId, deviceId, sessionId, { ...history.cursor, status: history.status, messages: history.messages }, { request });
+          const committed = commitPiChatSnapshot(trustedUserId, deviceId, sessionId, { ...history.cursor, status: history.status, messages: history.messages, contextUsage: history.contextUsage }, { request });
           const boundary = getPiChatCursor(trustedUserId, deviceId, sessionId);
           if (!boundary || (!committed && history.cursor.epoch !== boundary.epoch)
               || (chatRequired && (requiredAtStart !== chatRequired || (boundary.epoch === chatRequired.epoch

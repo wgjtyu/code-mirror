@@ -503,6 +503,30 @@ test('bridge chat operations use prompt preflight and abort the chat runtime', a
   assert.equal(aborted, 1)
 })
 
+test('chat history reports Pi context usage and drops out-of-range values', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const manager = makeManager()
+  let usage: { tokens: number | null; contextWindow: number; percent: number | null } | undefined = { tokens: 150, contextWindow: 1000, percent: 15 }
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async () => ({
+    session: { abort: async () => {}, state: { messages: [] }, getContextUsage: () => usage },
+    dispose: async () => {},
+  }))
+  await catalog.createSession({ cwd: '/work/proj' })
+  assert.deepEqual((await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })).contextUsage, { tokens: 150, contextWindow: 1000 })
+  // 压缩后 token 数未知，窗口仍可展示。
+  usage = { tokens: null, contextWindow: 1000, percent: null }
+  assert.deepEqual((await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })).contextUsage, { tokens: null, contextWindow: 1000 })
+  // 越界的 SDK 值不能被中继校验拒绝整个快照，只能降级为未知。
+  usage = { tokens: -5, contextWindow: 1000, percent: null }
+  assert.equal((await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })).contextUsage, null)
+  usage = { tokens: 5, contextWindow: 0, percent: null }
+  assert.equal((await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })).contextUsage, null)
+  usage = undefined
+  assert.equal((await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })).contextUsage, null)
+})
+
 test('canceling prompt acceptance aborts the running chat runtime', async () => {
   const catalog = new SidecarSessionCatalog()
   const manager = makeManager()

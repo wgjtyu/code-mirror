@@ -30,7 +30,7 @@ or newer. Windows devices that use Pi shell tools also need Git for Windows;
 approved `bash` calls run through Git Bash and never fall back to CMD. On first
 use, the Agent installs the pinned Pi SDK with npm in its versioned cache
 directory. No path settings are required. The Agent uses the Code Mirror
-`pi-bridge.v10` protocol and does not invoke Pi's CLI or RPC mode.
+`pi-bridge.v11` protocol and does not invoke Pi's CLI or RPC mode.
 Pi chat credentials stay on the Agent device in the local Pi `auth.json`; only
 literal API keys and OAuth records are accepted. Command-backed credentials are
 rejected, and Cloud never stores chat messages, credentials, or model provider

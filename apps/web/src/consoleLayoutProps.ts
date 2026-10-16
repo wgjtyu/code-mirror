@@ -127,6 +127,7 @@ type UseConsoleLayoutPropsOptions = {
   selectedDevice?: Device;
   selectedDeviceId: string;
   selectedContextUsage: ContextUsage | null;
+  selectedPiContextWindow?: number;
   selectedModelKey: string;
   selectedThinkingLevel?: PiThinkingLevel;
   selectedSession?: Session;
@@ -239,6 +240,7 @@ export function buildConsoleLayoutProps({
   selectedDevice,
   selectedDeviceId,
   selectedContextUsage,
+  selectedPiContextWindow,
   selectedModelKey,
   selectedThinkingLevel,
   selectedSession,
@@ -377,6 +379,7 @@ export function buildConsoleLayoutProps({
       approvalHistory: inboxHistory,
       attachmentsDisabled: piTextOnly || !selectedSessionId || selectedSessionViewOnly || !attachmentsReady,
       contextUsage: selectedContextUsage,
+      piContextWindow: selectedPiContextWindow,
       currentSessionPermissionCount: currentSessionPermissions.length,
       currentSessionQuestionCount: currentSessionQuestions.length,
       deviceId: selectedDeviceId,

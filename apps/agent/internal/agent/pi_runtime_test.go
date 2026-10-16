@@ -153,7 +153,7 @@ func writeScript(t *testing.T, body string) string {
 }
 
 func readyFrame() string {
-	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v10","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":true,"readOnlyTools":true,"workspaceMutationTools":true,"toolApprovals":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v10"}}`
+	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v11","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":true,"readOnlyTools":true,"workspaceMutationTools":true,"toolApprovals":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v11"}}`
 }
 
 func TestFakeBridgeReadyHandshake(t *testing.T) {
@@ -664,7 +664,7 @@ func TestPiRuntimeAcceptsV5WithoutToolCapability(t *testing.T) {
 	}
 }
 
-func TestPiRuntimeAppliesSideOperationLimitsOnlyToV10Bridges(t *testing.T) {
+func TestPiRuntimeAppliesSideOperationLimitsOnlyToV10AndNewerBridges(t *testing.T) {
 	rt, sink, _ := newPiToolTestRuntime(t, t.TempDir(), filepath.Join(t.TempDir(), "state.db"))
 
 	// A v9 bridge does not define limits.set, so nothing is sent.
@@ -680,31 +680,34 @@ func TestPiRuntimeAppliesSideOperationLimitsOnlyToV10Bridges(t *testing.T) {
 	default:
 	}
 
-	// A v10 bridge receives the live reviewer limits and must echo them.
 	if err := rt.SetApprovalReviewer(true, "provider", "model", 60, 6, 12); err != nil {
 		t.Fatal(err)
 	}
-	rt.mu.Lock()
-	rt.caps.ProtocolVersion = piProtocolVersion
-	rt.mu.Unlock()
-	done := make(chan error, 1)
-	go func() { done <- rt.applySideOperationLimits(context.Background()) }()
-	line := nextPiToolLine(t, sink)
-	var request struct {
-		ID        string         `json:"id"`
-		Operation string         `json:"operation"`
-		Params    map[string]any `json:"params"`
-	}
-	if err := json.Unmarshal(line, &request); err != nil || request.ID == "" || request.Operation != piSideOperationLimitsOperation {
-		t.Fatalf("limits request = %s, %v", line, err)
-	}
-	if request.Params["maxConcurrent"] != float64(6) || request.Params["maxQueued"] != float64(12) {
-		t.Fatalf("limits params = %+v", request.Params)
-	}
-	body, _ := json.Marshal(map[string]int{"maxConcurrent": 6, "maxQueued": 12})
-	rt.deliverPending(request.ID, piFrame{Kind: "result", ID: request.ID, Ok: true, Status: http.StatusOK, Body: body}, 1)
-	if err := <-done; err != nil {
-		t.Fatalf("v10 limits apply: %v", err)
+	// v10 and v11 both define limits.set; each must receive the live reviewer
+	// limits and echo them.
+	for _, version := range []string{piContextUsageProtocolVersion, piProtocolVersion} {
+		rt.mu.Lock()
+		rt.caps.ProtocolVersion = version
+		rt.mu.Unlock()
+		done := make(chan error, 1)
+		go func() { done <- rt.applySideOperationLimits(context.Background()) }()
+		line := nextPiToolLine(t, sink)
+		var request struct {
+			ID        string         `json:"id"`
+			Operation string         `json:"operation"`
+			Params    map[string]any `json:"params"`
+		}
+		if err := json.Unmarshal(line, &request); err != nil || request.ID == "" || request.Operation != piSideOperationLimitsOperation {
+			t.Fatalf("%s limits request = %s, %v", version, line, err)
+		}
+		if request.Params["maxConcurrent"] != float64(6) || request.Params["maxQueued"] != float64(12) {
+			t.Fatalf("%s limits params = %+v", version, request.Params)
+		}
+		body, _ := json.Marshal(map[string]int{"maxConcurrent": 6, "maxQueued": 12})
+		rt.deliverPending(request.ID, piFrame{Kind: "result", ID: request.ID, Ok: true, Status: http.StatusOK, Body: body}, 1)
+		if err := <-done; err != nil {
+			t.Fatalf("%s limits apply: %v", version, err)
+		}
 	}
 }
 
@@ -771,7 +774,7 @@ func TestPiRuntimeModelInvocationCapabilityMatchesProtocol(t *testing.T) {
 }
 
 func TestPiRuntimeAcceptsV6WithoutStartupStageFrames(t *testing.T) {
-	legacy := strings.ReplaceAll(readyFrame(), "pi-bridge.v10", "pi-bridge.v6")
+	legacy := strings.ReplaceAll(readyFrame(), piProtocolVersion, piReadOnlyToolsProtocolVersion)
 	legacy = strings.Replace(legacy, `"modelInvocation":true`, `"modelInvocation":false`, 1)
 	legacy = strings.ReplaceAll(legacy, `,"workspaceMutationTools":true,"toolApprovals":true`, "")
 	frame, err := decodeFrameStrict([]byte(legacy))
@@ -2841,6 +2844,44 @@ func TestPiRuntimeGenChannelsConcurrentClose(t *testing.T) {
 	case <-other.doneCh:
 		t.Fatal("distinct generation's channel was closed")
 	default:
+	}
+}
+
+func TestPiSidecarValidatesChatHistoryContextUsage(t *testing.T) {
+	cwd := t.TempDir()
+	rt := newTestRuntime(t, Config{WorkspaceRoots: []string{cwd}})
+	history := func(usage any) []byte {
+		payload := map[string]any{
+			"messages": []protocol.PiChatMessage{{ID: "pim_1", Role: "assistant", Text: "hello", CreatedAt: "2026-09-07T03:00:22.899Z"}},
+			"cursor":   protocol.PiChatCursor{Epoch: "abcdefghijklmnop", Sequence: 1},
+			"status":   "idle",
+		}
+		if usage != nil {
+			payload["contextUsage"] = usage
+		}
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	validTokens := int64(1234)
+	for name, body := range map[string][]byte{
+		"legacy bridge without context usage": history(nil),
+		"valid context usage":                 history(map[string]any{"tokens": validTokens, "contextWindow": 200000}),
+		"unknown tokens":                      history(map[string]any{"tokens": nil, "contextWindow": 200000}),
+	} {
+		if err := rt.validateSidecarResponse(protocol.PiOpChatHistory, cwd, "proj_history", cwd, "native_1", "", "", body); err != nil {
+			t.Fatalf("%s: valid history rejected: %v", name, err)
+		}
+	}
+	for name, body := range map[string][]byte{
+		"zero context window": history(map[string]any{"tokens": validTokens, "contextWindow": 0}),
+		"negative tokens":     history(map[string]any{"tokens": -1, "contextWindow": 200000}),
+	} {
+		if err := rt.validateSidecarResponse(protocol.PiOpChatHistory, cwd, "proj_history", cwd, "native_1", "", "", body); err == nil {
+			t.Fatalf("%s: invalid history accepted", name)
+		}
 	}
 }
 

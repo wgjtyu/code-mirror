@@ -265,6 +265,7 @@ export function App() {
     upsertPendingQuestion,
   } = useAppStoreBindings();
   const pendingPiApprovals = useWebStore((state) => state.pendingPiApprovals);
+  const piContextUsageBySessionKey = useWebStore((state) => state.piContextUsageBySessionKey);
   // 通知列表按条目类型现场拼装时，需要全设备的待处理审批与提问做标签查找。
   const allPendingPermissions = useWebStore((state) => state.pendingPermissions);
   const allPendingQuestions = useWebStore((state) => state.pendingQuestions);
@@ -995,6 +996,7 @@ export function App() {
     modelLimits,
     mySharedProjects,
     mySharedSessions,
+    piContextUsageBySessionKey,
     projectResources,
     recentIdleSessions,
     recentProjects,
@@ -1887,6 +1889,7 @@ export function App() {
     selectedDevice: derived.selectedDevice,
     selectedDeviceId,
     selectedContextUsage: derived.selectedContextUsage,
+    selectedPiContextWindow: derived.selectedPiContextWindow,
     selectedModelKey: piModelSelection && piModels.models.length === 0 ? "" : derived.selectedModelKey,
     selectedThinkingLevel: piModelSelection ? derived.selectedPromptModel?.thinkingLevel : undefined,
     selectedSession: derived.selectedSession,

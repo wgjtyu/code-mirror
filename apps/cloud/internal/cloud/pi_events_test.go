@@ -133,8 +133,16 @@ func TestCanonicalPiChatEventUsesTupleScope(t *testing.T) {
 	}
 	scoped := piReplacementEvent(meta.NativeID, "scoped")
 	scoped.Cwd = meta.Cwd
-	if event, ok := server.canonicalPiEvent(meta, piEventEnvelope("pi", scoped)); !ok || event.SessionID != meta.ID || event.Cwd != "" {
+	scopedTokens := int64(2048)
+	scoped.ContextUsage = &protocol.PiContextUsage{Tokens: &scopedTokens, ContextWindow: 200_000}
+	if event, ok := server.canonicalPiEvent(meta, piEventEnvelope("pi", scoped)); !ok || event.SessionID != meta.ID || event.Cwd != "" || event.ContextUsage == nil || event.ContextUsage.Tokens == nil || *event.ContextUsage.Tokens != scopedTokens {
 		t.Fatalf("tuple-scoped chat event rejected: %#v ok=%t", event, ok)
+	}
+	invalid := piReplacementEvent(meta.NativeID, "invalid")
+	invalid.Cwd = meta.Cwd
+	invalid.ContextUsage = &protocol.PiContextUsage{ContextWindow: 0}
+	if event, ok := server.canonicalPiEvent(meta, piEventEnvelope("pi", invalid)); ok {
+		t.Fatalf("invalid context usage accepted: %#v", event)
 	}
 	envelopeScoped := legacy
 	envelopeScoped.ProjectPath = meta.Cwd

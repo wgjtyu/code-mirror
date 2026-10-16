@@ -1,7 +1,10 @@
-import type { MessageBundle, PiChatMessage, PiToolCall } from "./api";
+import type { MessageBundle, PiChatMessage, PiContextUsage, PiToolCall } from "./api";
 import { truncateText } from "./messageUtils";
 
 const MAX_PI_TOOL_COMMAND_BYTES = 4096;
+// 与 Go 协议包的上限保持一致；越界值视为非法帧。
+const MAX_PI_CONTEXT_WINDOW_TOKENS = 1 << 24;
+const MAX_PI_CONTEXT_TOKENS = 1 << 26;
 
 export type PiEventCursor = { epoch: string; sequence: number };
 export type PiEventMessage = PiChatMessage & { id: string };
@@ -10,6 +13,8 @@ export type PiChatReplacement = PiEventCursor & {
   sessionId: string;
   status: "busy" | "idle";
   messages: PiEventMessage[];
+  // null 表示 bridge 明确报告暂不可知；旧版 bridge 缺省该字段。
+  contextUsage: PiContextUsage | null;
 };
 
 // Pi events are full replacements. Reject malformed or discontinuous frames so
@@ -30,8 +35,24 @@ export function parsePiChatReplacement(data: string): PiChatReplacement | null {
       if (tools === null || (message.role === "user" && (!text || tools !== undefined)) || (message.role === "assistant" && !text && !tools?.length)) return null;
       messages.push({ id: message.id, role: message.role, ...(text ? { text } : {}), ...(tools?.length ? { tools } : {}), createdAt: message.createdAt });
     }
-    return { type: value.type, sessionId: value.sessionId, epoch: value.epoch, sequence: Number(value.sequence), status: value.status, messages };
+    const usage = parsePiContextUsage(value.contextUsage);
+    if (!usage.ok) return null;
+    return { type: value.type, sessionId: value.sessionId, epoch: value.epoch, sequence: Number(value.sequence), status: value.status, messages, contextUsage: usage.usage };
   } catch { return null; }
+}
+
+// parsePiContextUsage 校验可选的 contextUsage 字段。缺失或 null 统一归为
+// "暂不可知"；形状非法时拒绝整帧，让调用方改走 chat.history 修复。
+function parsePiContextUsage(value: unknown): { ok: true; usage: PiContextUsage | null } | { ok: false } {
+  if (value === undefined || value === null) return { ok: true, usage: null };
+  if (typeof value !== "object" || Array.isArray(value)) return { ok: false };
+  const record = value as Record<string, unknown>;
+  const contextWindow = record.contextWindow;
+  if (typeof contextWindow !== "number" || !Number.isSafeInteger(contextWindow) || contextWindow < 1 || contextWindow > MAX_PI_CONTEXT_WINDOW_TOKENS) return { ok: false };
+  if (record.tokens === null || record.tokens === undefined) return { ok: true, usage: { tokens: null, contextWindow } };
+  const tokens = record.tokens;
+  if (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens < 0 || tokens > MAX_PI_CONTEXT_TOKENS) return { ok: false };
+  return { ok: true, usage: { tokens, contextWindow } };
 }
 
 export function reducePiChatReplacement(previous: PiChatReplacement | undefined, next: PiChatReplacement): PiChatReplacement | undefined {

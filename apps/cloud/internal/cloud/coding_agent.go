@@ -1064,6 +1064,12 @@ func respondPiChatHistory(w http.ResponseWriter, body json.RawMessage) error {
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid chat history cursor")
 		return nil
 	}
+	if result.ContextUsage != nil {
+		if err := result.ContextUsage.Validate(); err != nil {
+			writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid chat history context usage")
+			return nil
+		}
+	}
 	if result.Status != "busy" && result.Status != "idle" {
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid chat history status")
 		return nil

@@ -193,6 +193,8 @@ describe("ChatPanel delete action", () => {
     onModelPickerOpen?: () => void;
     selectedModelKey?: string;
     piTextOnly?: boolean;
+    contextUsage?: import("./contextUsage").ContextUsage | null;
+    piContextWindow?: number;
     approvalHistory?: import("./store").InboxHistoryItem[];
     isMobileConsole?: boolean;
   } = {}) {
@@ -211,7 +213,8 @@ describe("ChatPanel delete action", () => {
           canPrintMessage={() => true}
           approvalHistory={overrides.approvalHistory}
           attachmentsDisabled={false}
-          contextUsage={null}
+          contextUsage={overrides.contextUsage ?? null}
+          piContextWindow={overrides.piContextWindow}
           currentSessionPermissionCount={0}
           currentSessionQuestionCount={0}
           deviceId="dev_1"
@@ -336,6 +339,18 @@ describe("ChatPanel delete action", () => {
         fireEvent.focus(count);
         expect(await screen.findByText(/Pi provides a bounded history snapshot/)).toBeInTheDocument();
         expect(screen.queryByText(/0% used/)).not.toBeInTheDocument();
+    });
+
+    it("shows Pi bridge context usage when the bridge reports it", async () => {
+        renderPanel({
+          piTextOnly: true,
+          contextUsage: { used: 1234, limit: 200000, percent: 1 },
+          piContextWindow: 200000,
+        });
+        const context = screen.getByLabelText(/1% used/);
+        fireEvent.focus(context);
+        expect(await screen.findByText(/^1,234 \/ 200K · 1% used$/)).toBeInTheDocument();
+        expect(screen.queryByText(/Pi does not provide context usage/)).not.toBeInTheDocument();
     });
 
     it("retains known OpenCode context usage", () => {

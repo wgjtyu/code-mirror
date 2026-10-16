@@ -63,6 +63,13 @@ const MaxPiEventBytes = 256 << 10
 
 const MaxPiMessageCount = 1 << 30
 
+// Context usage figures are token counts. The bounds are generous so a valid
+// value never fails validation while absurd values still get rejected.
+const (
+	MaxPiContextWindowTokens = 1 << 24
+	MaxPiContextTokens       = 1 << 26
+)
+
 const (
 	PiApprovalIDPrefix         = "pia_"
 	MaxPiApprovalIDBytes       = 128
@@ -468,16 +475,35 @@ func validPiToolNumber(key string, value any) bool {
 	return number >= 0 && number <= maximum && number == float64(int64(number))
 }
 
+// PiContextUsage reports the estimated context occupancy of one Pi session.
+// Tokens is nil when the count is unknown (e.g. right after compaction).
+// Percent is derivable as Tokens/ContextWindow and stays off the wire.
+type PiContextUsage struct {
+	Tokens        *int64 `json:"tokens"`
+	ContextWindow int64  `json:"contextWindow"`
+}
+
+func (u PiContextUsage) Validate() error {
+	if u.ContextWindow < 1 || u.ContextWindow > MaxPiContextWindowTokens {
+		return fmt.Errorf("invalid pi context window")
+	}
+	if u.Tokens != nil && (*u.Tokens < 0 || *u.Tokens > MaxPiContextTokens) {
+		return fmt.Errorf("invalid pi context tokens")
+	}
+	return nil
+}
+
 // PiChatEvent is a bounded, full replacement of one session's text history.
 // Cursor identity is stable only for the lifetime of the sidecar process.
 type PiChatEvent struct {
-	Type      string          `json:"type"`
-	SessionID string          `json:"sessionId"`
-	Cwd       string          `json:"cwd,omitempty"`
-	Epoch     string          `json:"epoch"`
-	Sequence  uint64          `json:"sequence"`
-	Status    string          `json:"status"`
-	Messages  []PiChatMessage `json:"messages"`
+	Type         string          `json:"type"`
+	SessionID    string          `json:"sessionId"`
+	Cwd          string          `json:"cwd,omitempty"`
+	Epoch        string          `json:"epoch"`
+	Sequence     uint64          `json:"sequence"`
+	Status       string          `json:"status"`
+	Messages     []PiChatMessage `json:"messages"`
+	ContextUsage *PiContextUsage `json:"contextUsage,omitempty"`
 }
 
 func (e PiChatEvent) Validate() error {
@@ -492,6 +518,11 @@ func (e PiChatEvent) Validate() error {
 	}
 	if e.Type == "chat.resync" && len(e.Messages) != 0 {
 		return fmt.Errorf("invalid pi chat resync event")
+	}
+	if e.ContextUsage != nil {
+		if err := e.ContextUsage.Validate(); err != nil {
+			return err
+		}
 	}
 	for _, message := range e.Messages {
 		if err := message.Validate(); err != nil {
@@ -1258,9 +1289,10 @@ func (e *PiSessionStatusIndexEvent) UnmarshalJSON(data []byte) error {
 }
 
 type PiChatHistoryResult struct {
-	Messages []PiChatMessage `json:"messages"`
-	Cursor   PiChatCursor    `json:"cursor"`
-	Status   string          `json:"status"`
+	Messages     []PiChatMessage `json:"messages"`
+	Cursor       PiChatCursor    `json:"cursor"`
+	Status       string          `json:"status"`
+	ContextUsage *PiContextUsage `json:"contextUsage"`
 }
 
 type PiChatPromptResult struct {

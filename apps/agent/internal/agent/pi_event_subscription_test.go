@@ -48,10 +48,12 @@ func TestPiSubscribeEventsAcknowledgesAndCleansUp(t *testing.T) {
 		t.Fatal("Pi event subscriber did not receive initial approval index snapshot")
 	}
 
+	tokens := int64(1234)
 	body, _ := json.Marshal(protocol.PiChatEvent{
 		Type: "chat.replaced", SessionID: "native", Cwd: "/work/project", Epoch: "abcdefghijklmnop", Sequence: 1,
-		Status:   "idle",
-		Messages: []protocol.PiChatMessage{{ID: "pim_1", Role: "assistant", Text: "hello", CreatedAt: "2026-01-01T00:00:00Z"}},
+		Status:       "idle",
+		Messages:     []protocol.PiChatMessage{{ID: "pim_1", Role: "assistant", Text: "hello", CreatedAt: "2026-01-01T00:00:00Z"}},
+		ContextUsage: &protocol.PiContextUsage{Tokens: &tokens, ContextWindow: 200_000},
 	})
 	runtime.broadcastEvent(piFrame{Kind: "event", Event: "pi", Body: body}, runtime.procGen)
 	select {

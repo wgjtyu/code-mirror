@@ -42,6 +42,7 @@ export function purgeDeviceState<T extends StateRecord>(
   }
   for (const value of [
     state.messagesBySessionKey,
+    state.piContextUsageBySessionKey,
     state.todosBySessionKey,
     state.messageSyncAnchorBySessionKey,
     state.messageNextCursorBySessionKey,
@@ -140,6 +141,9 @@ export function purgeDeviceState<T extends StateRecord>(
       Object.entries(record(state.sessionProjectIndex)).filter(([, info]) => !isRecord(info) || info.deviceId !== deviceId),
     ),
     messagesBySessionKey: removeDeviceKeys(state.messagesBySessionKey),
+    ...(state.piContextUsageBySessionKey !== undefined
+      ? { piContextUsageBySessionKey: removeDeviceKeys(state.piContextUsageBySessionKey) }
+      : {}),
     messageSyncAnchorBySessionKey: removeDeviceKeys(
       state.messageSyncAnchorBySessionKey,
     ),
@@ -322,6 +326,9 @@ export function purgeSessionState<T extends StateRecord>(
     ),
     sessionProjectIndex: removeSessionProjectIndex(state.sessionProjectIndex),
     messagesBySessionKey: removeKey(state.messagesBySessionKey),
+    ...(state.piContextUsageBySessionKey !== undefined
+      ? { piContextUsageBySessionKey: removeKey(state.piContextUsageBySessionKey) }
+      : {}),
     messageSyncAnchorBySessionKey: removeKey(
       state.messageSyncAnchorBySessionKey,
     ),

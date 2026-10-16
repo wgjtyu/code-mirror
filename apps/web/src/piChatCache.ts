@@ -1,4 +1,4 @@
-import { isValidPiSessionId, supportsPi, type PiChatMessage } from "./api";
+import { isValidPiSessionId, supportsPi, type PiChatMessage, type PiContextUsage } from "./api";
 import { subscribeToIndexedDbPurgeSignals } from "./indexedDbStorage";
 import { piChatMessagesToBundles } from "./piEvent";
 import { sessionKey } from "./sessionKeys";
@@ -69,7 +69,7 @@ export function commitPiChatSnapshot(
     userId: string,
     deviceId: string,
     sessionId: string,
-    snapshot: { epoch: string; sequence: number; status: "busy" | "idle"; messages: PiChatMessage[] },
+    snapshot: { epoch: string; sequence: number; status: "busy" | "idle"; messages: PiChatMessage[]; contextUsage?: PiContextUsage | null },
     options: { request?: ReturnType<typeof capturePiChatRequest>; select?: boolean } = {},
 ): boolean {
     const scope = scopeFor(userId, deviceId, sessionId);
@@ -102,7 +102,8 @@ export function commitPiChatSnapshot(
     const nextCursor = { epoch: snapshot.epoch, sequence: snapshot.sequence, status: snapshot.status };
     scope.cursor = nextCursor;
     // Publish the cursor before Zustand notifies cache subscribers, in the same synchronous commit.
-    useWebStore.getState().setSessionMessageCache(key, messages);
+    // null 或缺失都表示用量未知，删除旧值，避免展示过期数字。
+    useWebStore.getState().setSessionMessageCache(key, messages, snapshot.contextUsage ?? null);
     if (!authorized(userId, deviceId, sessionId) || scopes.get(key) !== scope) return false;
     if (scope.cursor !== nextCursor) {
         select();
@@ -127,8 +128,11 @@ export function prunePiChatScopes(userId: string, allows: (deviceId: string, ses
 }
 
 useWebStore.subscribe((state, previous) => {
-    if (state.currentUserId !== previous.currentUserId) clearPiChatCache();
-    else {
+    if (state.currentUserId !== previous.currentUserId) {
+        clearPiChatCache();
+        // 用量是账号范围内的历史数据，换账号时必须丢弃。
+        useWebStore.setState({ piContextUsageBySessionKey: {} });
+    } else {
         for (const [key, scope] of scopes) {
             if (!authorized(scope.userId, scope.deviceId, scope.sessionId)) scopes.delete(key);
             else if (previous.messagesBySessionKey[key] && !state.messagesBySessionKey[key]) {

@@ -1,10 +1,11 @@
 import { canOperate, effectiveAccessRole, isViewOnly } from "./accessRoles";
-import { CurrentUser, Device, isValidPiSessionId, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
-import { contextUsage } from "./contextUsage";
+import { CurrentUser, Device, isValidPiSessionId, PiContextUsage, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
+import { contextUsage, contextUsageFromPi } from "./contextUsage";
 import { idleProjectActivityTimes, idleProjectPaths } from "./idleProjectPromotion";
 import { sessionHasTerminalError } from "./messageUtils";
 import { modelKey, sessionPromptModel } from "./modelUtils";
 import { activeProjectOpencodeID, isSharedAccessRole, mergeProjectResources, mergeSessionResources } from "./resourceMerging";
+import { sessionKey } from "./sessionKeys";
 import { RecentIdleSession, SelectedModel, SessionProjectInfo } from "./store";
 
 type UseConsoleDerivedDataOptions = {
@@ -16,6 +17,7 @@ type UseConsoleDerivedDataOptions = {
   modelLimits: Parameters<typeof contextUsage>[2];
   mySharedProjects: ProjectResource[];
   mySharedSessions: SessionResource[];
+  piContextUsageBySessionKey: Record<string, PiContextUsage>;
   projectResources: ProjectResource[];
   recentIdleSessions: Record<string, RecentIdleSession>;
   recentProjects: Parameters<typeof mergeProjectResources>[0];
@@ -37,6 +39,7 @@ export function useConsoleDerivedData({
   modelLimits,
   mySharedProjects,
   mySharedSessions,
+  piContextUsageBySessionKey,
   projectResources,
   recentIdleSessions,
   recentProjects,
@@ -95,7 +98,14 @@ export function useConsoleDerivedData({
   const selectedSessionForContext = selectedSession && selectedPromptModel
     ? { ...selectedSession, model: { ...selectedSession.model, providerID: selectedPromptModel.providerID, id: selectedPromptModel.modelID } }
     : selectedSession;
-  const selectedContextUsage = contextUsage(selectedSessionForContext, messages, modelLimits);
+  // Pi 会话的用量来自 bridge 事件；缺少记录时保持徽标“不可用”而不是猜测。
+  const selectedPiContextUsage = isValidPiSessionId(selectedSessionId)
+    ? piContextUsageBySessionKey[sessionKey(selectedDeviceId, selectedSessionId)]
+    : undefined;
+  const selectedContextUsage = isValidPiSessionId(selectedSessionId)
+    ? (selectedPiContextUsage ? contextUsageFromPi(selectedPiContextUsage) : null)
+    : contextUsage(selectedSessionForContext, messages, modelLimits);
+  const selectedPiContextWindow = isValidPiSessionId(selectedSessionId) ? selectedPiContextUsage?.contextWindow : undefined;
   const selectedSessionTerminalError = sessionHasTerminalError(messages) && sessionStatus !== "busy" && sessionStatus !== "retry";
 
   return {
@@ -111,6 +121,7 @@ export function useConsoleDerivedData({
     recentIdleProjectPaths,
     recentIdleSessionIds,
     selectedContextUsage,
+    selectedPiContextWindow,
     selectedDevice,
     selectedModelKey,
     selectedPromptModel,

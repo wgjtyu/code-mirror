@@ -22,8 +22,13 @@ class FakeSDKSession {
     subscriptions = 0
     unsubscriptions = 0
     disposed = 0
+    contextUsage: { tokens: number | null; contextWindow: number; percent: number | null } | undefined = { tokens: 128, contextWindow: 4096, percent: 3.125 }
     resolveRun?: () => void
     rejectRun?: (error: Error) => void
+
+    getContextUsage(): { tokens: number | null; contextWindow: number; percent: number | null } | undefined {
+        return this.contextUsage
+    }
 
     subscribe(listener: (event: { type: string }) => void): () => void {
         this.subscriptions++
@@ -83,6 +88,7 @@ interface ChatEvent {
     sequence: number
     status: 'busy' | 'idle'
     messages: PiChatMessage[]
+    contextUsage: { tokens: number | null; contextWindow: number } | null
 }
 
 async function liveBridge(t: TestContext, options: { sessionFile?: string; onFrame?: (frame: Frame) => void | Promise<void> } = {}) {
@@ -128,6 +134,7 @@ test('SidecarBridge fake SDK publishes coalesced partials before settlement and 
     entry.modifiedAt = '2000-01-01T00:00:00.000Z'
     await prompt()
     await waitFor(() => events().length > 0)
+    assert.deepEqual(events().at(-1)?.contextUsage, { tokens: 128, contextWindow: 4096 })
     let snapshots = 0
     const original = catalog.chatHistory.bind(catalog)
     catalog.chatHistory = async (params) => { snapshots++; return original(params) }

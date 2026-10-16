@@ -1082,23 +1082,28 @@ func TestPiToolReverseFrameStrictness(t *testing.T) {
 	}
 }
 
-func TestPiRuntimeV10V9V8AndV7BrokerCapabilities(t *testing.T) {
-	v10, err := decodeFrameStrict([]byte(readyFrame()))
+func TestPiRuntimeBrokerCapabilitiesByProtocol(t *testing.T) {
+	v11, err := decodeFrameStrict([]byte(readyFrame()))
+	if err != nil || !v11.Capabilities.WorkspaceMutationTools || !v11.Capabilities.ToolApprovals || !v11.Capabilities.ModelInvocation || !newTestRuntime(t, Config{}).validateReadyLocked(v11) {
+		t.Fatalf("v11 capabilities = %#v, %v", v11.Capabilities, err)
+	}
+	v10Raw := strings.ReplaceAll(readyFrame(), piProtocolVersion, piContextUsageProtocolVersion)
+	v10, err := decodeFrameStrict([]byte(v10Raw))
 	if err != nil || !v10.Capabilities.WorkspaceMutationTools || !v10.Capabilities.ToolApprovals || !v10.Capabilities.ModelInvocation || !newTestRuntime(t, Config{}).validateReadyLocked(v10) {
 		t.Fatalf("v10 capabilities = %#v, %v", v10.Capabilities, err)
 	}
-	v9Raw := strings.ReplaceAll(readyFrame(), "pi-bridge.v10", "pi-bridge.v9")
+	v9Raw := strings.ReplaceAll(readyFrame(), piProtocolVersion, piModelInvocationProtocolVersion)
 	v9, err := decodeFrameStrict([]byte(v9Raw))
 	if err != nil || !v9.Capabilities.WorkspaceMutationTools || !v9.Capabilities.ToolApprovals || !v9.Capabilities.ModelInvocation || !newTestRuntime(t, Config{}).validateReadyLocked(v9) {
 		t.Fatalf("v9 capabilities = %#v, %v", v9.Capabilities, err)
 	}
-	v8Raw := strings.ReplaceAll(readyFrame(), "pi-bridge.v10", "pi-bridge.v8")
+	v8Raw := strings.ReplaceAll(readyFrame(), piProtocolVersion, piBrokerProtocolVersion)
 	v8Raw = strings.Replace(v8Raw, `"modelInvocation":true`, `"modelInvocation":false`, 1)
 	v8, err := decodeFrameStrict([]byte(v8Raw))
 	if err != nil || !v8.Capabilities.WorkspaceMutationTools || !v8.Capabilities.ToolApprovals || !newTestRuntime(t, Config{}).validateReadyLocked(v8) {
 		t.Fatalf("v8 capabilities = %#v, %v", v8.Capabilities, err)
 	}
-	v7Raw := strings.ReplaceAll(readyFrame(), "pi-bridge.v10", "pi-bridge.v7")
+	v7Raw := strings.ReplaceAll(readyFrame(), piProtocolVersion, piDiagnosticsProtocolVersion)
 	v7Raw = strings.Replace(v7Raw, `"modelInvocation":true`, `"modelInvocation":false`, 1)
 	v7Raw = strings.ReplaceAll(v7Raw, `,"workspaceMutationTools":true,"toolApprovals":true`, "")
 	v7, err := decodeFrameStrict([]byte(v7Raw))

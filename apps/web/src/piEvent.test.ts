@@ -22,6 +22,26 @@ describe("Pi chat events", () => {
     expect(parsePiChatReplacement(JSON.stringify({ body: { ...resync, messages: [{ id: "pim_1", role: "assistant", text: "no", createdAt: "2026-01-01T00:00:00Z" }] } }))).toBeNull();
   });
 
+  it("reads valid Pi context usage and rejects malformed values", () => {
+    const withUsage = (contextUsage: unknown) => JSON.stringify({ body: { type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [], contextUsage } });
+    expect(parsePiChatReplacement(withUsage({ tokens: 1234, contextWindow: 200000 }))?.contextUsage).toEqual({ tokens: 1234, contextWindow: 200000 });
+    // 压缩后 token 未知时窗口仍可展示。
+    expect(parsePiChatReplacement(withUsage({ tokens: null, contextWindow: 200000 }))?.contextUsage).toEqual({ tokens: null, contextWindow: 200000 });
+    // 旧版 bridge 不带字段。
+    expect(parsePiChatReplacement(frame)?.contextUsage).toBeNull();
+    for (const invalid of [
+      { tokens: 1, contextWindow: 0 },
+      { tokens: -1, contextWindow: 200000 },
+      { tokens: 1.5, contextWindow: 200000 },
+      { tokens: 1, contextWindow: 200000.5 },
+      { tokens: "1", contextWindow: 200000 },
+      [1, 2],
+      "usage",
+    ]) {
+      expect(parsePiChatReplacement(withUsage(invalid))).toBeNull();
+    }
+  });
+
   it("converts read-only tools to standard tool cards", () => {
     const replacement = parsePiChatReplacement(JSON.stringify({ body: {
       type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle",

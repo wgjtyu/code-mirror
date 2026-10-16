@@ -9,6 +9,7 @@ import {
   OpencodeProject,
   PiApproval,
   PiApprovalDecision,
+  PiContextUsage,
   Session,
   Todo,
 } from "./api";
@@ -212,6 +213,7 @@ type WebState = {
   currentUserId: string;
   messages: MessageBundle[];
   messagesBySessionKey: Record<string, MessageBundle[]>;
+  piContextUsageBySessionKey: Record<string, PiContextUsage>;
   messageSyncAnchorBySessionKey: Record<string, string>;
   messageNextCursorBySessionKey: Record<string, string>;
   todosBySessionKey: Record<string, Todo[]>;
@@ -295,6 +297,7 @@ type WebState = {
   setSessionMessageCache: (
     sessionKey: string,
     messages: MessageBundle[],
+    contextUsage?: PiContextUsage | null,
   ) => void;
   setMessageSyncAnchor: (sessionKey: string, anchor: string) => void;
   setSessionMessageNextCursor: (sessionKey: string, cursor: string) => void;
@@ -463,6 +466,7 @@ export const useWebStore = create<WebState>()(
       currentUserId: "",
       messages: [],
       messagesBySessionKey: {},
+      piContextUsageBySessionKey: {},
       messageSyncAnchorBySessionKey: {},
       messageNextCursorBySessionKey: {},
       todosBySessionKey: {},
@@ -823,16 +827,30 @@ export const useWebStore = create<WebState>()(
             ),
           };
         }),
-      setSessionMessageCache: (sessionKey, messages) =>
+      setSessionMessageCache: (sessionKey, messages, contextUsage) =>
         set((state) => {
           if (!sessionKey) return {};
           const nextMessages = canonicalMessageOrder(safeArray(messages)).slice(
             -PERSISTED_MESSAGE_LIMIT,
           );
           void setCachedSessionMessages(sessionKey, nextMessages);
+          const messagesBySessionKey = pruneRecord(
+            { ...state.messagesBySessionKey, [sessionKey]: nextMessages },
+            SESSION_MESSAGE_CACHE_LIMIT,
+          );
+          // contextUsage 未传时不触碰用量；传 null 表示当前未知，删除缓存。
+          if (contextUsage === undefined) {
+            return { messagesBySessionKey };
+          }
+          const piContextUsageBySessionKey = {
+            ...state.piContextUsageBySessionKey,
+          };
+          if (contextUsage) piContextUsageBySessionKey[sessionKey] = contextUsage;
+          else delete piContextUsageBySessionKey[sessionKey];
           return {
-            messagesBySessionKey: pruneRecord(
-              { ...state.messagesBySessionKey, [sessionKey]: nextMessages },
+            messagesBySessionKey,
+            piContextUsageBySessionKey: pruneRecord(
+              piContextUsageBySessionKey,
               SESSION_MESSAGE_CACHE_LIMIT,
             ),
           };
@@ -1595,6 +1613,7 @@ export const useWebStore = create<WebState>()(
           currentUserId: "",
           messages: [],
           messagesBySessionKey: {},
+          piContextUsageBySessionKey: {},
           messageSyncAnchorBySessionKey: {},
           messageNextCursorBySessionKey: {},
           todosBySessionKey: {},
@@ -1753,6 +1772,7 @@ subscribeToIndexedDbPurgeSignals((signal) => {
       return {
         messages: [],
         messagesBySessionKey: {},
+        piContextUsageBySessionKey: {},
         messageSyncAnchorBySessionKey: {},
         messageNextCursorBySessionKey: {},
         todosBySessionKey: {},
@@ -1848,6 +1868,7 @@ async function migratePersistedState(
     ),
     messages: [],
     messagesBySessionKey: {},
+    piContextUsageBySessionKey: {},
     messageSyncAnchorBySessionKey: {},
     messageNextCursorBySessionKey: clearLegacyMessageState
       ? {}

@@ -168,7 +168,7 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
                         if (!current()) return;
                         if (!authorizedSession(deviceId, sessionId) || !latest.current.sessionsAuthoritativelyFetched
                             || !latest.current.projectsAuthoritativelyFetched) throw new Error("Recent authorization changed");
-                        commitPiChatSnapshot(userId, deviceId, sessionId, { ...history.cursor, status: history.status, messages: history.messages }, { request });
+                        commitPiChatSnapshot(userId, deviceId, sessionId, { ...history.cursor, status: history.status, messages: history.messages, contextUsage: history.contextUsage }, { request });
                         if (dirtySessions.get(key) === dirty) dirtySessions.delete(key);
                     } });
                 }

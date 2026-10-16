@@ -2203,7 +2203,7 @@ export function useProjectSessions({
         const history = await listPiChatHistory(requestDeviceId, sessionId, { signal });
         if (!isCurrentMessageRequest(generation, requestDeviceId, requestDirectory, sessionId, signal)) return;
         if (!piRequest || !isPiChatScopeCurrent(piRequest)) return;
-        const committed = commitPiChatSnapshot(piUserId, requestDeviceId, sessionId, { ...history.cursor, status: history.status, messages: history.messages }, { request: piRequest, select: true });
+        const committed = commitPiChatSnapshot(piUserId, requestDeviceId, sessionId, { ...history.cursor, status: history.status, messages: history.messages, contextUsage: history.contextUsage }, { request: piRequest, select: true });
         const cursor = getPiChatCursor(piUserId, requestDeviceId, sessionId);
         if (!committed) {
             if (cursor) setSessionStatus(cursor.status);

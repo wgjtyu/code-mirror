@@ -31,6 +31,20 @@ describe("piChatCache", () => {
         expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_1"][0].parts[0].text).toBe("live");
     });
 
+    it("stores Pi context usage with the snapshot and clears it when unknown", () => {
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", { ...snapshot(2), contextUsage: { tokens: 1234, contextWindow: 200000 } })).toBe(true);
+        expect(useWebStore.getState().piContextUsageBySessionKey["dev_1:pis_1"]).toEqual({ tokens: 1234, contextWindow: 200000 });
+        // 被拒绝的陈旧快照不得改写已有用量。
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", { ...snapshot(1), contextUsage: { tokens: 1, contextWindow: 1000 } })).toBe(false);
+        expect(useWebStore.getState().piContextUsageBySessionKey["dev_1:pis_1"]).toEqual({ tokens: 1234, contextWindow: 200000 });
+        // 显式 null 或旧版 bridge 缺字段都表示未知，删除旧值。
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", { ...snapshot(3), contextUsage: null })).toBe(true);
+        expect(useWebStore.getState().piContextUsageBySessionKey["dev_1:pis_1"]).toBeUndefined();
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", { ...snapshot(4), contextUsage: { tokens: 10, contextWindow: 1000 } })).toBe(true);
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", { ...snapshot(5), contextUsage: { tokens: null, contextWindow: 1000 } })).toBe(true);
+        expect(useWebStore.getState().piContextUsageBySessionKey["dev_1:pis_1"]).toEqual({ tokens: null, contextWindow: 1000 });
+    });
+
     it("rejects late history and restores selected messages to the valid cursor", () => {
         const request = capturePiChatRequest("user-a", "dev_1", "pis_1");
         commitPiChatSnapshot("user-a", "dev_1", "pis_1", snapshot(3));

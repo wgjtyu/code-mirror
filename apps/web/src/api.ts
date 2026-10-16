@@ -1413,7 +1413,9 @@ export type PiToolCall = {
 };
 export type PiChatMessage = { id: string; role: 'user' | 'assistant'; text?: string; tools?: PiToolCall[]; createdAt: string };
 export type PiChatCursor = { epoch: string; sequence: number };
-export type PiChatHistory = { messages: PiChatMessage[]; cursor: PiChatCursor; status: 'busy' | 'idle' };
+// Pi 会话的上下文用量估算。tokens 为 null 表示暂不可知（例如刚压缩后）。
+export type PiContextUsage = { tokens: number | null; contextWindow: number };
+export type PiChatHistory = { messages: PiChatMessage[]; cursor: PiChatCursor; status: 'busy' | 'idle'; contextUsage?: PiContextUsage | null };
 export type PiApproval = {
   id: string;
   sessionId: string;

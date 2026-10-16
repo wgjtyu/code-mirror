@@ -24,6 +24,7 @@ function baseInputs() {
     modelLimits: {},
     mySharedProjects: [],
     mySharedSessions: [],
+    piContextUsageBySessionKey: {},
     projectResources: [],
     recentIdleSessions: {},
     recentProjects: [],
@@ -129,5 +130,31 @@ describe("useConsoleDerivedData Pi access roles", () => {
 
     expect(result.current.selectedModelKey).toBe("");
     expect(result.current.selectedPromptModel).toBeUndefined();
+  });
+});
+
+describe("useConsoleDerivedData Pi context usage", () => {
+  it("maps a stored Pi usage report onto the context badge model", () => {
+    const { result } = renderHook(() => useConsoleDerivedData({
+      ...baseInputs(),
+      devices: [device({ id: "dev_1", backendKind: "pi" })],
+      piContextUsageBySessionKey: { "dev_1:pis_1": { tokens: 1234, contextWindow: 2000 } },
+      selectedSessionId: "pis_1",
+    }));
+
+    expect(result.current.selectedContextUsage).toEqual({ used: 1234, limit: 2000, percent: 62 });
+    expect(result.current.selectedPiContextWindow).toBe(2000);
+  });
+
+  it("keeps the Pi window without usage when tokens are unknown", () => {
+    const { result } = renderHook(() => useConsoleDerivedData({
+      ...baseInputs(),
+      devices: [device({ id: "dev_1", backendKind: "pi" })],
+      piContextUsageBySessionKey: { "dev_1:pis_1": { tokens: null, contextWindow: 2000 } },
+      selectedSessionId: "pis_1",
+    }));
+
+    expect(result.current.selectedContextUsage).toBeNull();
+    expect(result.current.selectedPiContextWindow).toBe(2000);
   });
 });

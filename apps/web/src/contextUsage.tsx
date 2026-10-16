@@ -1,5 +1,5 @@
 import { RingProgress, Stack, Text, Tooltip } from "@mantine/core";
-import { MessageBundle, ModelLimits, Session, TokenUsage } from "./api";
+import { MessageBundle, ModelLimits, PiContextUsage, Session, TokenUsage } from "./api";
 
 export type ContextUsage = {
   used: number;
@@ -51,6 +51,17 @@ export function ContextUsageBadge({
       </span>
     </Tooltip>
   );
+}
+
+// contextUsageFromPi 把 Pi 的上下文用量映射成徽标模型。tokens 未知时返回 null，
+// 调用方只展示上下文窗口。
+export function contextUsageFromPi(usage: PiContextUsage): ContextUsage | null {
+  if (usage.tokens === null) return null;
+  return {
+    used: usage.tokens,
+    limit: usage.contextWindow,
+    percent: usage.contextWindow > 0 ? Math.round((usage.tokens / usage.contextWindow) * 100) : undefined,
+  };
 }
 
 export function contextUsage(session: Session | undefined, messages: MessageBundle[], modelLimits: ModelLimits): ContextUsage | null {

@@ -658,12 +658,13 @@ func (r *PiRuntime) SetApprovalReviewer(enabled bool, providerID, modelID string
 }
 
 // applySideOperationLimits pushes the live side-operation limits to a
-// pi-bridge.v10 sidecar. It is a no-op for a stopped runtime or an older
-// sidecar that does not define limits.set. The exact response is validated so a
-// mismatched sidecar never silently keeps different bounds.
+// pi-bridge.v10-or-newer sidecar. It is a no-op for a stopped runtime or an
+// older sidecar that does not define limits.set. The exact response is
+// validated so a mismatched sidecar never silently keeps different bounds.
 func (r *PiRuntime) applySideOperationLimits(ctx context.Context) error {
 	r.mu.Lock()
-	available := r.state == PiStateReady && r.caps != nil && r.caps.ProtocolVersion == piProtocolVersion
+	supportsLimits := r.caps != nil && (r.caps.ProtocolVersion == piProtocolVersion || r.caps.ProtocolVersion == piContextUsageProtocolVersion)
+	available := r.state == PiStateReady && supportsLimits
 	r.mu.Unlock()
 	if !available {
 		return nil

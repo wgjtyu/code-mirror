@@ -322,6 +322,61 @@ func TestPiChatCursorAndEventValidate(t *testing.T) {
 	}
 }
 
+func TestPiContextUsageValidate(t *testing.T) {
+	tokens := int64(1234)
+	valid := PiContextUsage{Tokens: &tokens, ContextWindow: 200_000}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid context usage rejected: %v", err)
+	}
+	if err := (PiContextUsage{ContextWindow: 200_000}).Validate(); err != nil {
+		t.Fatalf("unknown tokens rejected: %v", err)
+	}
+	negative := int64(-1)
+	oversized := int64(MaxPiContextTokens + 1)
+	for name, usage := range map[string]PiContextUsage{
+		"zero window":      {ContextWindow: 0},
+		"negative window":  {ContextWindow: -1},
+		"oversized window": {ContextWindow: MaxPiContextWindowTokens + 1},
+		"negative tokens":  {Tokens: &negative, ContextWindow: 1000},
+		"oversized tokens": {Tokens: &oversized, ContextWindow: 1000},
+	} {
+		if err := usage.Validate(); err == nil {
+			t.Fatalf("%s: invalid context usage accepted", name)
+		}
+	}
+	event := PiChatEvent{
+		Type: "chat.replaced", SessionID: "native_1", Epoch: "abcdefghijklmnop", Sequence: 1, Status: "idle",
+		ContextUsage: &PiContextUsage{ContextWindow: 200_000},
+	}
+	if err := event.Validate(); err != nil {
+		t.Fatalf("event with context usage rejected: %v", err)
+	}
+	event.ContextUsage = &PiContextUsage{ContextWindow: 0}
+	if err := event.Validate(); err == nil {
+		t.Fatal("event with invalid context usage accepted")
+	}
+}
+
+func TestPiChatHistoryResultContextUsageRoundTrip(t *testing.T) {
+	tokens := int64(42)
+	encoded, err := json.Marshal(PiChatHistoryResult{
+		Messages:     []PiChatMessage{{ID: "pim_1", Role: "assistant", Text: "hello", CreatedAt: testNow}},
+		Cursor:       PiChatCursor{Epoch: "abcdefghijklmnop", Sequence: 1},
+		Status:       "idle",
+		ContextUsage: &PiContextUsage{Tokens: &tokens, ContextWindow: 1000},
+	})
+	if err != nil {
+		t.Fatalf("marshal chat history: %v", err)
+	}
+	var decoded PiChatHistoryResult
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("unmarshal chat history: %v", err)
+	}
+	if decoded.ContextUsage == nil || decoded.ContextUsage.Tokens == nil || *decoded.ContextUsage.Tokens != tokens || decoded.ContextUsage.ContextWindow != 1000 {
+		t.Fatalf("context usage round trip = %#v", decoded.ContextUsage)
+	}
+}
+
 func TestPiSessionStatusIndexIsStrictAndTupleScoped(t *testing.T) {
 	event := PiSessionStatusIndexEvent{
 		Type: PiSessionStatusIndexEventReplaced, Epoch: "abcdefghijklmnop", Sequence: 1,

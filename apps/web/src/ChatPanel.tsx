@@ -58,6 +58,7 @@ export function ChatPanel({
   promptAgent,
   promptInputRef,
   piTextOnly = false,
+  piContextWindow,
   readOnlyNotice,
   selectedSession,
   selectedModelKey,
@@ -116,6 +117,8 @@ export function ChatPanel({
   promptAgent: PromptAgent;
   promptInputRef: RefObject<HTMLTextAreaElement | null>;
   piTextOnly?: boolean;
+  /** Pi bridge 报告的上下文窗口；tokens 未知时徽标仍可展示它。 */
+  piContextWindow?: number;
   readOnlyNotice: string;
   selectedSession?: Session;
   selectedModelKey: string;
@@ -156,8 +159,8 @@ export function ChatPanel({
   const contextUsageBadge = (
     <ContextUsageBadge
       usage={contextUsage}
-      contextWindow={piTextOnly ? selectedModel?.context : undefined}
-      unavailableReason={piTextOnly ? "Pi does not provide context usage" : undefined}
+      contextWindow={piTextOnly ? (piContextWindow ?? selectedModel?.context) : undefined}
+      unavailableReason={piTextOnly && !contextUsage ? (piContextWindow ? "Pi has not reported context tokens yet" : "Pi does not provide context usage") : undefined}
     />
   );
 
