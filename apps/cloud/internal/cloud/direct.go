@@ -542,7 +542,9 @@ func (s *Server) closeDirectLease(lease *directLease, request protocol.DirectClo
 	body, _ := json.Marshal(request)
 	ctx, cancel := context.WithTimeout(context.Background(), directCloseTimeout)
 	defer cancel()
-	response, err := lease.tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectClosePath, Body: body, Target: protocol.RouteTargetOpencode})
+	// 直连控制消息在 Agent 侧要求可信 Cloud 来源，offer 和 renew 都带这个标记；
+	// 漏掉它会让 Agent 返回 403，进而把整条隧道当成关闭失败杀掉。
+	response, err := lease.tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectClosePath, Body: body, CloudOrigin: true, Target: protocol.RouteTargetOpencode})
 	if err != nil || !response.OK || response.Status < http.StatusOK || response.Status >= http.StatusMultipleChoices {
 		lease.tunnel.forceClose()
 	}

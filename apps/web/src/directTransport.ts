@@ -19,6 +19,10 @@ export const DIRECT_MAX_REQUEST_BODY_BYTES = 32 * 1024;
 // 租约续期在剩余寿命过半时发起，因此一条常驻连接每个租约周期只续期一次。
 const RENEW_AT_FRACTION = 0.5;
 const RENEW_MIN_DELAY_MS = 30_000;
+// 与 protocol.MaxDirectLeaseDuration 保持一致。Cloud 默认签发 30 分钟租约，
+// 浏览器在剩余寿命过半时续期（ADR-0094），所以这里不能再用旧的 15 分钟默认值
+// 当上限，否则每条正常应答都会被判为非法。
+const MAX_DIRECT_LEASE_MS = 12 * 60 * 60_000;
 // 与 protocol.MaxDirectSTUNURLs 保持一致。
 export const DIRECT_MAX_STUN_URLS = 8;
 const STUN_PROBE_TIMEOUT_MS = 2_000;
@@ -301,7 +305,7 @@ class Transport {
       if (!this.isCurrent(generation)) return;
       if (typeof answer.leaseId === "string" && answer.leaseId) this.leaseId = answer.leaseId;
       const expiry = Date.parse(answer.expiresAt);
-      if (!this.leaseId || typeof answer.answerSdp !== "string" || !answer.answerSdp || !Number.isFinite(expiry) || expiry <= Date.now() || expiry > Date.now() + 15 * 60_000) {
+      if (!this.leaseId || typeof answer.answerSdp !== "string" || !answer.answerSdp || !Number.isFinite(expiry) || expiry <= Date.now() || expiry > Date.now() + MAX_DIRECT_LEASE_MS) {
         throw new DirectTransportUnavailableError("invalid direct answer");
       }
       this.expiresAt = expiry;

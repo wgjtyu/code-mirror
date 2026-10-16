@@ -189,6 +189,25 @@ describe("direct transport lifecycle", () => {
     expect(peer.close).toHaveBeenCalled();
   });
 
+  // Cloud 默认签发 30 分钟租约（ADR-0094），浏览器必须接受这个长度的应答；
+  // 旧的 15 分钟上限会把每条正常应答判为非法并立刻关闭，造成反复重连。
+  it("accepts a thirty-minute lease answer without closing it", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls.push(String(url));
+      if (url.endsWith("/config")) return new Response(JSON.stringify({ enabled: true, stunUrls: [] }), { status: 200 });
+      if (url.endsWith("/offer")) return new Response(JSON.stringify({ leaseId: "lease_30m", answerSdp: "answer", expiresAt: new Date(Date.now() + 30 * 60_000).toISOString() }), { status: 200 });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }));
+    warmDirectTransport("dev/lease-cap");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev/lease-cap")).toBe("ready"));
+    expect(calls.filter((url) => url.endsWith("/direct/close"))).toHaveLength(0);
+  });
+
   it("rejects an aborted request when closing the channel makes cancel fail", async () => {
     const peer = new MockPeer();
     vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));

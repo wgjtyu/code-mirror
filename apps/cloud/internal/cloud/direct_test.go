@@ -132,6 +132,65 @@ func TestDirectOfferRejectsRelayAndInvalidAgentAnswer(t *testing.T) {
 	}
 }
 
+// TestDirectCloseStampsCloudOriginAndKeepsTunnel 复现回归：Agent 的 handleClose 要求
+// CloudOrigin，而 Cloud 的关闭请求漏了这个标记，导致 Agent 返回 403，Cloud 再把整条
+// 隧道当失败杀掉。测试用与真实 Agent 相同的校验，并要求关闭后隧道仍然存活。
+func TestDirectCloseStampsCloudOriginAndKeepsTunnel(t *testing.T) {
+	server, cookie, device, testServer := newDirectTestServer(t)
+	defer testServer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	closes := make(chan protocol.Envelope, 1)
+	go runDirectTestAgent(t, ctx, testServer.URL, device.Device.ID, device.Token, func(request protocol.Envelope) protocol.Envelope {
+		if !request.CloudOrigin {
+			return protocol.Envelope{OK: false, Status: http.StatusForbidden, Error: "trusted Cloud origin required"}
+		}
+		switch request.Path {
+		case protocol.DirectOfferPath:
+			var offer protocol.DirectOfferRequest
+			if err := json.Unmarshal(request.Body, &offer); err != nil {
+				t.Fatalf("decode offer: %v", err)
+			}
+			body, _ := json.Marshal(protocol.DirectOfferResponse{LeaseID: offer.LeaseID, AnswerSDP: testDirectOfferSDP, ExpiresAt: offer.Scope.ExpiresAt})
+			return protocol.Envelope{OK: true, Status: http.StatusOK, Body: body}
+		case protocol.DirectClosePath:
+			closes <- request
+			return protocol.Envelope{OK: true, Status: http.StatusOK}
+		}
+		return protocol.Envelope{OK: false, Status: http.StatusNotFound, Error: "unexpected request"}
+	})
+	waitForTunnel(t, server, device.Device.ID)
+	tunnel := server.tunnels.get(device.Device.ID)
+	offerBody, _ := json.Marshal(browserDirectOfferRequest{OfferSDP: testDirectOfferSDP})
+	offer := directRequest(t, server, cookie, http.MethodPost, "/api/devices/"+device.Device.ID+"/direct/offer", string(offerBody))
+	if offer.Code != http.StatusOK {
+		t.Fatalf("offer = %d: %s", offer.Code, offer.Body.String())
+	}
+	var answer protocol.DirectOfferResponse
+	if err := json.Unmarshal(offer.Body.Bytes(), &answer); err != nil || answer.LeaseID == "" {
+		t.Fatalf("offer answer = %s", offer.Body.String())
+	}
+	closeBody, _ := json.Marshal(protocol.DirectCloseRequest{LeaseID: answer.LeaseID, Reason: "closed"})
+	closed := directRequest(t, server, cookie, http.MethodPost, "/api/devices/"+device.Device.ID+"/direct/close", string(closeBody))
+	if closed.Code != http.StatusOK {
+		t.Fatalf("close = %d: %s", closed.Code, closed.Body.String())
+	}
+	select {
+	case request := <-closes:
+		if !request.CloudOrigin {
+			t.Fatal("direct close was not provenance stamped")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("agent did not receive direct close")
+	}
+	if tunnel.closedError() != nil {
+		t.Fatalf("successful close killed the agent tunnel: %v", tunnel.closedError())
+	}
+	if server.tunnels.get(device.Device.ID) != tunnel {
+		t.Fatal("successful close replaced the agent tunnel")
+	}
+}
+
 func TestDirectOfferOfflineAndDisconnectPurge(t *testing.T) {
 	server, cookie, device, _ := newDirectTestServer(t)
 	offlineBody, _ := json.Marshal(browserDirectOfferRequest{OfferSDP: testDirectOfferSDP})
