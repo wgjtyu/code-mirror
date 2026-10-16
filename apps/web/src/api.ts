@@ -1645,6 +1645,9 @@ function piDirectAgentCommand(request: PiCodingAgentRequest, level: DirectLevel,
   if (!isRead && !(level !== "readOnly" && PI_DIRECT_WRITE_OPERATIONS.has(operation))) return null;
   const cmd: Record<string, unknown> = { operation, cwd: routing.directory, nativeId: routing.nativeId };
   switch (operation) {
+    case "chat.prompt":
+      cmd.prompt = request.prompt;
+      break;
     case "model.set":
       cmd.providerId = request.providerId;
       cmd.modelId = request.modelId;

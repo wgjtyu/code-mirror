@@ -63,10 +63,24 @@ type createNotificationOptions struct {
 	// interactionWebPush enqueues browser Web Push delivery for interaction
 	// notifications inside the same transaction (ADR-0083).
 	interactionWebPush bool
+	// suppressPush 只建行不入队任何推送（浏览器在线时自行建行，ADR-0099）。
+	suppressPush bool
+	// lastDeviceWebPush 只给用户最后使用的订阅入队 Web Push（ADR-0099）。
+	lastDeviceWebPush bool
 }
 
 type notificationRevisionRequest struct {
 	ThroughRevision *int64 `json:"throughRevision"`
+}
+
+// browserCreateNotificationOptions 计算浏览器建行时的推送选项（ADR-0099）：
+// 交互通知（审批、提问）只建行不推送，推送由 Agent 上报路径在用户不在场时
+// 补发；其他类型（分享等）保持原有行为。
+func browserCreateNotificationOptions(request createNotificationRequest, webPushEnabled bool) createNotificationOptions {
+	if isInteractionNotificationSourceKey(request.SourceKey) {
+		return createNotificationOptions{suppressPush: true}
+	}
+	return createNotificationOptions{interactionWebPush: webPushEnabled}
 }
 
 var errNotificationNotFound = errors.New("notification not found")
@@ -238,14 +252,21 @@ SELECT id FROM notifications WHERE user_id = ? AND deleted_at IS NULL ORDER BY c
 	// Snapshot the new notification into the ServerChan³ phone push outbox in
 	// the same transaction, but only while the user's channel is enabled
 	// (ADR-0082). Duplicate notifications never reach this point.
-	if _, err := enqueueServerChanTx(tx, userID, notification); err != nil {
-		return Notification{}, false, 0, err
-	}
-	// Interaction notifications also reach browser Web Push subscriptions,
-	// independent of any initiating session (ADR-0083).
-	if options.interactionWebPush && isInteractionNotificationSourceKey(notification.SourceKey) {
-		if _, err := enqueueInteractionOutboxTx(tx, userID, notification); err != nil {
+	// suppressPush 的行（浏览器在线时自行创建）不附带任何推送（ADR-0099）。
+	if !options.suppressPush {
+		if _, err := enqueueServerChanTx(tx, userID, notification); err != nil {
 			return Notification{}, false, 0, err
+		}
+		if options.lastDeviceWebPush {
+			if _, err := enqueueLastDeviceOutboxTx(tx, userID, notification); err != nil {
+				return Notification{}, false, 0, err
+			}
+		} else if options.interactionWebPush && isInteractionNotificationSourceKey(notification.SourceKey) {
+			// Interaction notifications also reach browser Web Push subscriptions,
+			// independent of any initiating session (ADR-0083).
+			if _, err := enqueueInteractionOutboxTx(tx, userID, notification); err != nil {
+				return Notification{}, false, 0, err
+			}
 		}
 	}
 	return notification, true, revision, nil
@@ -424,7 +445,7 @@ func (s *Server) handleCreateNotification(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid_notification", "invalid notification request")
 		return
 	}
-	notification, created, revision, err := s.notifications.create(user.ID, request, createNotificationOptions{interactionWebPush: s.config.WebPushEnabled()})
+	notification, created, revision, err := s.notifications.create(user.ID, request, browserCreateNotificationOptions(request, s.config.WebPushEnabled()))
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "notifications_unavailable", "notifications are temporarily unavailable")
 		return

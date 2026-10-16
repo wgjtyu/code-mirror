@@ -846,6 +846,10 @@ func (r *PiRuntime) waitForToolApproval(ctx context.Context, req piToolRequest, 
 	r.emitApprovalSnapshotLocked(req.SessionID, req.CWD)
 	r.emitApprovalIndexSnapshotLocked()
 	r.mu.Unlock()
+	// 新待审批上报（ADR-0099）：Cloud 用它给不在场的用户推送。
+	if r.piNotify != nil {
+		r.piNotify.EmitApprovalPending(req.CWD, req.SessionID, id)
+	}
 	select {
 	case decision := <-pending.decision:
 		return decision, nil

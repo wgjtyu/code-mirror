@@ -191,8 +191,12 @@ var PiDirectReadOperations = map[string]struct{}{
 
 // PiDirectWriteOperations is the subset of the Pi write operations that a
 // writable direct lease may carry. Everything Cloud must observe or persist
-// (session lifecycle, prompt start and cancel) stays on the relay (ADR-0097).
+// (session lifecycle) stays on the relay (ADR-0097). Prompt start and cancel
+// joined the direct set when completion notifications moved from Cloud prompt
+// watches to agent-driven events (ADR-0099).
 var PiDirectWriteOperations = map[string]struct{}{
+	PiOpChatPrompt:      {},
+	PiOpChatCancel:      {},
 	PiOpModelSet:        {},
 	PiOpApprovalRespond: {},
 	PiOpApprovalClear:   {},

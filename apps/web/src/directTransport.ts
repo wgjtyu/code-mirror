@@ -857,7 +857,9 @@ const DIRECT_OPENCODE_READ_PATHS = new Set(["/global/health", "/cm/models", "/cm
 // Pi 直连操作集合。Agent 会再校验一次，这里是本地预筛（与
 // protocol.PiDirectReadOperations / PiDirectWriteOperations 一致，ADR-0097）。
 const PI_DIRECT_READ_OPERATIONS = new Set(["chat.history", "model.list", "approval.list", "approval.history"]);
-const PI_DIRECT_WRITE_OPERATIONS = new Set(["model.set", "approval.respond", "approval.clear"]);
+// 直连写集合镜像 protocol.PiDirectWriteOperations。chat.prompt / chat.cancel 在
+// 通知改为 Agent 主动上报后加入（ADR-0099）。
+const PI_DIRECT_WRITE_OPERATIONS = new Set(["chat.prompt", "chat.cancel", "model.set", "approval.respond", "approval.clear"]);
 
 // isEligibleDirectRequest 判断一条请求能否走直连。它镜像 Agent 侧的
 // protocol.IsAllowedDirectRequest：只读租约只放行读，且 Cloud 必须自己处理或

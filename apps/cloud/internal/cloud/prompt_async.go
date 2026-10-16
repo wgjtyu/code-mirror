@@ -116,58 +116,6 @@ func (s *Server) watchNavigationScope(user User, deviceID, sessionID, projectPat
 	return true, ""
 }
 
-func (s *Server) beginPiPromptWatch(ctx context.Context, user User, authSessionToken, deviceID string, authCtx piAuthContext, tunnel *agentTunnel) (promptWatch, error) {
-	if s == nil || s.promptWatchStore == nil || s.promptWatchCoordinator == nil || authCtx.canonicalID == "" || authCtx.nativeID == "" || authCtx.projectPath == "" {
-		return promptWatch{}, errors.New("Pi idle watch unavailable")
-	}
-	projectPath := "pi-project:" + authCtx.projectID
-	if !validPromptWatchScope(authCtx.canonicalID, projectPath) {
-		return promptWatch{}, errors.New("Pi idle watch scope is invalid")
-	}
-	allowed, snapshotTitle := s.watchNavigationScope(user, deviceID, authCtx.canonicalID, projectPath)
-	if !allowed {
-		return promptWatch{}, errors.New("Pi idle watch scope is not allowed")
-	}
-	// Establish observation before persisting and forwarding the prompt. A new
-	// Pi subscription emits an authoritative baseline status index; the watch
-	// still requires a subsequent observed busy state before an unconfirmed
-	// idle can be retained as completion.
-	if err := s.promptWatchCoordinator.ensurePiDevice(ctx, deviceID, tunnel); err != nil {
-		return promptWatch{}, err
-	}
-	token, err := randomToken()
-	if err != nil {
-		s.promptWatchCoordinator.releaseIfUnused(deviceID)
-		return promptWatch{}, err
-	}
-	now := time.Now().UTC()
-	watch := promptWatch{
-		ID:                 "watch_" + token[:16],
-		UserID:             user.ID,
-		AuthSessionID:      authSessionToken,
-		DeviceID:           deviceID,
-		ProjectID:          projectPath,
-		SessionID:          authCtx.canonicalID,
-		OpencodeSessionID:  authCtx.nativeID,
-		BackendKind:        protocol.BackendKindPi,
-		RuntimeProjectPath: authCtx.projectPath,
-		SessionTitle:       snapshotTitle,
-		CreatedAt:          now,
-		ExpiresAt:          now.Add(promptWatchTTL),
-		SourceKey:          "task:watch_" + token[:16],
-	}
-	// The Pi subscription can deliver its initial idle replacement after the
-	// prompt RPC has already been accepted. Arm the watch before insertion so
-	// that delayed baseline cannot be mistaken for this prompt's completion.
-	s.promptWatchCoordinator.armPiWatchBaseline(watch.ID)
-	if err := s.insertWatchValidatingSessionLocked(watch); err != nil {
-		s.promptWatchCoordinator.clearPiWatchBaseline(watch.ID)
-		s.promptWatchCoordinator.releaseIfUnused(deviceID)
-		return promptWatch{}, err
-	}
-	return watch, nil
-}
-
 func (s *Server) confirmPromptAsyncWatch(watch promptWatch, response protocol.Envelope) {
 	if s == nil || s.promptWatchStore == nil || watch.ID == "" {
 		return

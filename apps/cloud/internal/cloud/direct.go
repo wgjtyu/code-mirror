@@ -56,12 +56,25 @@ type directCloseJob struct {
 type directLeaseRegistry struct {
 	mu      sync.Mutex
 	entries map[string]*directLease
+	// recent 记录近期移除的租约（id → 用户与设备），让完成通知在租约刚过期
+	// 后仍能反查发起用户（ADR-0099）。先进先出，有界。
+	recent      map[string]directLeaseRef
+	recentOrder []string
 }
+
+// directLeaseRef 是已移除租约的留存信息。
+type directLeaseRef struct {
+	userID   string
+	deviceID string
+}
+
+// directLeaseRecentCap 限定留存条数。
+const directLeaseRecentCap = 1024
 
 var errDirectLeaseCap = errors.New("direct lease limit reached")
 
 func newDirectLeaseRegistry() *directLeaseRegistry {
-	return &directLeaseRegistry{entries: make(map[string]*directLease)}
+	return &directLeaseRegistry{entries: make(map[string]*directLease), recent: make(map[string]directLeaseRef)}
 }
 
 func (r *directLeaseRegistry) reserve(entry *directLease, onExpire func(*directLease)) error {
@@ -185,7 +198,46 @@ func (r *directLeaseRegistry) removeLocked(leaseID string) *directLease {
 	if entry.timer != nil {
 		entry.timer.Stop()
 	}
+	if entry.userID != "" {
+		if _, ok := r.recent[leaseID]; !ok {
+			if len(r.recentOrder) >= directLeaseRecentCap {
+				delete(r.recent, r.recentOrder[0])
+				r.recentOrder = r.recentOrder[1:]
+			}
+			r.recentOrder = append(r.recentOrder, leaseID)
+		}
+		r.recent[leaseID] = directLeaseRef{userID: entry.userID, deviceID: entry.deviceID}
+	}
 	return entry
+}
+
+// userOf 反查租约的所属用户与设备：先查活跃租约，再查近期移除的记录。
+func (r *directLeaseRegistry) userOf(leaseID string) (string, string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry := r.entries[leaseID]; entry != nil {
+		return entry.userID, entry.deviceID, true
+	}
+	if ref, ok := r.recent[leaseID]; ok {
+		return ref.userID, ref.deviceID, true
+	}
+	return "", "", false
+}
+
+// hasActiveFor 报告用户在某设备上是否还有活跃（未过期）租约。
+func (r *directLeaseRegistry) hasActiveFor(userID, deviceID string) bool {
+	if userID == "" || deviceID == "" {
+		return false
+	}
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, entry := range r.entries {
+		if entry.userID == userID && entry.deviceID == deviceID && entry.active && entry.expiresAt.After(now) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *directLeaseRegistry) scheduleLocked(entry *directLease, onExpire func(*directLease)) {

@@ -120,6 +120,9 @@ type Server struct {
 	directLeases           *directLeaseRegistry
 	directSettings         *directSettingsStore
 	directCloseQueue       chan directCloseJob
+	// piNotify 支撑 ADR-0099：presence 登记表与提示发起者记录。
+	piNotifyPresence  *piPresenceRegistry
+	piPromptActors    *piPromptActorStore
 	pushDB                 *sql.DB
 	promptWatchStore       *promptWatchStore
 	promptWatchCoordinator *promptWatchCoordinator
@@ -204,6 +207,8 @@ func newServer(config Config, directCloseWorkers int) *Server {
 		directLeases:          newDirectLeaseRegistry(),
 		directSettings:        newDirectSettingsStore(db),
 		directCloseQueue:      make(chan directCloseJob, directGlobalLeaseCap),
+		piNotifyPresence:      newPiPresenceRegistry(),
+		piPromptActors:        newPiPromptActorStore(),
 		pushDB:                db,
 		promptWatchStore:      newPromptWatchStore(db),
 		serverChan:            newServerChanStore(db),

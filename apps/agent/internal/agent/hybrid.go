@@ -40,6 +40,8 @@ type BackendRouter struct {
 	// direct 是设备级直连数据面。它不隶属于某个后端，因此一条 Cloud 签发的
 	// 租约可以同时服务 OpenCode 和 Pi（ADR-0094）。
 	direct *DirectManager
+	// piNotify 是进程级的 Pi 通知上报器（ADR-0099）。
+	piNotify *PiNotifyEmitter
 
 	mu      sync.Mutex
 	stopped bool
@@ -66,19 +68,30 @@ func NewBackendRouterWithDiagnostics(config Config, logger *zap.Logger, diagnost
 		logger = zap.L()
 	}
 	rt := &BackendRouter{config: config, logger: logger}
+	piNotify := NewPiNotifyEmitter(logger)
+	rt.piNotify = piNotify
 	if protocol.SupportsOpencode(protocol.BackendKind(config.BackendKind)) {
 		manager := NewOpencodeManager(config, logger)
 		proxy := &OpencodeProxy{Manager: manager}
 		rt.opencode = &opencodeBackend{manager: manager, proxy: proxy}
 	}
 	if protocol.SupportsPi(protocol.BackendKind(config.BackendKind)) {
-		rt.pi = NewPiRuntimeWithDiagnostics(config, logger, diagnostics)
+		rt.pi = NewPiRuntimeWithObservability(config, logger, diagnostics, piNotify)
 	}
 	// The direct data plane is device-scoped and needs at least one backend to
 	// dispatch to. NewDirectManager takes the router as its backend, so the
 	// assignment below must stay after the backend fields are set.
 	rt.direct = NewDirectManager(config.DeviceID, rt)
+	rt.direct.SetPiNotify(piNotify)
+	piNotify.BindLeaseSource(rt.direct.liveLeaseIDs)
 	return rt
+}
+
+// PiNotifyEmitter 返回进程级的 Pi 通知上报器（ADR-0099），隧道循环从它取事件。
+func (rt *BackendRouter) PiNotifyEmitter() *PiNotifyEmitter {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.piNotify
 }
 
 // SupportsOpencode reports whether the OpenCode runtime is present.

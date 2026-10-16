@@ -27,13 +27,16 @@ type TunnelClient struct {
 	AgentPlatform     string
 	DiagnosticEmitter *DiagnosticEmitter
 	Diagnostics       <-chan protocol.AgentDiagnostic
-	Quiesce           <-chan struct{}
-	HTTPClient        *http.Client
-	Reconnect         time.Duration
-	Heartbeat         time.Duration
-	Handler           RequestHandler
-	EventHandler      EventHandler
-	OnStatus          func(string)
+	// PiNotifyEmitter 是进程级的 Pi 通知上报器（ADR-0099）。为空时通知循环
+	// 只随上下文结束。
+	PiNotifyEmitter  *PiNotifyEmitter
+	Quiesce          <-chan struct{}
+	HTTPClient       *http.Client
+	Reconnect        time.Duration
+	Heartbeat        time.Duration
+	Handler          RequestHandler
+	EventHandler     EventHandler
+	OnStatus         func(string)
 	// OnDisconnect runs after an authenticated tunnel connection ends.
 	OnDisconnect func()
 	Logger       *zap.Logger
@@ -186,6 +189,7 @@ func (c *TunnelClient) messageLoop(ctx context.Context, conn *websocket.Conn) er
 		func() error { return c.readLoop(connCtx, requestCtx, conn, &writeMu, fast, heavy, &jobsMu, cancels) },
 		func() error { return c.heartbeatLoop(connCtx, conn, &writeMu) },
 		func() error { return c.diagnosticLoop(connCtx, conn, &writeMu) },
+		func() error { return c.piNotifyLoop(connCtx, conn, &writeMu) },
 	}
 	done := make(chan error, len(producers))
 	for _, produce := range producers {
@@ -534,6 +538,35 @@ func (c *TunnelClient) diagnosticLoop(ctx context.Context, conn *websocket.Conn,
 		if err != nil {
 			return err
 		}
+	}
+}
+
+// piNotifyLoop 把 Pi 通知事件逐个写给 Cloud（ADR-0099）。写失败让连接重建，
+// 事件留在队列里重发；Cloud 按来源键去重。
+func (c *TunnelClient) piNotifyLoop(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex) error {
+	emitter := c.PiNotifyEmitter
+	for {
+		event, ok := emitter.next(ctx)
+		if !ok {
+			return ctx.Err()
+		}
+		if err := event.Validate(); err != nil {
+			emitter.processed()
+			continue
+		}
+		body, err := json.Marshal(event)
+		if err != nil || len(body) > protocol.MaxPiNotifyBodyBytes {
+			emitter.processed()
+			continue
+		}
+		envelope := protocol.Envelope{Type: protocol.MessageTypeAgentPiNotify, Body: body}
+		writeMu.Lock()
+		err = writeBoundedEnvelope(ctx, conn, envelope)
+		writeMu.Unlock()
+		if err != nil {
+			return err
+		}
+		emitter.processed()
 	}
 }
 

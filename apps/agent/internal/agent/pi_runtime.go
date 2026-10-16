@@ -330,6 +330,9 @@ type PiRuntime struct {
 	config       Config
 	logger       *zap.Logger
 	diagnostics  *DiagnosticEmitter
+	// piNotify 是进程级的通知上报器（ADR-0099）。runtime 检测到 busy→idle
+	// 跳变或新待审批时向它上报。可以为空。
+	piNotify     *PiNotifyEmitter
 	readyTimeout time.Duration
 
 	// workspaceRoots are the canonical (symlink-resolved) configured roots,
@@ -435,6 +438,11 @@ func NewPiRuntime(config Config, logger *zap.Logger) *PiRuntime {
 }
 
 func NewPiRuntimeWithDiagnostics(config Config, logger *zap.Logger, diagnostics *DiagnosticEmitter) *PiRuntime {
+	return NewPiRuntimeWithObservability(config, logger, diagnostics, nil)
+}
+
+// NewPiRuntimeWithObservability 构建 runtime，并可选绑定通知上报器（ADR-0099）。
+func NewPiRuntimeWithObservability(config Config, logger *zap.Logger, diagnostics *DiagnosticEmitter, piNotify *PiNotifyEmitter) *PiRuntime {
 	if logger == nil {
 		logger = zap.L()
 	}
@@ -457,6 +465,7 @@ func NewPiRuntimeWithDiagnostics(config Config, logger *zap.Logger, diagnostics 
 		config:             config,
 		logger:             logger,
 		diagnostics:        diagnostics,
+		piNotify:           piNotify,
 		readyTimeout:       piReadyTimeout,
 		state:              PiStateStopped,
 		pending:            make(map[string]*piPending),
@@ -1380,6 +1389,10 @@ func (r *PiRuntime) broadcastEvent(frame piFrame, gen int64) {
 			return
 		}
 		eventEnvelope = protocol.Envelope{Event: "pi", ProjectPath: event.Cwd, Body: frame.Body}
+		// 状态跳变检测（ADR-0099）：busy→idle 生成一条完成通知事件。
+		if r.piNotify != nil && event.Cwd != "" {
+			r.piNotify.ObserveChatStatus(event.Cwd, event.SessionID, event.Status, event.Epoch, event.Sequence)
+		}
 	case "pi-session-status-index":
 		var event protocol.PiSessionStatusIndexEvent
 		if err := decodeJSONExact(&event, frame.Body); err != nil || event.Validate() != nil || len(frame.Body) > protocol.MaxPiStatusIndexBytes {
@@ -1397,6 +1410,10 @@ func (r *PiRuntime) broadcastEvent(frame piFrame, gen int64) {
 		}
 		eventEnvelope = protocol.Envelope{Event: "pi.reset"}
 		resetEvent = true
+		// runtime 重启后状态跟踪不可信（ADR-0099）。
+		if r.piNotify != nil {
+			r.piNotify.ResetChatStatus()
+		}
 	default:
 		r.logger.Warn("pi event rejected")
 		return

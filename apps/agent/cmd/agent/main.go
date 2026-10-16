@@ -99,6 +99,7 @@ func main() {
 		AgentVersion:      agent.Version,
 		AgentPlatform:     agent.AgentPlatform(),
 		DiagnosticEmitter: diagnostics,
+		PiNotifyEmitter:   router.PiNotifyEmitter(),
 		Quiesce:           quiesce,
 		Handler:           router.Handle,
 		EventHandler:      router.EventHandler(),

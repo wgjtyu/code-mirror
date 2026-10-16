@@ -35,11 +35,11 @@ func TestAccountInteractionScopeBackendMatrixAndRevocation(t *testing.T) {
 	hybrid := createDeviceForTestBackend(t, server, cookie, "hybrid", string(protocol.BackendKindHybrid)).Device
 
 	scope := server.accountInteractionScope(admin)
+	// Pi 的交互观察已退役（ADR-0099）：只有 OpenCode 源，Pi 设备和 hybrid 的
+	// Pi 部分不再产生观察源。
 	want := []accountInteractionSourceKey{
 		{DeviceID: opencode.ID, Backend: accountInteractionOpencode},
-		{DeviceID: pi.ID, Backend: accountInteractionPi},
 		{DeviceID: hybrid.ID, Backend: accountInteractionOpencode},
-		{DeviceID: hybrid.ID, Backend: accountInteractionPi},
 	}
 	if len(scope.sources) != len(want) {
 		t.Fatalf("sources = %#v", scope.sources)
@@ -47,6 +47,11 @@ func TestAccountInteractionScopeBackendMatrixAndRevocation(t *testing.T) {
 	for _, key := range want {
 		if !scope.sources[key] {
 			t.Errorf("missing source %#v", key)
+		}
+	}
+	for key := range scope.sources {
+		if key.DeviceID == pi.ID || key.Backend == accountInteractionPi {
+			t.Errorf("pi source must be retired: %#v", key)
 		}
 	}
 	if err := server.devices.revoke(admin, hybrid.ID); err != nil {
@@ -190,8 +195,9 @@ func TestPiInteractionScopeAndIndexCanonicalization(t *testing.T) {
 	beforeAdditionalGrant := server.accountInteractionScope(projectViewer)
 	shareResourceForTest(t, server, adminCookie, resourceTypeSession, privateSession.ID, projectViewer.ID, resourceRoleViewer)
 	afterAdditionalGrant := server.accountInteractionScope(projectViewer)
-	if sameAccountInteractionScope(beforeAdditionalGrant, afterAdditionalGrant) {
-		t.Fatal("same-device Pi session grant did not change the account scope revision")
+	// Pi 授权不再影响账户交互 scope：Pi 的交互观察已退役（ADR-0099）。
+	if !sameAccountInteractionScope(beforeAdditionalGrant, afterAdditionalGrant) {
+		t.Fatal("Pi session grant must not change the account scope after ADR-0099")
 	}
 
 	envelope := piApprovalIndexEnvelope([]protocol.PiApprovalIndexRef{
@@ -826,10 +832,10 @@ func TestAccountInteractionHybridUsesBothBridgesAndRecoversFromOffline(t *testin
 	reader := bufio.NewReader(response.Body)
 	readAccountSSE(t, reader, "connected")
 	scopeData := readAccountSSE(t, reader, "scope_replaced")
-	if !strings.Contains(scopeData, created.Device.ID) || !strings.Contains(scopeData, "opencode") || !strings.Contains(scopeData, "pi") {
+	// Pi 观察已退役（ADR-0099）：hybrid 设备只剩 OpenCode 源。
+	if !strings.Contains(scopeData, created.Device.ID) || !strings.Contains(scopeData, "opencode") || strings.Contains(scopeData, "\"backend\":\"pi\"") || strings.Contains(scopeData, "\"pi\"") {
 		t.Fatalf("hybrid scope = %s", scopeData)
 	}
-	readAccountSSE(t, reader, "source_offline")
 	readAccountSSE(t, reader, "source_offline")
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -839,7 +845,7 @@ func TestAccountInteractionHybridUsesBothBridgesAndRecoversFromOffline(t *testin
 	waitForTunnel(t, server, created.Device.ID)
 	targets := map[protocol.RouteTarget]bool{}
 	deadline := time.After(6 * time.Second)
-	for len(targets) < 2 {
+	for len(targets) < 1 {
 		select {
 		case request := <-requests:
 			if request.Method == http.MethodGet && request.Path == "/event" {
@@ -849,13 +855,11 @@ func TestAccountInteractionHybridUsesBothBridgesAndRecoversFromOffline(t *testin
 			t.Fatalf("upstream targets = %#v", targets)
 		}
 	}
-	if !targets[protocol.RouteTargetOpencode] || !targets[protocol.RouteTargetPi] {
+	if !targets[protocol.RouteTargetOpencode] {
 		t.Fatalf("upstream targets = %#v", targets)
 	}
 	readAccountSSE(t, reader, "source_resync")
-	readAccountSSE(t, reader, "source_resync")
 	cancel()
-	readAccountSSE(t, reader, "source_offline")
 	readAccountSSE(t, reader, "source_offline")
 }
 

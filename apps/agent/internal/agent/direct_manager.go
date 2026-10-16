@@ -44,6 +44,10 @@ type DirectManager struct {
 	Backend  DirectBackend
 	MaxPeers int
 
+	// piNotify 是进程级的 Pi 通知上报器（ADR-0099）。直连管理器向它报告
+	// 发起租约和租约死亡；它可以为空（未启用 Pi 的设备）。
+	piNotify atomic.Pointer[PiNotifyEmitter]
+
 	mu      sync.Mutex
 	peers   map[string]*directPeer
 	pending map[string]bool
@@ -71,6 +75,9 @@ type directPeer struct {
 	eventQueue     chan queuedDirectEvent
 	eventQueueSize int
 	inFlight       int
+	// lastActivity 是最近一次收到任何帧的时间（UnixNano）。通知上报器用它
+	// 判定租约是否活跃（ADR-0099）。
+	lastActivity   int64
 	fast           chan struct{}
 	heavy          chan struct{}
 	closed         bool
@@ -86,6 +93,29 @@ type queuedDirectEvent struct {
 
 func NewDirectManager(deviceID string, backend DirectBackend) *DirectManager {
 	return &DirectManager{DeviceID: deviceID, Backend: backend, MaxPeers: maxDirectPeers, peers: make(map[string]*directPeer), pending: make(map[string]bool)}
+}
+
+// SetPiNotify 绑定 Pi 通知上报器。由 BackendRouter 在构建期调用。
+func (m *DirectManager) SetPiNotify(emitter *PiNotifyEmitter) {
+	m.piNotify.Store(emitter)
+}
+
+// liveLeaseIDs 返回最近一个时间窗内有帧往来的租约 id（ADR-0099 的 presence
+// 信号）。浏览器在订阅期间每 20 秒 ping 一次，窗口取 60 秒。
+func (m *DirectManager) liveLeaseIDs() []string {
+	cutoff := time.Now().Add(-directLeaseLiveWindow).UnixNano()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	live := make([]string, 0, len(m.peers))
+	for leaseID, peer := range m.peers {
+		peer.mu.Lock()
+		active := !peer.closed && peer.lastActivity >= cutoff
+		peer.mu.Unlock()
+		if active {
+			live = append(live, leaseID)
+		}
+	}
+	return live
 }
 
 // Handle 只处理 Cloud 签发的直连控制请求。数据面上的请求走 directPeer.request，
@@ -291,6 +321,9 @@ func (p *directPeer) handleControl(control protocol.DirectControlMessage) {
 		p.close()
 		return
 	}
+	p.mu.Lock()
+	p.lastActivity = time.Now().UnixNano()
+	p.mu.Unlock()
 	switch control.Type {
 	case protocol.DirectControlPing:
 		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlPong, ID: control.ID})
@@ -320,6 +353,12 @@ func (p *directPeer) request(control protocol.DirectControlMessage) {
 	if !validDirectRequest(control, p.readOnly) {
 		p.response(control.ID, directFallbackError(http.StatusForbidden, "direct request is not allowed"))
 		return
+	}
+	// 记录 Pi 直连提示的发起租约（ADR-0099）：完成通知需要反查发起用户。
+	if control.Target == protocol.RouteTargetPi {
+		if emitter := p.manager.piNotify.Load(); emitter != nil {
+			recordPiPromptActor(emitter, control, p.leaseID)
+		}
 	}
 	p.mu.Lock()
 	if p.closed || p.requests[control.ID] != nil {
@@ -380,6 +419,16 @@ func validDirectRequest(control protocol.DirectControlMessage, readOnly bool) bo
 	}
 	// 只读请求不接受 body：直连读取保持无正文，与中继上的 GET 语义一致。
 	return len(bytes.TrimSpace(control.Body)) == 0
+}
+
+// recordPiPromptActor 在直连请求是 chat.prompt 时记录发起租约。validation
+// 已在前面做过，这里再解码一次只是为了取命令字段。
+func recordPiPromptActor(emitter *PiNotifyEmitter, control protocol.DirectControlMessage, leaseID string) {
+	var cmd protocol.PiAgentCommand
+	if decodeJSONExact(&cmd, control.Body) != nil || cmd.Operation != protocol.PiOpChatPrompt {
+		return
+	}
+	emitter.RecordPromptActor(cmd.Cwd, cmd.NativeID, leaseID)
 }
 
 // validDirectPiRequest 校验直连 Pi 命令：操作必须在直连允许集内（Cloud 需要
@@ -731,4 +780,8 @@ func (p *directPeer) close() {
 		delete(p.manager.peers, p.leaseID)
 	}
 	p.manager.mu.Unlock()
+	// 租约死亡上报 Cloud（ADR-0099）：Cloud 用它更新 presence 并补扫待审批。
+	if emitter := p.manager.piNotify.Load(); emitter != nil {
+		emitter.EmitClientLeft(p.leaseID)
+	}
 }

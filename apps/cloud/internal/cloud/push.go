@@ -1118,6 +1118,40 @@ func enqueueInteractionOutboxTx(tx *sql.Tx, userID string, notification Notifica
 	return ids, nil
 }
 
+// enqueueLastDeviceOutboxTx 只给用户「最后使用的设备」入队一条 Web Push
+// （ADR-0099）：最近有前台活动确认的订阅优先，其次取最新更新的订阅。
+// 与 enqueueInteractionOutboxTx 一样是快照语义：入队后订阅被删，行也会随
+// 订阅被清理。
+func enqueueLastDeviceOutboxTx(tx *sql.Tx, userID string, notification Notification) ([]string, error) {
+	if tx == nil {
+		return nil, errors.New("push outbox unavailable")
+	}
+	var subscriptionID, authSessionID, endpointPrefix string
+	err := tx.QueryRow(`SELECT id, auth_session_token, endpoint_prefix FROM web_push_subscriptions WHERE user_id = ? AND accepted_since_last_activity < ? ORDER BY COALESCE(last_activity_at, updated_at) DESC, created_at DESC LIMIT 1`, userID, pushSuppressionThreshold).Scan(&subscriptionID, &authSessionID, &endpointPrefix)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	payload := pushPayloadFromNotification(notification)
+	payloadJSON, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	token, err := randomToken()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	outboxID := "pushout_" + token[:16]
+	if _, err := tx.Exec(`INSERT INTO push_outbox (id, notification_id, user_id, subscription_id, watch_id, auth_session_token, endpoint_prefix, topic, kind, payload_json, ttl_seconds, attempt_count, next_attempt_at, state, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+		outboxID, notification.ID, userID, subscriptionID, authSessionID, endpointPrefix, pushTopicFromSourceKey(notification.SourceKey), pushOutboxKindInteraction, string(payloadJSON), pushOutboxTTLSeconds, now, string(pushOutboxPending), now, now); err != nil {
+		return nil, err
+	}
+	return []string{outboxID}, nil
+}
+
 func validatePushSubscriptionRequest(request pushSubscriptionRequest) error {
 	endpoint := strings.TrimSpace(request.Endpoint)
 	if endpoint == "" {

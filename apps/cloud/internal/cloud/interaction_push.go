@@ -837,7 +837,7 @@ func (c *serverChanInteractionCoordinator) createInteractionNotification(userID 
 		zap.L().Warn("serverchan interaction notification rejected", zap.String("sourceKey", request.SourceKey))
 		return
 	}
-	_, created, _, err := c.server.notifications.create(userID, request, createNotificationOptions{interactionWebPush: c.server.config.WebPushEnabled()})
+	notification, created, _, err := c.server.notifications.create(userID, request, createNotificationOptions{interactionWebPush: c.server.config.WebPushEnabled()})
 	if err != nil {
 		zap.L().Warn("serverchan interaction notification failed", zap.String("userID", userID), zap.Error(err))
 		return
@@ -846,7 +846,11 @@ func (c *serverChanInteractionCoordinator) createInteractionNotification(userID 
 		c.server.notificationEvents.publish(userID)
 		c.server.wakeServerChanDispatcher()
 		c.server.wakeDispatcher()
+		return
 	}
+	// 行可能由在线浏览器创建且抑制了推送（ADR-0099）；这里补推，保持
+	// OpenCode 观察路径的推送行为不变。
+	c.server.ensureNotificationPushEnqueued(userID, notification, false)
 }
 
 // interactionNotificationSubject mirrors the browser notification subject:

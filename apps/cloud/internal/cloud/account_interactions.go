@@ -614,13 +614,8 @@ func (s *Server) accountInteractionScope(user User) accountInteractionScope {
 				scope.addOpencodeAuthorizations(device.ID, opencodeScope)
 			}
 		}
-		if protocol.SupportsPi(kind) {
-			piScope, err := s.piInteractionScope(user, device.ID)
-			if err == nil && piScope.Allowed() {
-				scope.sources[accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}] = true
-				scope.addPiAuthorizations(device.ID, piScope)
-			}
-		}
+		// Pi 的交互观察已退役（ADR-0099）：审批与完成通知由 Agent 主动上报，
+		// Cloud 不再为 Pi 持有事件订阅。OpenCode 路径不变。
 	}
 	return scope
 }

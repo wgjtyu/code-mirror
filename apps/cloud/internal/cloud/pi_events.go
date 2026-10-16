@@ -36,6 +36,9 @@ func (s *Server) handleDevicePiEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "unsupported_backend", "Pi events are not supported by this device")
 		return
 	}
+	// presence 登记（ADR-0099）：连接打开期间该用户在此设备上算「在看」。
+	s.piPresenceAdd(user.ID, deviceID)
+	defer s.piPresenceRemove(user.ID, deviceID)
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming_unavailable", "streaming is not supported")

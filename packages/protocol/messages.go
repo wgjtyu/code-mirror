@@ -12,6 +12,9 @@ const (
 	MessageTypeHeartbeat       MessageType = "heartbeat"
 	MessageTypeHeartbeatAck    MessageType = "heartbeat.ack"
 	MessageTypeAgentDiagnostic MessageType = "agent.diagnostic"
+	// MessageTypeAgentPiNotify 是 Agent 主动上报的 Pi 通知事件（ADR-0099），
+	// 不依赖事件订阅。Cloud 用它做 presence 判定与推送决策。
+	MessageTypeAgentPiNotify MessageType = "agent.pi_notify"
 	MessageTypeError           MessageType = "error"
 	TunnelReadLimit                        = 64 << 20
 	MaxSerializedEnvelope                  = 60 << 20

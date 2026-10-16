@@ -419,13 +419,12 @@ func TestDirectPiRequestValidation(t *testing.T) {
 			t.Fatalf("a read-only lease accepted %s", body)
 		}
 	}
-	// 目录同步和提示提交留在中继；畸形命令两种租约都拒绝。
+	// 目录同步留在中继；畸形命令两种租约都拒绝。提示与取消在通知改为 Agent
+	// 主动上报后可以直连（ADR-0099）。
 	for _, body := range []string{
 		`{"operation":"session.list","cwd":"/work/app"}`,
 		`{"operation":"session.get","cwd":"/work/app","nativeId":"native_1"}`,
 		`{"operation":"session.create","cwd":"/work/app"}`,
-		`{"operation":"chat.prompt","cwd":"/work/app","nativeId":"native_1","prompt":"hi"}`,
-		`{"operation":"chat.cancel","cwd":"/work/app","nativeId":"native_1"}`,
 		`{"operation":"session.name.regenerate","cwd":"/work/app","nativeId":"native_1"}`,
 		`{}`,
 		`not json`,
@@ -440,6 +439,15 @@ func TestDirectPiRequestValidation(t *testing.T) {
 	// 写集合在可写租约下放行。
 	if !valid(`{"operation":"model.set","cwd":"/work/app","nativeId":"native_1","providerId":"p","modelId":"m"}`, false) {
 		t.Fatal("a writable lease rejected model.set")
+	}
+	if !valid(`{"operation":"chat.prompt","cwd":"/work/app","nativeId":"native_1","prompt":"hi"}`, false) {
+		t.Fatal("a writable lease rejected chat.prompt")
+	}
+	if !valid(`{"operation":"chat.cancel","cwd":"/work/app","nativeId":"native_1"}`, false) {
+		t.Fatal("a writable lease rejected chat.cancel")
+	}
+	if valid(`{"operation":"chat.prompt","cwd":"/work/app","nativeId":"native_1","prompt":"hi"}`, true) {
+		t.Fatal("a read-only lease accepted chat.prompt")
 	}
 	// 信封路由必须与命令一致：缺 projectId、cwd 不匹配都会被拒绝。
 	mismatch := protocol.DirectControlMessage{ID: 1, Target: protocol.RouteTargetPi, Method: http.MethodPost, Path: protocol.PiCodingAgentPath, ProjectPath: "/other", ProjectID: "proj_1", Body: json.RawMessage(`{"operation":"chat.history","cwd":"/work/app","nativeId":"native_1"}`)}

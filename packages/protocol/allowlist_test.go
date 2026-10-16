@@ -167,15 +167,15 @@ func TestIsAllowedDirectRequestPi(t *testing.T) {
 	}
 }
 
-// TestIsAllowedDirectPiOperation 校验直连 Pi 操作集：目录同步和提示提交留在
-// 中继，会话级读操作和状态设置操作可以直连（ADR-0097）。
+// TestIsAllowedDirectPiOperation 校验直连 Pi 操作集：目录同步留在
+// 中继，会话级读操作、提示与状态设置操作可以直连（ADR-0097、ADR-0099）。
 func TestIsAllowedDirectPiOperation(t *testing.T) {
 	for _, operation := range []string{PiOpChatHistory, PiOpModelList, PiOpApprovalList, PiOpApprovalHistory} {
 		if !IsAllowedDirectPiOperation(operation, true) {
 			t.Errorf("%s should cross directly on a read-only lease", operation)
 		}
 	}
-	for _, operation := range []string{PiOpModelSet, PiOpApprovalRespond, PiOpApprovalClear} {
+	for _, operation := range []string{PiOpChatPrompt, PiOpChatCancel, PiOpModelSet, PiOpApprovalRespond, PiOpApprovalClear} {
 		if IsAllowedDirectPiOperation(operation, true) {
 			t.Errorf("%s must stay on the relay for a read-only lease", operation)
 		}
@@ -184,7 +184,7 @@ func TestIsAllowedDirectPiOperation(t *testing.T) {
 		}
 	}
 	// Cloud 必须观察或落表的操作永远走中继。
-	for _, operation := range []string{PiOpProjectList, PiOpSessionList, PiOpSessionGet, PiOpSessionCreate, PiOpSessionClose, PiOpSessionDelete, PiOpSessionNameRegenerate, PiOpChatPrompt, PiOpChatCancel, PiOpDiagnosticsHealth, ""} {
+	for _, operation := range []string{PiOpProjectList, PiOpSessionList, PiOpSessionGet, PiOpSessionCreate, PiOpSessionClose, PiOpSessionDelete, PiOpSessionNameRegenerate, PiOpDiagnosticsHealth, ""} {
 		if IsAllowedDirectPiOperation(operation, false) {
 			t.Errorf("%s must stay on the relay", operation)
 		}

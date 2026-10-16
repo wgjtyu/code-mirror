@@ -131,8 +131,19 @@ func (s *Server) serveAgentTunnel(ctx context.Context, deviceID string, tunnel *
 		var header struct {
 			Type protocol.MessageType `json:"type"`
 		}
-		if err := json.Unmarshal(rawMessage, &header); err == nil && header.Type == protocol.MessageTypeAgentDiagnostic {
+		headerErr := json.Unmarshal(rawMessage, &header)
+		if headerErr == nil && header.Type == protocol.MessageTypeAgentDiagnostic {
 			s.handleAgentDiagnostic(rawMessage, deviceID, tunnel.backendKind, tunnel.agentVersion, tunnel.agentPlatform, diagnosticLimits)
+			continue
+		}
+		if headerErr == nil && header.Type == protocol.MessageTypeAgentPiNotify {
+			// Agent 主动上报的 Pi 通知事件（ADR-0099）。从原始消息里取 body 再解析。
+			var notifyMessage struct {
+				Body json.RawMessage `json:"body"`
+			}
+			if jsonErr := json.Unmarshal(rawMessage, &notifyMessage); jsonErr == nil {
+				s.handlePiNotify(deviceID, notifyMessage.Body)
+			}
 			continue
 		}
 		var message protocol.Envelope

@@ -249,11 +249,14 @@ func TestServerChanInteractionPiApprovalNotifies(t *testing.T) {
 	device := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi)).Device
 	session := insertPiEventSession(t, server, device, admin.ID, "/native/project", "native_1")
 	enableServerChan(t, server, cookie)
-	coordinator := primeServerChanInteractionScopes(t, server)
 
-	envelope := piEventEnvelope("pi-approval", piApprovalReplacementEvent(session.NativeID, "pia_1", "/approval/path"))
-	envelope.ProjectPath = session.Cwd
-	coordinator.handleEnvelope(accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}, envelope)
+	// ADR-0099：审批通知由 Agent 主动上报，Cloud 在用户不在场时推送。
+	server.handlePiNotifyApproval(device.ID, protocol.PiNotifyEvent{
+		Kind:            protocol.PiNotifyApprovalPending,
+		NativeSessionID: session.NativeID,
+		Cwd:             session.Cwd,
+		ApprovalID:      "pia_1",
+	})
 
 	notifications := serverChanNotifications(t, server, admin.ID)
 	if len(notifications) != 1 {
@@ -267,10 +270,61 @@ func TestServerChanInteractionPiApprovalNotifies(t *testing.T) {
 		t.Fatalf("outbox rows = %d, want 1", count)
 	}
 
-	// Resent replacements must not create another row or push.
-	coordinator.handleEnvelope(accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}, envelope)
+	// 用户在场时同一事件不产生新推送。
+	server.piPresenceAdd(admin.ID, device.ID)
+	defer server.piPresenceRemove(admin.ID, device.ID)
+	server.handlePiNotifyApproval(device.ID, protocol.PiNotifyEvent{
+		Kind:            protocol.PiNotifyApprovalPending,
+		NativeSessionID: session.NativeID,
+		Cwd:             session.Cwd,
+		ApprovalID:      "pia_2",
+	})
 	if notifications := serverChanNotifications(t, server, admin.ID); len(notifications) != 1 {
-		t.Fatalf("duplicate Pi notifications = %#v", notifications)
+		t.Fatalf("notifications while present = %#v", notifications)
+	}
+}
+
+// TestServerChanInteractionSweepsPendingPiApprovals 覆盖断开补扫（ADR-0099）：
+// 用户最后一个客户端断开后，Cloud 逐会话查询待审批，把未推送的补推给该用户。
+func TestServerChanInteractionSweepsPendingPiApprovals(t *testing.T) {
+	server := newServerChanTestServer(t)
+	cookie := login(t, server)
+	admin := currentUser(t, server, cookie)
+	created := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi))
+	session := insertPiEventSession(t, server, created.Device, admin.ID, "/native/project", "native_1")
+	enableServerChan(t, server, cookie)
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go runServerChanPiApprovalAgent(ctx, testServer.URL, created.Device.ID, created.Token, []protocol.PiApproval{{
+		ID: "pia_1", SessionID: session.NativeID, Tool: protocol.PiApprovalToolRead, Path: "/approval/path",
+		CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: "2026-01-01T00:05:00Z",
+	}})
+	waitForTunnel(t, server, created.Device.ID)
+
+	server.sweepPendingPiApprovals(admin.ID, created.Device.ID)
+
+	notifications := serverChanNotifications(t, server, admin.ID)
+	if len(notifications) != 1 {
+		t.Fatalf("notifications = %#v", notifications)
+	}
+	wantKey := interactionPushSourceKey(interactionPushCompositeKey("pi", created.Device.ID, "pi-project:"+session.ProjectID, session.ID, "pi-approval", "pia_1"))
+	if notifications[0].SourceKey != wantKey || notifications[0].Title != "Pi needs approval" {
+		t.Fatalf("notification = %#v want sourceKey %q", notifications[0], wantKey)
+	}
+	if count := serverChanOutboxCount(t, server, admin.ID); count != 1 {
+		t.Fatalf("outbox rows = %d, want 1", count)
+	}
+
+	// 重复补扫不重复建行也不重复推送。
+	server.sweepPendingPiApprovals(admin.ID, created.Device.ID)
+	if notifications := serverChanNotifications(t, server, admin.ID); len(notifications) != 1 {
+		t.Fatalf("duplicate sweep notifications = %#v", notifications)
+	}
+	if count := serverChanOutboxCount(t, server, admin.ID); count != 1 {
+		t.Fatalf("duplicate sweep outbox rows = %d", count)
 	}
 }
 
@@ -413,47 +467,6 @@ func runServerChanPiApprovalAgent(ctx context.Context, serverURL, deviceID, toke
 		if err != nil {
 			return
 		}
-	}
-}
-
-// TestServerChanInteractionRefreshesPendingPiApprovals covers the reconnect
-// path: an approval index with pending counts makes Cloud fetch the approvals
-// over the tunnel, so approvals that predate the subscription still notify.
-func TestServerChanInteractionRefreshesPendingPiApprovals(t *testing.T) {
-	server := newServerChanTestServer(t)
-	cookie := login(t, server)
-	admin := currentUser(t, server, cookie)
-	created := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi))
-	session := insertPiEventSession(t, server, created.Device, admin.ID, "/native/project", "native_1")
-	enableServerChan(t, server, cookie)
-	testServer := httptest.NewServer(server.Handler())
-	defer testServer.Close()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go runServerChanPiApprovalAgent(ctx, testServer.URL, created.Device.ID, created.Token, []protocol.PiApproval{{
-		ID: "pia_1", SessionID: session.NativeID, Tool: protocol.PiApprovalToolRead, Path: "/approval/path",
-		CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: "2026-01-01T00:05:00Z",
-	}})
-	waitForTunnel(t, server, created.Device.ID)
-
-	coordinator := primeServerChanInteractionScopes(t, server)
-	index := protocol.PiApprovalIndexEvent{
-		Type: protocol.PiApprovalIndexEventReplaced, Epoch: "abcdefghijklmnop", Sequence: 1,
-		Refs: []protocol.PiApprovalIndexRef{{SessionID: session.NativeID, Cwd: session.Cwd, PendingCount: 1}},
-	}
-	coordinator.handleEnvelope(accountInteractionSourceKey{DeviceID: created.Device.ID, Backend: accountInteractionPi}, piEventEnvelope("pi-approval-index", index))
-
-	notifications := serverChanNotifications(t, server, admin.ID)
-	if len(notifications) != 1 {
-		t.Fatalf("notifications = %#v", notifications)
-	}
-	wantKey := interactionPushSourceKey(interactionPushCompositeKey("pi", created.Device.ID, "pi-project:"+session.ProjectID, session.ID, "pi-approval", "pia_1"))
-	if notifications[0].SourceKey != wantKey || notifications[0].Title != "Pi needs approval" {
-		t.Fatalf("notification = %#v want sourceKey %q", notifications[0], wantKey)
-	}
-	if count := serverChanOutboxCount(t, server, admin.ID); count != 1 {
-		t.Fatalf("outbox rows = %d, want 1", count)
 	}
 }
 
@@ -606,11 +619,10 @@ func TestInteractionPushHonorsUnopenedSuppression(t *testing.T) {
 	}
 }
 
-// TestInteractionPushEnqueuesFromClientNotificationAPI pins ADR-0083 for the
-// page-wins-the-race path: an interaction notification posted by an open page
-// must still enqueue Web Push rows, so other subscribed browsers and phones get
-// the same event. Non-interaction Cloud keys stay out of Web Push.
-func TestInteractionPushEnqueuesFromClientNotificationAPI(t *testing.T) {
+// TestInteractionPushFromClientNotificationAPI 固定 ADR-0099 的浏览器建行行为：
+// 在线浏览器创建的交互通知只建行、不附带推送；推送由 Cloud 侧路径（协调器或
+// Agent 上报）在用户不在场时补发。非交互键保持原行为。
+func TestInteractionPushFromClientNotificationAPI(t *testing.T) {
 	config := vapidConfig(t)
 	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
 	server := NewServer(config)
@@ -620,18 +632,25 @@ func TestInteractionPushEnqueuesFromClientNotificationAPI(t *testing.T) {
 	admin := currentUser(t, server, cookie)
 	seedDispatchedSubscription(t, server, admin, cookie.Value, "https://push.example.com/sub/client")
 
-	createTestNotification(t, server, cookie, "opencode:dev_1:ses_1:permission:per_1")
+	notification := createTestNotification(t, server, cookie, "opencode:dev_1:ses_1:permission:per_1")
+	// 浏览器在线即在场（ADR-0099）：交互行不附带推送。
+	var count int
+	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE user_id = ?", admin.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("browser interaction outbox rows = %d err=%v, want 0", count, err)
+	}
+
+	// Cloud 侧路径补推已存在但未推送的行。
+	server.ensureNotificationPushEnqueued(admin.ID, notification, false)
 	var kind string
 	if err := server.pushDB.QueryRow("SELECT kind FROM push_outbox WHERE user_id = ?", admin.ID).Scan(&kind); err != nil {
-		t.Fatalf("client interaction outbox: %v", err)
+		t.Fatalf("interaction outbox after fix-up: %v", err)
 	}
 	if kind != pushOutboxKindInteraction {
-		t.Fatalf("client interaction kind = %q", kind)
+		t.Fatalf("interaction kind = %q", kind)
 	}
 
 	// Share and restart notifications still use only the durable history.
 	createTestNotification(t, server, cookie, "share:bundle_1")
-	var count int
 	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE user_id = ?", admin.ID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("outbox rows = %d err=%v, want 1", count, err)
 	}

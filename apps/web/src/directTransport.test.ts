@@ -291,7 +291,7 @@ describe("direct transport lifecycle", () => {
     expect(isEligibleDirectRequest("opencode", { method: "GET", path: "/session/../secret" }, "writable")).toBe(false);
   });
 
-  it("admits only routing-complete pi operations and never the catalog or prompt set", () => {
+  it("admits only routing-complete pi operations and never the catalog set", () => {
     const cmd = (operation: string) => ({
       method: "POST",
       path: "/cm/coding-agent",
@@ -299,12 +299,16 @@ describe("direct transport lifecycle", () => {
       projectID: "proj_1",
       body: { operation, cwd: "/work/app", nativeId: "native_1" },
     });
-    // 目录同步和提示提交必须留在中继（ADR-0097）。
-    for (const operation of ["project.list", "session.list", "session.get", "session.create", "session.close", "session.name.regenerate", "chat.prompt", "chat.cancel"]) {
+    // 目录同步必须留在中继（ADR-0097）；提示与取消在通知改为 Agent 主动上报后
+    // 可以直连（ADR-0099）。
+    for (const operation of ["project.list", "session.list", "session.get", "session.create", "session.close", "session.name.regenerate"]) {
       expect(isEligibleDirectRequest("pi", cmd(operation), "writable")).toBe(false);
     }
     expect(isEligibleDirectRequest("pi", cmd("chat.history"), "readOnly")).toBe(true);
     expect(isEligibleDirectRequest("pi", cmd("approval.list"), "readOnly")).toBe(true);
+    expect(isEligibleDirectRequest("pi", cmd("chat.prompt"), "readOnly")).toBe(false);
+    expect(isEligibleDirectRequest("pi", cmd("chat.prompt"), "writable")).toBe(true);
+    expect(isEligibleDirectRequest("pi", cmd("chat.cancel"), "writable")).toBe(true);
     expect(isEligibleDirectRequest("pi", cmd("approval.respond"), "readOnly")).toBe(false);
     expect(isEligibleDirectRequest("pi", cmd("approval.respond"), "writable")).toBe(true);
     expect(isEligibleDirectRequest("pi", cmd("model.set"), "writable")).toBe(true);

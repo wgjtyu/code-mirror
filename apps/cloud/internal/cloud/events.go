@@ -781,6 +781,9 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusForbidden, "opencode_not_supported", "device backend does not support opencode")
 		return
 	}
+	// presence 登记（ADR-0099）：连接打开期间该用户在此设备上算「在看」。
+	s.piPresenceAdd(user.ID, deviceID)
+	defer s.piPresenceRemove(user.ID, deviceID)
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		zap.L().Error("opencode events streaming unavailable", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
@@ -959,6 +962,9 @@ func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusForbidden, "opencode_not_supported", "device backend does not support opencode")
 		return
 	}
+	// presence 登记（ADR-0099）。
+	s.piPresenceAdd(user.ID, deviceID)
+	defer s.piPresenceRemove(user.ID, deviceID)
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
@@ -1145,6 +1151,9 @@ func (s *Server) handleDeviceControlEventsWS(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	// presence 登记（ADR-0099）：控制通道打开期间该用户在此设备上算「在看」。
+	s.piPresenceAdd(user.ID, deviceID)
+	defer s.piPresenceRemove(user.ID, deviceID)
 
 	grantEvents, releaseGrantEvents := s.grantEvents.subscribe(user.ID)
 	preferenceEvents, releasePreferenceEvents := s.preferenceEvents.subscribe(user.ID)

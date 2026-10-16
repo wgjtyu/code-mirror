@@ -503,28 +503,28 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 	if promptRecorder.Code != http.StatusOK {
 		t.Fatalf("chat.prompt status = %d, body: %s", promptRecorder.Code, promptRecorder.Body.String())
 	}
-	var watchBackend, watchSessionID, watchNativeID, watchRuntimePath, watchProjectPath string
-	var watchConfirmed int
-	if err := server.pushDB.QueryRow(`SELECT backend_kind, session_id, opencode_session_id, runtime_project_path, project_id, confirmed FROM prompt_watches WHERE device_id = ?`, dev.ID).Scan(&watchBackend, &watchSessionID, &watchNativeID, &watchRuntimePath, &watchProjectPath, &watchConfirmed); err != nil {
-		t.Fatalf("read Pi prompt watch: %v", err)
+	// ADR-0099：Pi 提示不再挂提示观察，只记录发起用户供完成通知反查。
+	var watchCount int
+	if err := server.pushDB.QueryRow(`SELECT COUNT(1) FROM prompt_watches WHERE device_id = ?`, dev.ID).Scan(&watchCount); err != nil {
+		t.Fatalf("count Pi prompt watches: %v", err)
 	}
-	if watchBackend != string(protocol.BackendKindPi) || watchSessionID != sessionID || watchNativeID == "" || watchRuntimePath != projectCwd || watchProjectPath != "pi-project:"+projectID || watchConfirmed != 1 {
-		t.Fatalf("Pi prompt watch = backend %q session %q native %q runtime %q project %q confirmed %d", watchBackend, watchSessionID, watchNativeID, watchRuntimePath, watchProjectPath, watchConfirmed)
+	if watchCount != 0 {
+		t.Fatalf("Pi prompt watches = %d, want 0", watchCount)
+	}
+	if actor := server.piPromptActors.lookup(dev.ID, sessionID); actor != currentUser(t, server, adminCookie).ID {
+		t.Fatalf("Pi prompt actor = %q", actor)
 	}
 	fakeAgent.mu.Lock()
-	var eventIndex, promptIndex = -1, -1
-	for i, envelope := range fakeAgent.envelopes {
-		if envelope.Path == "/event" && envelope.Method == http.MethodGet && envelope.Target == protocol.RouteTargetPi && eventIndex < 0 {
-			eventIndex = i
-		}
+	promptSeen := false
+	for _, envelope := range fakeAgent.envelopes {
 		var command protocol.PiAgentCommand
-		if json.Unmarshal(envelope.Body, &command) == nil && command.Operation == protocol.PiOpChatPrompt && promptIndex < 0 {
-			promptIndex = i
+		if json.Unmarshal(envelope.Body, &command) == nil && command.Operation == protocol.PiOpChatPrompt {
+			promptSeen = true
 		}
 	}
 	fakeAgent.mu.Unlock()
-	if eventIndex < 0 || promptIndex < 0 || eventIndex >= promptIndex {
-		t.Fatalf("Pi observer/prompt order = event %d prompt %d", eventIndex, promptIndex)
+	if !promptSeen {
+		t.Fatal("Pi prompt was not forwarded to the agent")
 	}
 
 	rec5 := httptest.NewRecorder()
