@@ -13,6 +13,7 @@ import { expect, vi } from "vitest";
 import { App } from "./App";
 import { AuthProvider } from "./auth";
 import { useWebStore } from "./store";
+import { defaultPrintMarginsMm } from "./printSettings";
 import { resetPromptAttachmentDraftStateForTests } from "./promptAttachmentDraftDb";
 import { IndexPage } from "./IndexPage";
 import { InboxPage } from "./InboxPage";
@@ -794,7 +795,7 @@ export function resetStore() {
     desktopNotificationsEnabled: true,
     soundAlertsEnabled: true,
     soundAlertVolume: 0.6,
-    printMarginMm: 18,
+    printMarginsMm: defaultPrintMarginsMm(),
     printDebugEnabled: false,
     printFontPreset: "system",
     printCustomFontFamily: "",

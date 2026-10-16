@@ -158,7 +158,8 @@ describe("App auth interactions", () => {
     expect(screen.getByDisplayValue("System Sans")).toBeInTheDocument();
     expect(screen.getByText("Font size")).toBeInTheDocument();
     expect(screen.getByText("11pt")).toBeInTheDocument();
-    expect(screen.getByText("18mm")).toBeInTheDocument();
+    expect(screen.getByText("Page margins (mm)")).toBeInTheDocument();
+    expect(screen.getAllByText("18mm")).toHaveLength(4);
     expect(screen.getByText("Debug print area")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("tab", { name: "Storage" }));

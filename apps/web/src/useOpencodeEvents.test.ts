@@ -4,6 +4,7 @@ import type { Session } from "./api";
 import { mockFetch } from "./App.testUtils";
 import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 import { useWebStore } from "./store";
+import { defaultPrintMarginsMm } from "./printSettings";
 import { useOpencodeEvents } from "./useOpencodeEvents";
 import { useSubAgentMessages } from "./useSubAgentMessages";
 
@@ -40,7 +41,7 @@ afterEach(() => {
     desktopNotificationsEnabled: true,
     soundAlertsEnabled: true,
     soundAlertVolume: 0.6,
-    printMarginMm: 18,
+    printMarginsMm: defaultPrintMarginsMm(),
     printDebugEnabled: false,
     printFontPreset: "system",
     printCustomFontFamily: "",

@@ -1,3 +1,4 @@
+import { clampPrintMarginMm, type PrintMarginsMm } from "./printSettings";
 import { formatLocalDateTime } from "./timeUtils";
 
 export function printDocumentHeaderHTML({ projectName, sessionName, printedAt }: { projectName: string; sessionName: string; printedAt: string }) {
@@ -9,15 +10,20 @@ export function formatPrintDateTime(date: Date) {
   return formatLocalDateTime(date, { seconds: true });
 }
 
-export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "system", customFontFamily = "", fontSizePt = 11, layout = "portrait" }: {
-  marginMm: number;
+export function messagePrintCSS({ marginsMm, debugEnabled = false, fontPreset = "system", customFontFamily = "", fontSizePt = 11, layout = "portrait" }: {
+  marginsMm: PrintMarginsMm;
   debugEnabled?: boolean;
   fontPreset?: string;
   customFontFamily?: string;
   fontSizePt?: number;
   layout?: "portrait" | "landscape-two-column";
 }) {
-  const pageMarginMm = Math.min(40, Math.max(0, Math.round(Number.isFinite(marginMm) ? marginMm : 18)));
+  // 四条边分别取值，避免打印内边距被合并成一个统一值。
+  const pageMarginTopMm = clampPrintMarginMm(marginsMm.top);
+  const pageMarginRightMm = clampPrintMarginMm(marginsMm.right);
+  const pageMarginBottomMm = clampPrintMarginMm(marginsMm.bottom);
+  const pageMarginLeftMm = clampPrintMarginMm(marginsMm.left);
+  const pageMarginVerticalSumMm = pageMarginTopMm + pageMarginBottomMm;
   const printFontSizePt = Math.min(18, Math.max(8, Math.round(Number.isFinite(fontSizePt) ? fontSizePt : 11)));
   const printFontFamily = printFontFamilyForPreset(fontPreset, customFontFamily);
   const isLandscape = layout === "landscape-two-column";
@@ -29,7 +35,7 @@ export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "
         background: rgba(59, 130, 246, 0.08) !important;
       }
       .print-markdown-content {
-        min-height: calc(100vh - (${pageMarginMm}mm * 2));
+        min-height: calc(100vh - (${pageMarginVerticalSumMm}mm));
         background: rgba(34, 197, 94, 0.08);
       }
     ` : "";
@@ -101,7 +107,7 @@ export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "
       }
     }
     @media print {
-      body { padding: ${pageMarginMm}mm; }
+      body { padding: ${pageMarginTopMm}mm ${pageMarginRightMm}mm ${pageMarginBottomMm}mm ${pageMarginLeftMm}mm; }
       .print-document-header { max-width: none; margin: 0 0 18px; }
       .print-markdown-content { max-width: none; margin: 0; }
       ${isLandscape ? ".print-markdown-content { column-count: 2; }" : ".print-markdown-content { column-count: 1; }"}

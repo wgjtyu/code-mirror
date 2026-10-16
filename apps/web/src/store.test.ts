@@ -18,6 +18,7 @@ import {
 import * as promptAttachmentDraftDb from "./promptAttachmentDraftDb";
 import { useWebStore } from "./store";
 import { interactionCompositeKeyForItem } from "./interactionIdentity";
+import { defaultPrintMarginsMm } from "./printSettings";
 
 function makeFile(name: string, type: string, size: number): File {
   return new File([new Uint8Array(size)], name, { type });
@@ -67,7 +68,7 @@ afterEach(() => {
     desktopNotificationsEnabled: true,
     soundAlertsEnabled: true,
     soundAlertVolume: 0.6,
-    printMarginMm: 18,
+    printMarginsMm: defaultPrintMarginsMm(),
     printDebugEnabled: false,
     printFontPreset: "system",
     printCustomFontFamily: "",
@@ -1055,7 +1056,7 @@ describe("web store", () => {
       desktopNotificationsEnabled: false,
       soundAlertsEnabled: false,
       soundAlertVolume: 0.35,
-      printMarginMm: 24,
+      printMarginsMm: { top: 24, right: 20, bottom: 16, left: 12 },
       printDebugEnabled: true,
       printFontPreset: "custom",
       printCustomFontFamily: "Inter, sans-serif",
@@ -1155,7 +1156,7 @@ describe("web store", () => {
       desktopNotificationsEnabled: false,
       soundAlertsEnabled: false,
       soundAlertVolume: 0.35,
-      printMarginMm: 24,
+      printMarginsMm: { top: 24, right: 20, bottom: 16, left: 12 },
       printDebugEnabled: true,
       printFontPreset: "custom",
       printCustomFontFamily: "Inter, sans-serif",
@@ -1210,12 +1211,17 @@ describe("web store", () => {
     expect(useWebStore.getState().soundAlertVolume).toBe(0);
   });
 
-  it("clamps print page margin", () => {
-    useWebStore.getState().setPrintMarginMm(80);
-    expect(useWebStore.getState().printMarginMm).toBe(40);
+  it("clamps each print page margin independently", () => {
+    useWebStore.getState().setPrintMarginsMm({ top: 80, right: -5, bottom: 40, left: 12.6 });
+    expect(useWebStore.getState().printMarginsMm).toEqual({ top: 40, right: 0, bottom: 40, left: 13 });
+  });
 
-    useWebStore.getState().setPrintMarginMm(-5);
-    expect(useWebStore.getState().printMarginMm).toBe(0);
+  it("updates one print margin side without changing the others", () => {
+    useWebStore.setState({ printMarginsMm: { top: 10, right: 11, bottom: 12, left: 13 } });
+
+    useWebStore.getState().setPrintMarginsMm({ bottom: 30 });
+
+    expect(useWebStore.getState().printMarginsMm).toEqual({ top: 10, right: 11, bottom: 30, left: 13 });
   });
 
   it("normalizes print font settings", () => {
@@ -1545,6 +1551,16 @@ describe("web store", () => {
     const migrate = useWebStore.persist.getOptions().migrate!;
     const migrated = await migrate({ deferredInboxKeys: [...keys, "invalid"] }, 8) as ReturnType<typeof useWebStore.getState>;
     expect(migrated.deferredInboxKeys).toEqual(keys);
+  });
+
+  it("migrates the legacy uniform print margin to all sides", async () => {
+    const migrate = useWebStore.persist.getOptions().migrate!;
+    const migrated = (await migrate(
+      { printMarginMm: 26 },
+      8,
+    )) as ReturnType<typeof useWebStore.getState>;
+
+    expect(migrated.printMarginsMm).toEqual({ top: 26, right: 26, bottom: 26, left: 26 });
   });
 
   it("clears legacy persisted pending interaction payloads during migration", async () => {

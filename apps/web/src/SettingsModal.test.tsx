@@ -1,9 +1,10 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsModal, emptyStorageStats } from "./SettingsModal";
 import { ServerChanController } from "./useServerChan";
+import { defaultPrintMarginsMm } from "./printSettings";
 
 function serverChanStub(overrides: Partial<ServerChanController> = {}): ServerChanController {
   return {
@@ -38,7 +39,7 @@ const baseProps = {
   onPrintCustomFontFamilyChange: vi.fn(),
   onPrintFontPresetChange: vi.fn(),
   onPrintFontSizeChange: vi.fn(),
-  onPrintMarginChange: vi.fn(),
+  onPrintMarginsChange: vi.fn(),
   onPrintLayoutChange: vi.fn(),
   onToastNotificationsChange: vi.fn(),
   onWebPushSubscribe: vi.fn(),
@@ -48,7 +49,7 @@ const baseProps = {
   printCustomFontFamily: "",
   printFontPreset: "system" as const,
   printFontSizePt: 11,
-  printMarginMm: 18,
+  printMarginsMm: defaultPrintMarginsMm(),
   printLayout: "portrait" as const,
   sendShortcut: "shift-enter" as const,
   serverChan: serverChanStub(),
@@ -267,5 +268,22 @@ describe("SettingsModal", () => {
     );
     await userEvent.click(screen.getByRole("tab", { name: "Notifications" }));
     expect(screen.getByTestId("serverchan-error")).toHaveTextContent("the test push could not be delivered");
+  });
+
+  it("updates one print margin side without changing the others", async () => {
+    const onPrintMarginsChange = vi.fn();
+    render(
+      <MantineProvider>
+        <SettingsModal {...baseProps} onPrintMarginsChange={onPrintMarginsChange} printMarginsMm={{ top: 10, right: 11, bottom: 12, left: 13 }} />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("tab", { name: "Print" }));
+    act(() => {
+      screen.getByRole("slider", { name: "Print left margin" }).focus();
+    });
+    await userEvent.keyboard("{ArrowRight}");
+
+    expect(onPrintMarginsChange).toHaveBeenCalledWith({ left: 14 });
   });
 });

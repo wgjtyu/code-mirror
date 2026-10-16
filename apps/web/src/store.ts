@@ -14,6 +14,12 @@ import {
 } from "./api";
 import { errorMessage } from "./appHelpers";
 import {
+  clampPrintMarginMm,
+  defaultPrintMarginsMm,
+  normalizePrintMarginsMm,
+  type PrintMarginsMm,
+} from "./printSettings";
+import {
   createIndexedDbStorage,
   flushIndexedDbStateWrites,
   highResNow,
@@ -220,7 +226,7 @@ type WebState = {
   desktopNotificationsEnabled: boolean;
   soundAlertsEnabled: boolean;
   soundAlertVolume: number;
-  printMarginMm: number;
+  printMarginsMm: PrintMarginsMm;
   printDebugEnabled: boolean;
   printFontPreset: PrintFontPreset;
   printCustomFontFamily: string;
@@ -308,7 +314,7 @@ type WebState = {
   setDesktopNotificationsEnabled: (value: boolean) => void;
   setSoundAlertsEnabled: (value: boolean) => void;
   setSoundAlertVolume: (value: number) => void;
-  setPrintMarginMm: (value: number) => void;
+  setPrintMarginsMm: (margins: Partial<PrintMarginsMm>) => void;
   setPrintDebugEnabled: (enabled: boolean) => void;
   setPrintFontPreset: (preset: PrintFontPreset) => void;
   setPrintCustomFontFamily: (fontFamily: string) => void;
@@ -471,7 +477,7 @@ export const useWebStore = create<WebState>()(
       desktopNotificationsEnabled: true,
       soundAlertsEnabled: true,
       soundAlertVolume: 0.6,
-      printMarginMm: 18,
+      printMarginsMm: defaultPrintMarginsMm(),
       printDebugEnabled: false,
       printFontPreset: "system",
       printCustomFontFamily: "",
@@ -937,8 +943,13 @@ export const useWebStore = create<WebState>()(
         set({ soundAlertsEnabled }),
       setSoundAlertVolume: (soundAlertVolume) =>
         set({ soundAlertVolume: clampVolume(soundAlertVolume) }),
-      setPrintMarginMm: (printMarginMm) =>
-        set({ printMarginMm: clampPrintMargin(printMarginMm) }),
+      setPrintMarginsMm: (margins) =>
+        set((state) => ({
+          printMarginsMm: normalizePrintMarginsMm(
+            margins,
+            state.printMarginsMm,
+          ),
+        })),
       setPrintDebugEnabled: (printDebugEnabled) => set({ printDebugEnabled }),
       setPrintFontPreset: (printFontPreset) =>
         set({ printFontPreset: normalizePrintFontPreset(printFontPreset) }),
@@ -1613,7 +1624,7 @@ export const useWebStore = create<WebState>()(
     {
       name: "code-mirror-web-state-v1",
       storage: createJSONStorage(() => createIndexedDbStorage()),
-      version: 8,
+      version: 9,
       migrate: async (persistedState, version) =>
         await migratePersistedState(persistedState, version) as WebState,
       partialize: (state) => ({
@@ -1660,7 +1671,7 @@ export const useWebStore = create<WebState>()(
         desktopNotificationsEnabled: state.desktopNotificationsEnabled,
         soundAlertsEnabled: state.soundAlertsEnabled,
         soundAlertVolume: state.soundAlertVolume,
-        printMarginMm: clampPrintMargin(state.printMarginMm),
+        printMarginsMm: normalizePrintMarginsMm(state.printMarginsMm),
         printDebugEnabled: state.printDebugEnabled,
         printFontPreset: normalizePrintFontPreset(state.printFontPreset),
         printCustomFontFamily: sanitizePrintFontFamily(
@@ -1816,6 +1827,10 @@ async function migratePersistedState(
   if (!persistedState || typeof persistedState !== "object") return {};
   const state = persistedState as Partial<WebState>;
   const clearLegacyMessageState = version < 4;
+  // v9 把单一的打印边距迁移为四边独立边距。
+  const legacyPrintMarginMm = clampPrintMarginMm(
+    (state as { printMarginMm?: unknown }).printMarginMm,
+  );
   const migrated = {
     ...state,
     devices: safeArray(state.devices),
@@ -1850,7 +1865,12 @@ async function migratePersistedState(
       state.promptAgentBySessionId,
     ),
     soundAlertVolume: clampVolume(state.soundAlertVolume ?? 0.6),
-    printMarginMm: clampPrintMargin(state.printMarginMm ?? 18),
+    printMarginsMm: normalizePrintMarginsMm(state.printMarginsMm, {
+      top: legacyPrintMarginMm,
+      right: legacyPrintMarginMm,
+      bottom: legacyPrintMarginMm,
+      left: legacyPrintMarginMm,
+    }),
     printDebugEnabled: Boolean(state.printDebugEnabled),
     printFontPreset: normalizePrintFontPreset(state.printFontPreset),
     printCustomFontFamily: sanitizePrintFontFamily(state.printCustomFontFamily),
@@ -2133,12 +2153,6 @@ function clampVolume(value: unknown) {
   return typeof value === "number" && Number.isFinite(value)
     ? Math.min(1, Math.max(0, value))
     : 0.6;
-}
-
-function clampPrintMargin(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value)
-    ? Math.min(40, Math.max(0, Math.round(value)))
-    : 18;
 }
 
 function clampPrintFontSize(value: unknown) {

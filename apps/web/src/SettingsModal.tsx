@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { Badge, Button, Code, Group, Modal, SegmentedControl, Select, Slider, Stack, Switch, Tabs, Text, TextInput, Title, useMantineColorScheme, type MantineColorScheme } from "@mantine/core";
+import { Badge, Button, Code, Group, Modal, SegmentedControl, Select, SimpleGrid, Slider, Stack, Switch, Tabs, Text, TextInput, Title, useMantineColorScheme, type MantineColorScheme } from "@mantine/core";
 import { BrowserNotificationPermission } from "./useNotifications";
 import { PrintFontPreset, PrintLayout, SendShortcut } from "./store";
+import { PRINT_MAX_MARGIN_MM, PRINT_MIN_MARGIN_MM, type PrintMarginSide, type PrintMarginsMm } from "./printSettings";
 import { buildInfo, formatBuildTime } from "./buildInfo";
 import { canUseIndexedDB } from "./indexedDbStorage";
 import { useMobileOverlay } from "./useMobileOverlayHistory";
@@ -26,7 +27,7 @@ export function SettingsModal({
   onPrintCustomFontFamilyChange,
   onPrintFontPresetChange,
   onPrintFontSizeChange,
-  onPrintMarginChange,
+  onPrintMarginsChange,
   onPrintLayoutChange,
   onToastNotificationsChange,
   onWebPushSubscribe,
@@ -36,7 +37,7 @@ export function SettingsModal({
   printCustomFontFamily,
   printFontPreset,
   printFontSizePt,
-  printMarginMm,
+  printMarginsMm,
   printLayout,
   sendShortcut,
   serverChan,
@@ -63,7 +64,7 @@ export function SettingsModal({
   onPrintCustomFontFamilyChange: (fontFamily: string) => void;
   onPrintFontPresetChange: (preset: PrintFontPreset) => void;
   onPrintFontSizeChange: (fontSizePt: number) => void;
-  onPrintMarginChange: (marginMm: number) => void;
+  onPrintMarginsChange: (margins: Partial<PrintMarginsMm>) => void;
   onPrintLayoutChange: (layout: PrintLayout) => void;
   onToastNotificationsChange: (enabled: boolean) => void;
   onWebPushSubscribe: () => void;
@@ -73,7 +74,7 @@ export function SettingsModal({
   printCustomFontFamily: string;
   printFontPreset: PrintFontPreset;
   printFontSizePt: number;
-  printMarginMm: number;
+  printMarginsMm: PrintMarginsMm;
   printLayout: PrintLayout;
   sendShortcut: SendShortcut;
   serverChan: ServerChanController;
@@ -311,20 +312,27 @@ export function SettingsModal({
               />
             </Stack>
             <Stack gap={6}>
-              <Group justify="space-between" gap="xs">
-                <Text size="sm" fw={600}>Page margin</Text>
-                <Text size="sm" c="dimmed">{printMarginMm}mm</Text>
-              </Group>
-              <Slider
-                aria-label="Print page margin"
-                label={(value) => `${value}mm`}
-                max={40}
-                min={0}
-                onChange={onPrintMarginChange}
-                step={1}
-                value={printMarginMm}
-              />
-              <Text size="xs" c="dimmed">Used when printing markdown messages.</Text>
+              <Text size="sm" fw={600}>Page margins (mm)</Text>
+              <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+                {printMarginSideOptions().map(({ side, label }) => (
+                  <Stack key={side} gap={4}>
+                    <Group justify="space-between" gap="xs">
+                      <Text size="xs" fw={600}>{label}</Text>
+                      <Text size="xs" c="dimmed">{printMarginsMm[side]}mm</Text>
+                    </Group>
+                    <Slider
+                      thumbLabel={`Print ${side} margin`}
+                      label={(value) => `${value}mm`}
+                      max={PRINT_MAX_MARGIN_MM}
+                      min={PRINT_MIN_MARGIN_MM}
+                      onChange={(value) => onPrintMarginsChange({ [side]: value })}
+                      step={1}
+                      value={printMarginsMm[side]}
+                    />
+                  </Stack>
+                ))}
+              </SimpleGrid>
+              <Text size="xs" c="dimmed">Used when printing markdown messages. Each side can be adjusted.</Text>
             </Stack>
             <Switch
               label="Debug print area"
@@ -429,6 +437,15 @@ function sendShortcutOptions() {
     { value: "ctrl-enter", label: "Ctrl + Enter" },
     { value: "meta-enter", label: "Cmd/Ctrl + Enter" },
     { value: "enter", label: "Enter" },
+  ];
+}
+
+function printMarginSideOptions(): Array<{ side: PrintMarginSide; label: string }> {
+  return [
+    { side: "top", label: "Top" },
+    { side: "right", label: "Right" },
+    { side: "bottom", label: "Bottom" },
+    { side: "left", label: "Left" },
   ];
 }
 

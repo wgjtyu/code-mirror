@@ -3,6 +3,7 @@ import { MessageBundle, ProjectResource, Session } from "./api";
 import { projectName } from "./appHelpers";
 import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 import { printableMessageMarkdown } from "./messageUtils";
+import type { PrintMarginsMm } from "./printSettings";
 
 type UseMessagePrintingOptions = {
   activeDirectory: string;
@@ -10,7 +11,7 @@ type UseMessagePrintingOptions = {
   printDebugEnabled: boolean;
   printFontPreset: string;
   printFontSizePt: number;
-  printMarginMm: number;
+  printMarginsMm: PrintMarginsMm;
   printLayout: "portrait" | "landscape-two-column";
   projectPathInput: string;
   projectResourcesByDirectory: Record<string, ProjectResource>;
@@ -26,7 +27,7 @@ export function useMessagePrinting({
   printDebugEnabled,
   printFontPreset,
   printFontSizePt,
-  printMarginMm,
+  printMarginsMm,
   printLayout,
   projectPathInput,
   projectResourcesByDirectory,
@@ -76,7 +77,7 @@ export function useMessagePrinting({
   <meta charset="utf-8" />
   <title>Print message</title>
   <style>${messagePrintCSS({
-    marginMm: printMarginMm,
+    marginsMm: printMarginsMm,
     layout: printLayout,
     debugEnabled: printDebugEnabled,
     fontPreset: printFontPreset,
