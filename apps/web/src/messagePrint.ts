@@ -92,7 +92,8 @@ export function messagePrintCSS({ marginsMm, debugEnabled = false, fontPreset = 
     pre code { padding: 0; background: transparent; color: inherit; }
     blockquote { padding-left: 14px; border-left: 3px solid #93c5fd; color: #475569; }
     table { width: 100%; border-collapse: collapse; page-break-inside: avoid; }
-    th, td { padding: 8px 10px; border: 1px solid #dbeafe; text-align: left; vertical-align: top; }
+    /* 长 token（如下划线 ID）会把表格撑出页宽，anywhere 允许必要时在词内断行。 */
+    th, td { padding: 8px 10px; border: 1px solid #dbeafe; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
     th { background: #eff6ff; }
     a { color: #1d4ed8; text-decoration: underline; }
     @page {

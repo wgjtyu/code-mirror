@@ -28,6 +28,12 @@ describe("messagePrintCSS", () => {
     expect(css).toContain("margin: 10mm 20mm 30mm 40mm;");
   });
 
+  it("wraps long table cell tokens to keep tables inside the printable area", () => {
+    const css = messagePrintCSS({ marginsMm: margins(18) });
+
+    expect(css).toContain("th, td { padding: 8px 10px; border: 1px solid #dbeafe; text-align: left; vertical-align: top; overflow-wrap: anywhere; }");
+  });
+
   it("uses A4 landscape double-column layout when selected", () => {
     const css = messagePrintCSS({ marginsMm: margins(18), layout: "landscape-two-column" });
 
