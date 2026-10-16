@@ -238,6 +238,10 @@ Each Web Push subscription (one device or session) pauses its native pushes afte
 
 Suppressed and old native pushes are not replayed: older pending rows are discarded on activity, and a suppressed subscription creates no new pending row. The durable Cloud notification history remains available the whole time and is authoritative; the visible client reconciles it through the HTTP snapshot plus SSE invalidation stream, not over WSS. See ADR-0040 for the threshold, reset, and failure semantics.
 
+### Pi completion and approval notifications
+
+Pi completions and approvals do not depend on Cloud observing the prompt or the raw event stream. The Agent reports each state change over the tunnel, and Cloud pushes the notification right away when no client of that device is connected. A connected page, over direct transport or relay, counts as present and suppresses the push, so a page that is open on the device receives no duplicate native notification. The push goes to the account's last-used subscription. Upgrade the Agent before Cloud: an old Cloud ignores the Agent report and keeps its own observation, but a new Cloud has no fallback source while the Agent is old, so notifications are lost in that order. See ADR-0099.
+
 ### iOS/iPadOS requirements
 
 Web Push on iOS and iPadOS requires a device running iOS/iPadOS 16.4 or later, a secure (HTTPS) origin, and an installed standalone Web application: Safari will not enable push or notifications for a browser tab. Add Code Mirror to the Home Screen with Share → "Add to Home Screen", then open the installed app. The web client detects a non-installed iOS Safari context and reports that push requires installation instead of attempting to subscribe.
