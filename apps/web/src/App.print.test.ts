@@ -7,14 +7,14 @@ function margins(top: number, right = top, bottom = top, left = top): PrintMargi
 }
 
 describe("messagePrintCSS", () => {
-  it("uses the configured margins as printable content padding", () => {
+  it("applies the configured margins to every printed page through @page", () => {
     const css = messagePrintCSS({ marginsMm: margins(30) });
 
     expect(css).toContain("@page {");
     expect(css).toContain("size: A4 portrait;");
-    expect(css).toContain("margin: 0;");
+    expect(css).toContain("margin: 30mm 30mm 30mm 30mm;");
     expect(css).toContain('content: "Page " counter(page) " / " counter(pages);');
-    expect(css).toContain("body { padding: 30mm 30mm 30mm 30mm; }");
+    expect(css).toContain("body { padding: 0; }");
     expect(css).toContain(".print-document-header { max-width: none; margin: 0 0 18px; }");
     expect(css).toContain('font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;');
     expect(css).toContain("font-size: 11pt;");
@@ -25,7 +25,7 @@ describe("messagePrintCSS", () => {
   it("applies each page margin side independently", () => {
     const css = messagePrintCSS({ marginsMm: { top: 10, right: 20, bottom: 30, left: 40 } });
 
-    expect(css).toContain("body { padding: 10mm 20mm 30mm 40mm; }");
+    expect(css).toContain("margin: 10mm 20mm 30mm 40mm;");
   });
 
   it("uses A4 landscape double-column layout when selected", () => {
@@ -43,7 +43,7 @@ describe("messagePrintCSS", () => {
   it("clamps invalid margins per side", () => {
     const css = messagePrintCSS({ marginsMm: { top: 80, right: -5, bottom: 40, left: 12.6 } });
 
-    expect(css).toContain("body { padding: 40mm 0mm 40mm 13mm; }");
+    expect(css).toContain("margin: 40mm 0mm 40mm 13mm;");
   });
 
   it("adds printable area debug styles when enabled", () => {
@@ -51,7 +51,7 @@ describe("messagePrintCSS", () => {
 
     expect(css).toContain("outline: 1.5mm solid rgba(220, 38, 38, 0.85);");
     expect(css).toContain("background: rgba(59, 130, 246, 0.08) !important;");
-    expect(css).toContain("min-height: calc(100vh - (20mm));");
+    expect(css).toContain("min-height: 100vh;");
     expect(css).toContain("background: rgba(34, 197, 94, 0.08);");
   });
 

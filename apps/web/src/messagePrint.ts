@@ -18,12 +18,11 @@ export function messagePrintCSS({ marginsMm, debugEnabled = false, fontPreset = 
   fontSizePt?: number;
   layout?: "portrait" | "landscape-two-column";
 }) {
-  // 四条边分别取值，避免打印内边距被合并成一个统一值。
+  // 四条边分别取值，避免打印边距被合并成一个统一值。
   const pageMarginTopMm = clampPrintMarginMm(marginsMm.top);
   const pageMarginRightMm = clampPrintMarginMm(marginsMm.right);
   const pageMarginBottomMm = clampPrintMarginMm(marginsMm.bottom);
   const pageMarginLeftMm = clampPrintMarginMm(marginsMm.left);
-  const pageMarginVerticalSumMm = pageMarginTopMm + pageMarginBottomMm;
   const printFontSizePt = Math.min(18, Math.max(8, Math.round(Number.isFinite(fontSizePt) ? fontSizePt : 11)));
   const printFontFamily = printFontFamilyForPreset(fontPreset, customFontFamily);
   const isLandscape = layout === "landscape-two-column";
@@ -35,7 +34,7 @@ export function messagePrintCSS({ marginsMm, debugEnabled = false, fontPreset = 
         background: rgba(59, 130, 246, 0.08) !important;
       }
       .print-markdown-content {
-        min-height: calc(100vh - (${pageMarginVerticalSumMm}mm));
+        min-height: 100vh;
         background: rgba(34, 197, 94, 0.08);
       }
     ` : "";
@@ -98,7 +97,8 @@ export function messagePrintCSS({ marginsMm, debugEnabled = false, fontPreset = 
     a { color: #1d4ed8; text-decoration: underline; }
     @page {
       size: ${isLandscape ? "A4 landscape" : "A4 portrait"};
-      margin: 0;
+      /* 边距必须写在 @page 上，body padding 只能作用于文档首尾，中间页会丢上下边距。 */
+      margin: ${pageMarginTopMm}mm ${pageMarginRightMm}mm ${pageMarginBottomMm}mm ${pageMarginLeftMm}mm;
       @bottom-right {
         content: "Page " counter(page) " / " counter(pages);
         color: #64748b;
@@ -107,7 +107,7 @@ export function messagePrintCSS({ marginsMm, debugEnabled = false, fontPreset = 
       }
     }
     @media print {
-      body { padding: ${pageMarginTopMm}mm ${pageMarginRightMm}mm ${pageMarginBottomMm}mm ${pageMarginLeftMm}mm; }
+      body { padding: 0; }
       .print-document-header { max-width: none; margin: 0 0 18px; }
       .print-markdown-content { max-width: none; margin: 0; }
       ${isLandscape ? ".print-markdown-content { column-count: 2; }" : ".print-markdown-content { column-count: 1; }"}
