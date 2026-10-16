@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -87,6 +88,8 @@ func TestHandleSessionDeleteBlocksBusySessionViaMergedStatus(t *testing.T) {
 		switch r.URL.Path {
 		case "/session/status":
 			_, _ = w.Write([]byte(`{"ses_busy_upstream":{"type":"busy"}}`))
+		case "/session/ses_busy_upstream/children":
+			_, _ = w.Write([]byte(`[]`))
 		default:
 			t.Fatalf("unexpected path %q during preflight", r.URL.Path)
 		}
@@ -200,6 +203,136 @@ func TestHandleSessionDeleteSurvivorReturnsError(t *testing.T) {
 	}
 	if !strings.Contains(response.Error, "still present") {
 		t.Fatalf("expected survivor error, got: %s", response.Error)
+	}
+}
+
+// 大树（超过旧的 64 个总量上限）必须能分批删除成功：子会话全部先于根会话
+// 删除，每个会话只调用一次上游 DELETE。
+func TestHandleSessionDeleteLargeTreeDeletesInBatches(t *testing.T) {
+	workspace, manager := newTestManager(t)
+	const childCount = sessionDeleteBatchSize + 40
+	childIDs := make([]string, 0, childCount)
+	childrenJSON := strings.Builder{}
+	childrenJSON.WriteString("[")
+	for i := 0; i < childCount; i++ {
+		id := fmt.Sprintf("ses_child%03d", i)
+		childIDs = append(childIDs, id)
+		if i > 0 {
+			childrenJSON.WriteString(",")
+		}
+		fmt.Fprintf(&childrenJSON, `{"id":%q}`, id)
+	}
+	childrenJSON.WriteString("]")
+	var mu sync.Mutex
+	deleteCalls := map[string]int{}
+	var deleteOrder []string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/session/status":
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/session/ses_root/children":
+			_, _ = w.Write([]byte(childrenJSON.String()))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/session/ses_child") && strings.HasSuffix(r.URL.Path, "/children"):
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/session/ses_"):
+			id := strings.TrimPrefix(r.URL.Path, "/session/")
+			mu.Lock()
+			deleteCalls[id]++
+			deleteOrder = append(deleteOrder, id)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`true`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/session/ses_"):
+			http.NotFound(w, r)
+		default:
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer opencode.Close()
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodDelete, Path: "/session/ses_root", ProjectPath: workspace})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body: %s", response.Status, http.StatusOK, response.Error)
+	}
+	var body struct {
+		OK                bool     `json:"ok"`
+		DeletedSessionIDs []string `json:"deletedSessionIds"`
+	}
+	if err := json.Unmarshal(response.Body, &body); err != nil {
+		t.Fatalf("unmarshal body: %v", err)
+	}
+	if len(body.DeletedSessionIDs) != childCount+1 {
+		t.Fatalf("deleted count = %d, want %d", len(body.DeletedSessionIDs), childCount+1)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, id := range append(childIDs, "ses_root") {
+		if deleteCalls[id] != 1 {
+			t.Fatalf("delete calls for %s = %d, want 1", id, deleteCalls[id])
+		}
+	}
+	if len(deleteOrder) != childCount+1 || deleteOrder[len(deleteOrder)-1] != "ses_root" {
+		t.Fatalf("root session must be deleted last, order tail: %v", deleteOrder[max(0, len(deleteOrder)-3):])
+	}
+}
+
+// 超过 sessionTreeMaxNodes 安全上限的异常树仍然失败关闭，且不会发出任何
+// 上游 DELETE。
+func TestHandleSessionDeleteTreeExceedsSafetyCap(t *testing.T) {
+	workspace, manager := newTestManager(t)
+	var mu sync.Mutex
+	deleteCalled := false
+	counter := 0
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/session/status":
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/session/ses_") && strings.HasSuffix(r.URL.Path, "/children"):
+			// 每个会话都返回一批新子会话，形成无限膨胀的树。
+			mu.Lock()
+			var b strings.Builder
+			b.WriteString("[")
+			for i := 0; i < 8; i++ {
+				counter++
+				if i > 0 {
+					b.WriteString(",")
+				}
+				fmt.Fprintf(&b, `{"id":"ses_gen_%d"}`, counter)
+			}
+			b.WriteString("]")
+			mu.Unlock()
+			_, _ = w.Write([]byte(b.String()))
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/session/ses_"):
+			mu.Lock()
+			deleteCalled = true
+			mu.Unlock()
+			_, _ = w.Write([]byte(`true`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/session/ses_"):
+			http.NotFound(w, r)
+		default:
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer opencode.Close()
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodDelete, Path: "/session/ses_root", ProjectPath: workspace})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if response.Status != http.StatusBadGateway {
+		t.Fatalf("status = %d, want %d; body: %s", response.Status, http.StatusBadGateway, response.Error)
+	}
+	if !strings.Contains(response.Error, "maximum size") {
+		t.Fatalf("expected tree size cap error, got: %s", response.Error)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if deleteCalled {
+		t.Fatalf("upstream DELETE must not be issued when the tree exceeds the safety cap")
 	}
 }
 

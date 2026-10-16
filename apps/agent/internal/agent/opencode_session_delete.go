@@ -13,13 +13,19 @@ import (
 	"time"
 
 	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
 )
 
 const (
 	sessionDeleteMaxAttempts = 3
 	sessionDeleteRetryDelay  = 150 * time.Millisecond
 	sessionChildrenListLimit = 1000
-	sessionDeleteTotalCap    = 64
+	// sessionDeleteBatchSize 限制单批状态检查与删除的会话数量。
+	// 大树删除按此批量分批推进，避免单批操作占用过长时间。
+	sessionDeleteBatchSize = 64
+	// sessionTreeMaxNodes 是会话树遍历的安全上限，防止异常树（如循环引用
+	// 或无限膨胀）耗尽资源。正常删除不再受此上限拦截，只有遍历阶段会检查。
+	sessionTreeMaxNodes = 1024
 )
 
 var errSessionBusy = errors.New("session is busy or retrying; refuse permanent delete")
@@ -250,17 +256,34 @@ func (p *OpencodeProxy) retryPendingCleanups(projectPath string) {
 
 func (p *OpencodeProxy) handleSessionDelete(ctx context.Context, request protocol.Envelope, sessionID string) (protocol.Envelope, error) {
 	if strings.TrimSpace(request.ProjectPath) == "" {
+		zap.L().Warn("opencode session delete rejected: project path is required",
+			zap.String("sessionID", sessionID),
+		)
 		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "project path is required"}, nil
 	}
 	if p.Manager == nil {
+		zap.L().Warn("opencode session delete rejected: opencode manager is not configured",
+			zap.String("sessionID", sessionID),
+			zap.String("projectPath", request.ProjectPath),
+		)
 		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "opencode manager is not configured"}, nil
 	}
 	if _, err := p.Manager.validateRequestDirectory(request.ProjectPath); err != nil {
+		zap.L().Warn("opencode session delete rejected: project path is outside allowed workspace roots",
+			zap.String("sessionID", sessionID),
+			zap.String("projectPath", request.ProjectPath),
+			zap.Error(err),
+		)
 		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "project path is outside allowed workspace roots"}, nil
 	}
 	if status, ok := p.Manager.SessionRuntimeStatus(sessionID); ok {
 		switch status {
 		case "busy", "retry":
+			zap.L().Warn("opencode session delete rejected: session is busy or retrying",
+				zap.String("sessionID", sessionID),
+				zap.String("projectPath", request.ProjectPath),
+				zap.String("status", status),
+			)
 			return protocol.Envelope{
 				OK:     false,
 				Status: http.StatusConflict,
@@ -269,24 +292,54 @@ func (p *OpencodeProxy) handleSessionDelete(ctx context.Context, request protoco
 		}
 	}
 	p.retryPendingCleanups(request.ProjectPath)
-	allIDs, err := p.collectAllSessionIDs(ctx, request, sessionID, map[string]bool{})
+	orderedIDs, err := p.collectSessionTree(ctx, request, sessionID)
+	if err == nil {
+		err = p.assertSessionsIdleUpstream(ctx, request, orderedIDs)
+	}
 	if err != nil {
 		var ce *sessionConflictError
-		if errors.As(err, &ce) {
+		switch {
+		case errors.As(err, &ce):
+			zap.L().Warn("opencode session delete rejected: session is busy or retrying",
+				zap.String("sessionID", sessionID),
+				zap.String("projectPath", request.ProjectPath),
+				zap.Error(ce),
+			)
 			return protocol.Envelope{OK: false, Status: http.StatusConflict, Error: ce.Error()}, nil
-		}
-		if errors.Is(err, errSessionBusy) {
+		case errors.Is(err, errSessionBusy):
+			zap.L().Warn("opencode session delete rejected: session is busy or retrying",
+				zap.String("sessionID", sessionID),
+				zap.String("projectPath", request.ProjectPath),
+				zap.Error(err),
+			)
 			return protocol.Envelope{OK: false, Status: http.StatusConflict, Error: err.Error()}, nil
+		default:
+			zap.L().Warn("opencode session delete failed: session tree preflight failed",
+				zap.String("sessionID", sessionID),
+				zap.String("projectPath", request.ProjectPath),
+				zap.Error(err),
+			)
+			return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: err.Error()}, nil
 		}
-		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: err.Error()}, nil
 	}
 	if err := p.ensureMessageBlobStore(); err != nil {
+		zap.L().Warn("opencode session delete failed: message blob store is not available",
+			zap.String("sessionID", sessionID),
+			zap.String("projectPath", request.ProjectPath),
+			zap.Error(err),
+		)
 		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "session deletion is not available"}, nil
 	}
-	for _, id := range allIDs {
+	for _, id := range orderedIDs {
 		if status, ok := p.Manager.SessionRuntimeStatus(id); ok {
 			switch status {
 			case "busy", "retry":
+				zap.L().Warn("opencode session delete rejected: session is busy or retrying",
+					zap.String("sessionID", sessionID),
+					zap.String("projectPath", request.ProjectPath),
+					zap.String("conflictSessionID", id),
+					zap.String("status", status),
+				)
 				return protocol.Envelope{
 					OK:     false,
 					Status: http.StatusConflict,
@@ -297,95 +350,130 @@ func (p *OpencodeProxy) handleSessionDelete(ctx context.Context, request protoco
 	}
 	mutation := p.pageCache().beginMutation(request.ProjectPath, sessionID)
 	defer p.pageCache().endMutation(mutation)
-	release, err := p.sessionDeleteGate.acquireDelete(allIDs)
+	release, err := p.sessionDeleteGate.acquireDelete(orderedIDs)
 	if err != nil {
+		zap.L().Warn("opencode session delete rejected: session deletion is already in progress",
+			zap.String("sessionID", sessionID),
+			zap.String("projectPath", request.ProjectPath),
+			zap.Error(err),
+		)
 		return protocol.Envelope{OK: false, Status: http.StatusConflict, Error: "session deletion is already in progress"}, nil
 	}
 	defer release()
 	result := &sessionDeleteResult{}
-	survivors, err := p.collectiveSessionDelete(ctx, request, sessionID, map[string]bool{}, result)
-	if err != nil {
+	if err := p.deleteSessionTreeBatched(ctx, request, orderedIDs, result); err != nil {
+		zap.L().Warn("opencode session delete failed: batched tree delete failed",
+			zap.String("sessionID", sessionID),
+			zap.String("projectPath", request.ProjectPath),
+			zap.Int("deletedCount", len(result.deletedSessionIDs)),
+			zap.Error(err),
+		)
 		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: err.Error()}, nil
 	}
-	if len(survivors) > 0 {
-		return protocol.Envelope{
-			OK:     false,
-			Status: http.StatusBadGateway,
-			Error:  fmt.Sprintf("sessions still present after delete: %s", strings.Join(survivors, ", ")),
-		}, nil
-	}
+	zap.L().Info("opencode session delete completed",
+		zap.String("sessionID", sessionID),
+		zap.String("projectPath", request.ProjectPath),
+		zap.Int("deletedCount", len(result.deletedSessionIDs)),
+	)
 	body, _ := json.Marshal(map[string]any{"ok": true, "deletedSessionIds": result.deletedSessionIDs})
 	return protocol.Envelope{OK: true, Status: http.StatusOK, Body: body}, nil
 }
 
-func (p *OpencodeProxy) collectAllSessionIDs(ctx context.Context, request protocol.Envelope, sessionID string, visited map[string]bool) ([]string, error) {
-	if visited[sessionID] {
-		return nil, nil
-	}
-	visited[sessionID] = true
-	if len(visited) > sessionDeleteTotalCap {
-		return nil, fmt.Errorf("session tree exceeds maximum depth of %d", sessionDeleteTotalCap)
-	}
-	envelope, err := p.handle(ctx, protocol.Envelope{
-		Method:      http.MethodGet,
-		Path:        "/session/status",
-		ProjectPath: request.ProjectPath,
-		ProjectID:   request.ProjectID,
-		Headers:     request.Headers,
-		Query:       "cmSessionIds=" + sessionID,
-	}, true)
-	if err != nil {
-		return nil, fmt.Errorf("status check for session %s: %w", sessionID, err)
-	}
-	if !envelope.OK {
-		return nil, fmt.Errorf("status check for session %s: upstream returned status %d", sessionID, envelope.Status)
-	}
-	var statuses map[string]struct {
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(envelope.Body, &statuses); err != nil {
-		return nil, fmt.Errorf("status check for session %s: invalid response", sessionID)
-	}
-	if s, ok := statuses[sessionID]; ok && (s.Type == "busy" || s.Type == "retry") {
-		return nil, &sessionConflictError{sessionID: sessionID, status: s.Type}
-	}
-	children, err := p.discoverSessionDescendants(ctx, request, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	allIDs := []string{sessionID}
-	for _, childID := range children {
-		childIDs, err := p.collectAllSessionIDs(ctx, request, childID, visited)
+// collectSessionTree 广度优先遍历会话树，返回按深度从深到浅排序的会话 ID
+// 列表（子会话始终排在父会话之前），供分批逐层删除使用。遍历本身不再受
+// 旧的 64 个总量上限拦截，只受 sessionTreeMaxNodes 安全上限保护。
+func (p *OpencodeProxy) collectSessionTree(ctx context.Context, request protocol.Envelope, rootID string) ([]string, error) {
+	visited := map[string]bool{rootID: true}
+	depth := map[string]int{rootID: 0}
+	order := []string{rootID}
+	queue := []string{rootID}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		children, err := p.discoverSessionDescendants(ctx, request, id)
 		if err != nil {
 			return nil, err
 		}
-		allIDs = append(allIDs, childIDs...)
+		for _, childID := range children {
+			// 菱形结构（多父节点）下取最深路径，保证所有父节点都晚于子节点删除。
+			if candidate := depth[id] + 1; candidate > depth[childID] {
+				depth[childID] = candidate
+			}
+			if visited[childID] {
+				continue
+			}
+			visited[childID] = true
+			if len(visited) > sessionTreeMaxNodes {
+				return nil, fmt.Errorf("session tree exceeds maximum size of %d sessions", sessionTreeMaxNodes)
+			}
+			order = append(order, childID)
+			queue = append(queue, childID)
+		}
 	}
-	return allIDs, nil
+	// 深度降序稳定排序：同层保持发现顺序，子会话永远先于父会话。
+	sort.SliceStable(order, func(i, j int) bool { return depth[order[i]] > depth[order[j]] })
+	return order, nil
 }
 
-func (p *OpencodeProxy) collectiveSessionDelete(ctx context.Context, request protocol.Envelope, sessionID string, visited map[string]bool, result *sessionDeleteResult) ([]string, error) {
-	children, err := p.discoverSessionDescendants(ctx, request, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	for _, childID := range children {
-		if visited[childID] {
-			continue
-		}
-		visited[childID] = true
-		if len(visited) > sessionDeleteTotalCap {
-			return nil, fmt.Errorf("session tree exceeds maximum depth of %d", sessionDeleteTotalCap)
-		}
-		survivors, err := p.collectiveSessionDelete(ctx, request, childID, visited, result)
+// assertSessionsIdleUpstream 分批检查会话的上游运行状态（每批不超过
+// sessionDeleteBatchSize），发现 busy 或 retry 状态时返回冲突错误拒绝删除。
+func (p *OpencodeProxy) assertSessionsIdleUpstream(ctx context.Context, request protocol.Envelope, ids []string) error {
+	for start := 0; start < len(ids); start += sessionDeleteBatchSize {
+		batch := ids[start:min(start+sessionDeleteBatchSize, len(ids))]
+		envelope, err := p.handle(ctx, protocol.Envelope{
+			Method:      http.MethodGet,
+			Path:        "/session/status",
+			ProjectPath: request.ProjectPath,
+			ProjectID:   request.ProjectID,
+			Headers:     request.Headers,
+			Query:       "cmSessionIds=" + strings.Join(batch, ","),
+		}, true)
 		if err != nil {
-			return survivors, err
+			return fmt.Errorf("status check batch: %w", err)
 		}
-		if len(survivors) > 0 {
-			return survivors, nil
+		if !envelope.OK {
+			return fmt.Errorf("status check batch: upstream returned status %d", envelope.Status)
+		}
+		var statuses map[string]struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(envelope.Body, &statuses); err != nil {
+			return fmt.Errorf("status check batch: invalid response")
+		}
+		for _, id := range batch {
+			if s, ok := statuses[id]; ok && (s.Type == "busy" || s.Type == "retry") {
+				return &sessionConflictError{sessionID: id, status: s.Type}
+			}
 		}
 	}
-	return p.deleteAndVerifySession(ctx, request, sessionID, result)
+	return nil
+}
+
+// deleteSessionTreeBatched 按 collectSessionTree 给出的深度降序列表分批删除
+// 会话（每批不超过 sessionDeleteBatchSize）。任一会话删除失败或验证未通过
+// 即中止，已删除的会话保持已确认状态，剩余树结构不被破坏。
+func (p *OpencodeProxy) deleteSessionTreeBatched(ctx context.Context, request protocol.Envelope, orderedIDs []string, result *sessionDeleteResult) error {
+	total := len(orderedIDs)
+	for start := 0; start < total; start += sessionDeleteBatchSize {
+		batch := orderedIDs[start:min(start+sessionDeleteBatchSize, total)]
+		for _, id := range batch {
+			survivors, err := p.deleteAndVerifySession(ctx, request, id, result)
+			if err != nil {
+				return err
+			}
+			if len(survivors) > 0 {
+				return fmt.Errorf("sessions still present after delete: %s", strings.Join(survivors, ", "))
+			}
+		}
+		if start+sessionDeleteBatchSize < total {
+			zap.L().Info("opencode session delete batch completed",
+				zap.String("projectPath", request.ProjectPath),
+				zap.Int("deletedCount", len(result.deletedSessionIDs)),
+				zap.Int("totalCount", total),
+			)
+		}
+	}
+	return nil
 }
 
 func (p *OpencodeProxy) discoverSessionDescendants(ctx context.Context, request protocol.Envelope, sessionID string) ([]string, error) {
