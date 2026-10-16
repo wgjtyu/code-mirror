@@ -707,9 +707,10 @@ describe("SessionList delete action", () => {
   it("exposes a delete menu item for operators when the runtime is idle", async () => {
     renderDelete();
     await openMenu();
-    const menuItem = getMenuItem(/Delete session Target session/);
+    const menuItem = getMenuItem("Delete");
     expect(menuItem).toBeInTheDocument();
     expect(menuItem).not.toHaveAttribute("data-disabled");
+    expect(menuItem).toHaveAttribute("aria-label", "Delete session Target session");
   });
 
   it("renders the delete menu item disabled when the raw runtime is busy", async () => {
@@ -751,10 +752,54 @@ describe("SessionList delete action", () => {
       </MantineProvider>,
     );
     await openMenu();
-    const menuItem = getMenuItem(/Delete session Target session/);
+    const menuItem = getMenuItem("Delete");
     fireEvent.click(menuItem);
     expect(onDeleteSession).toHaveBeenCalledWith(session);
     expect(onLoadMessages).not.toHaveBeenCalled();
+  });
+
+  it("exposes the same archive and delete menu for Pi sessions", async () => {
+    const onDeleteSession = vi.fn();
+    const onPreferenceChange = vi.fn();
+    const piSession = {
+      id: "pis_target",
+      title: "Pi session",
+      updatedAt: "2026-06-22T00:00:00Z",
+    };
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          onDeleteSession={onDeleteSession}
+          onPreferenceChange={onPreferenceChange}
+          sessionAccessRoles={{ pis_target: "owner" }}
+          sessions={[piSession]}
+        />
+      </MantineProvider>,
+    );
+    const trigger = await screen.findByRole("button", {
+      name: "Session menu for Pi session",
+    });
+    fireEvent.click(trigger);
+    await waitFor(() => {
+      const dropdownId = trigger.getAttribute("aria-controls");
+      expect(dropdownId && document.getElementById(dropdownId)).toBeTruthy();
+    });
+    const menuItems = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    );
+    const archiveItem = menuItems.find((item) => item.textContent === "Archive");
+    const deleteItem = menuItems.find((item) => item.textContent === "Delete");
+    expect(archiveItem).toHaveAttribute(
+      "aria-label",
+      "Archive session Pi session",
+    );
+    expect(deleteItem).toHaveAttribute(
+      "aria-label",
+      "Delete session Pi session",
+    );
+    fireEvent.click(deleteItem!);
+    expect(onDeleteSession).toHaveBeenCalledWith(piSession);
   });
 
   it("hides the delete menu item for viewer role but still shows the archive menu", async () => {
@@ -772,10 +817,10 @@ describe("SessionList delete action", () => {
     );
     await openMenu();
     expect(
-      queryMenuItem(/Delete session Target session/),
+      queryMenuItem("Delete"),
     ).not.toBeInTheDocument();
     expect(
-      getMenuItem("Archive session Target session"),
+      getMenuItem("Archive"),
     ).toBeInTheDocument();
   });
 
@@ -794,7 +839,7 @@ describe("SessionList delete action", () => {
     );
     await openMenu();
     expect(
-      queryMenuItem(/Delete session Target session/),
+      queryMenuItem("Delete"),
     ).not.toBeInTheDocument();
   });
 
@@ -862,8 +907,12 @@ describe("SessionList archived delete action", () => {
     const menuItem = Array.from(
       document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     )
-      .find((item) => item.textContent === "Delete session Archived session");
+      .find((item) => item.textContent === "Delete");
     expect(menuItem).toBeInTheDocument();
+    expect(menuItem).toHaveAttribute(
+      "aria-label",
+      "Delete session Archived session",
+    );
     fireEvent.click(menuItem!);
     expect(onDeleteSession).toHaveBeenCalledWith(archivedSession);
   });
@@ -893,13 +942,13 @@ describe("SessionList archived delete action", () => {
     );
     expect(
       menuItems.find(
-        (item) => item.textContent === "Delete session Archived session",
+        (item) => item.textContent === "Delete",
       ),
     ).toBeUndefined();
     // Restore is still present so the operator can un-archive the session.
     expect(
       menuItems.find(
-        (item) => item.textContent === "Restore session Archived session",
+        (item) => item.textContent === "Restore",
       ),
     ).toBeInTheDocument();
   });

@@ -435,14 +435,6 @@ export function MobileSessionList({
                           sessionRuntimeStatuses[session.id] === "busy" ||
                           sessionRuntimeStatuses[session.id] === "retry"
                         }
-                        deleteTooltip={
-                          deletePendingSessionIds.has(session.id)
-                            ? "Deleting session…"
-                            : sessionRuntimeStatuses[session.id] === "busy" ||
-                                sessionRuntimeStatuses[session.id] === "retry"
-                              ? "Stop the session before deleting"
-                              : `Delete session ${session.title || session.id}`
-                        }
                       />
                       {canShare(accessRole) && (
                         <Tooltip
@@ -545,7 +537,6 @@ export function MobileSessionList({
                       }
                       deletePending={deletePendingSessionIds.has(session.id)}
                       deleteDisabled={false}
-                      deleteTooltip={`Delete session ${session.title || session.id}`}
                     />
                   </Group>
                 </div>

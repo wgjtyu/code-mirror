@@ -451,14 +451,6 @@ export function SessionList({
                               sessionRuntimeStatuses[session.id] === "busy" ||
                               sessionRuntimeStatuses[session.id] === "retry"
                             }
-                            deleteTooltip={
-                              deletePendingSessionIds.has(session.id)
-                                ? "Deleting session…"
-                                : sessionRuntimeStatuses[session.id] === "busy" ||
-                                    sessionRuntimeStatuses[session.id] === "retry"
-                                  ? "Stop the session before deleting"
-                                  : `Delete session ${session.title || session.id}`
-                            }
                           />
                         </div>
                       )}
@@ -564,7 +556,6 @@ export function SessionList({
                           }
                           deletePending={deletePendingSessionIds.has(session.id)}
                           deleteDisabled={false}
-                          deleteTooltip={`Delete session ${session.title || session.id}`}
                         />
                       </div>
                     </div>

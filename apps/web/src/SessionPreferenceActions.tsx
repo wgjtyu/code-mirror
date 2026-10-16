@@ -34,7 +34,6 @@ export function SessionPreferenceActions({
   onDeleteSession,
   deleteDisabled,
   deletePending,
-  deleteTooltip,
 }: {
   session: Session;
   disabled?: boolean;
@@ -46,7 +45,6 @@ export function SessionPreferenceActions({
   onDeleteSession?: (session: Session) => void;
   deleteDisabled?: boolean;
   deletePending?: boolean;
-  deleteTooltip?: string;
 }) {
   const showActions = onPreferenceChange || onDeleteSession;
   if (!showActions) return null;
@@ -54,7 +52,13 @@ export function SessionPreferenceActions({
   const archived = session.preferenceState === "archived";
   const name = session.title || session.id;
   const starLabel = `${starred ? "Unstar" : "Star"} session ${name}`;
-  const archiveLabel = `${archived ? "Restore" : "Archive"} session ${name}`;
+  const archiveLabel = archived ? "Restore" : "Archive";
+  // 菜单项只展示动作名，会话名保留在 aria-label 中供读屏区分。
+  const deleteLabel = deletePending
+    ? "Deleting session…"
+    : deleteDisabled
+      ? "Stop the session before deleting"
+      : "Delete";
   const size = mobile ? "lg" : "sm";
   return (
     <>
@@ -99,6 +103,7 @@ export function SessionPreferenceActions({
           <Menu.Dropdown onClick={(event) => event.stopPropagation()}>
             {onPreferenceChange && (
               <Menu.Item
+                aria-label={`${archiveLabel} session ${name}`}
                 leftSection={
                   archived ? <IconRestore size={15} /> : <IconArchive size={15} />
                 }
@@ -111,12 +116,13 @@ export function SessionPreferenceActions({
             )}
             {onDeleteSession && (
               <Menu.Item
+                aria-label={`Delete session ${name}`}
                 color="red"
                 leftSection={<IconTrash size={15} />}
                 disabled={deleteDisabled || deletePending}
                 onClick={() => onDeleteSession(session)}
               >
-                {deleteTooltip || `Delete session ${name}`}
+                {deleteLabel}
               </Menu.Item>
             )}
           </Menu.Dropdown>
