@@ -877,6 +877,49 @@ func TestSessionDeletionPublishesOnlyAfterCommit(t *testing.T) {
 	}
 }
 
+// TestSessionDeletionUpstreamErrorPassthrough verifies that the Agent's
+// failure reason reaches the HTTP caller so the Web client can display the
+// real cause instead of a generic "session deletion failed".
+func TestSessionDeletionUpstreamErrorPassthrough(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	owner := currentUser(t, server, adminCookie)
+	device, _, err := server.devices.create(owner.ID, "mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_treecap","directory":"/workspace/app"}]`), true)
+	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
+		if req.Method == http.MethodDelete && req.Path == "/session/ses_treecap" {
+			return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "session tree exceeds maximum size of 1024 sessions"}
+		}
+		return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{}`)}
+	})
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodDelete, "/api/resources/sessions/ses_treecap", nil)
+	request.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal body: %v", err)
+	}
+	if body.Error.Code != "upstream_delete_failed" {
+		t.Fatalf("error code = %q, want upstream_delete_failed", body.Error.Code)
+	}
+	if !strings.Contains(body.Error.Message, "session tree exceeds maximum size") {
+		t.Fatalf("expected upstream message passthrough, got: %q", body.Error.Message)
+	}
+}
+
 // TestSessionDeletion429MapsDistinctly verifies that an upstream 429 response
 // surfaces as HTTP 429 (not 409) so the Web client can display a retry-after.
 func TestSessionDeletion429MapsDistinctly(t *testing.T) {

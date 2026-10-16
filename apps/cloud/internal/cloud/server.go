@@ -860,6 +860,12 @@ func (s *Server) handleDeleteResourceSession(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusNotFound, "session_not_found", "session not found")
 			return
 		}
+		var upErr *upstreamSessionDeleteError
+		if errors.As(err, &upErr) {
+			// 透传 Agent 的真实失败原因，让前端展示具体错误消息。
+			writeError(w, http.StatusBadGateway, "upstream_delete_failed", upErr.message)
+			return
+		}
 		status, code := tunnelHTTPError(err)
 		writeError(w, status, code, "session deletion failed")
 		return

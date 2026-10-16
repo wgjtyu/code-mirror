@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -505,12 +506,37 @@ func (s *Server) upstreamDeleteSession(ctx context.Context, session sessionResou
 		// Confirmed busy: surface as 409 only.
 		return false, nil, errSessionBusy
 	}
-	return false, nil, errors.New("upstream session deletion failed")
+	return false, nil, newUpstreamSessionDeleteError(response)
 }
 
 // errSessionRetryTooMany is mapped to 429 by the HTTP handler (req #11:
 // "preserve 429").
 var errSessionRetryTooMany = errors.New("session retry-after limit reached")
+
+// upstreamSessionDeleteError 携带 Agent 返回的失败原因，HTTP 处理器据此
+// 向调用方展示真实错误消息，而不是通用的 "session deletion failed"。
+type upstreamSessionDeleteError struct {
+	status  int
+	message string
+}
+
+func (e *upstreamSessionDeleteError) Error() string {
+	return fmt.Sprintf("upstream session deletion failed (status %d): %s", e.status, e.message)
+}
+
+// upstreamDeleteMessageMaxLen 限制透传给前端的上游错误消息长度。
+const upstreamDeleteMessageMaxLen = 300
+
+func newUpstreamSessionDeleteError(response protocol.Envelope) *upstreamSessionDeleteError {
+	message := strings.TrimSpace(response.Error)
+	if message == "" {
+		message = fmt.Sprintf("agent returned status %d", response.Status)
+	}
+	if len(message) > upstreamDeleteMessageMaxLen {
+		message = message[:upstreamDeleteMessageMaxLen] + "..."
+	}
+	return &upstreamSessionDeleteError{status: response.Status, message: message}
+}
 
 // parseConfirmedDeletedIDs extracts the Agent-confirmed deleted session IDs
 // from a successful DELETE /session/{id} response body. The expected shape is
