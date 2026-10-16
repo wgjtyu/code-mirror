@@ -36,6 +36,7 @@ apps/agent/internal/pibridgeembed/assets/*
 # Node download cache for pi runtime bundle preparation.
 .cache/
 apps/agent/logs
+logs/
 
 # Environment
 .env
