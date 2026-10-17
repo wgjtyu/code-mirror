@@ -305,6 +305,59 @@ func TestSessionDeletionTombstonesBlockStaleUpserts(t *testing.T) {
 	}
 }
 
+// TestSessionDeletionTombstoneLiftedByFreshListing covers the self-healing
+// path: an authoritative Agent listing sent after a deletion proves the
+// session is alive again, so its stale tombstone must be lifted and the
+// session re-registered. A listing sent before the deletion stays blocked.
+func TestSessionDeletionTombstoneLiftedByFreshListing(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	owner := currentUser(t, server, login(t, server))
+	device, _, err := server.devices.create(owner.ID, "mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := "/workspace/app"
+	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_revive","title":"Alive","directory":"/workspace/app"}]`), true)
+
+	// Capture a time before the deletion so a stale listing can be simulated.
+	staleListingStartedAt := time.Now()
+	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
+		if req.Method == http.MethodDelete && req.Path == "/session/ses_revive" {
+			return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{"ok":true,"deletedSessionIds":["ses_revive"]}`)}
+		}
+		return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{}`)}
+	})
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodDelete, "/api/resources/sessions/ses_revive", nil)
+	request.AddCookie(login(t, server))
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("delete = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if count := sessionRowCount(t, server.resources.db, "ses_revive"); count != 0 {
+		t.Fatalf("expected deletion, got %d rows", count)
+	}
+
+	// A listing that was sent before the deletion must stay blocked.
+	server.resources.upsertSessionsAt(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_revive","title":"Stale","directory":"/workspace/app"}]`), true, staleListingStartedAt)
+	if count := sessionRowCount(t, server.resources.db, "ses_revive"); count != 0 {
+		t.Fatalf("stale listing resurrected a tombstoned session: %d rows", count)
+	}
+	if count := tombstoneCount(t, server.resources.db, "ses_revive"); count != 1 {
+		t.Fatalf("stale listing must keep the tombstone, got %d", count)
+	}
+
+	// A listing sent after the deletion proves the session is alive again.
+	server.resources.upsertSessionsAt(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_revive","title":"Alive again","directory":"/workspace/app"}]`), true, time.Now().Add(2*time.Second))
+	if count := sessionRowCount(t, server.resources.db, "ses_revive"); count != 1 {
+		t.Fatalf("fresh listing did not re-register the alive session: %d rows", count)
+	}
+	if count := tombstoneCount(t, server.resources.db, "ses_revive"); count != 0 {
+		t.Fatalf("fresh listing must lift the tombstone, got %d", count)
+	}
+}
+
 // TestSessionDeletionPublishesTargetedEventHub verifies the dedicated event hub
 // receives the deletion event with the deleted session IDs, separate from the
 // lossy grant hub.
@@ -874,6 +927,62 @@ func TestSessionDeletionPublishesOnlyAfterCommit(t *testing.T) {
 	case event := <-events:
 		t.Fatalf("deletion event was published despite txn failure: %#v", event)
 	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestSessionDeletionKeepsUnconfirmedCloudDescendants reproduces the metadata
+// drift bug: Cloud's recursive parent_id tree may contain a session that is
+// still alive upstream (its stored parent_id is stale), while the Agent only
+// confirmed deleting its own, smaller tree. Cloud must not delete metadata or
+// write tombstones for sessions the Agent never confirmed as deleted.
+func TestSessionDeletionKeepsUnconfirmedCloudDescendants(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	owner := currentUser(t, server, adminCookie)
+	device, _, err := server.devices.create(owner.ID, "mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := "/workspace/app"
+	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[
+		{"id":"ses_root","directory":"/workspace/app"},
+		{"id":"ses_child","directory":"/workspace/app","parentID":"ses_root"},
+		{"id":"ses_alive","directory":"/workspace/app"}
+	]`), true)
+	// Simulate a stale parent link: Cloud metadata still points ses_alive at
+	// ses_root, while upstream the session is an independent, live root.
+	if _, err := server.resources.db.Exec(`UPDATE opencode_sessions SET parent_id = 'ses_root' WHERE id = 'ses_alive'`); err != nil {
+		t.Fatal(err)
+	}
+
+	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
+		if req.Method == http.MethodDelete && req.Path == "/session/ses_root" {
+			return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{"ok":true,"deletedSessionIds":["ses_child","ses_root"]}`)}
+		}
+		return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{}`)}
+	})
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodDelete, "/api/resources/sessions/ses_root", nil)
+	request.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("delete = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if _, err := server.resources.sessionByID("ses_alive"); err != nil {
+		t.Fatalf("alive session metadata was removed by a deletion that never confirmed it: %v", err)
+	}
+	var body struct {
+		DeletedSessionIDs []string `json:"deletedSessionIds"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal body: %v", err)
+	}
+	for _, id := range body.DeletedSessionIDs {
+		if id == "ses_alive" {
+			t.Fatalf("deletedSessionIds must not contain an unconfirmed session: %v", body.DeletedSessionIDs)
+		}
 	}
 }
 

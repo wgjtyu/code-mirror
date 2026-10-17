@@ -141,6 +141,11 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 	// runtime. Public callers are never trusted to set Target; Cloud overwrites it.
 	forward.Target = protocol.RouteTargetOpencode
 
+	// Record when the request is sent to the Agent: metadata persistence uses
+	// it to tell a post-deletion authoritative listing (which may lift a stale
+	// session tombstone) apart from an older in-flight response.
+	requestStartedAt := time.Now()
+
 	response, err := tunnel.request(ctx, forward)
 	if err != nil {
 		zap.L().Error("opencode rpc failed",
@@ -177,7 +182,7 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		)
 	}
 	if response.OK {
-		if cacheErr := s.cacheOpencodeMetadataForTunnel(ctx, s.opencodeMetadataOwnerID(deviceID, user.ID), deviceID, tunnel, request, response); cacheErr != nil {
+		if cacheErr := s.cacheOpencodeMetadataForTunnelAt(ctx, s.opencodeMetadataOwnerID(deviceID, user.ID), deviceID, tunnel, request, response, requestStartedAt); cacheErr != nil {
 			if isCurrentProjectRequest(request) {
 				s.cancelPromptAsyncWatch(activePromptWatch)
 				zap.L().Warn("current project persistence failed",
@@ -911,8 +916,9 @@ func isSessionRootPath(path string) bool {
 func (s *Server) cacheOpencodeMetadata(ownerUserID string, deviceID string, request protocol.Envelope, response protocol.Envelope) {
 	// Best-effort catalog path runs on a background context: cancelation of
 	// the original HTTP request must not interrupt non-essential metadata
-	// persistence.
-	_ = s.cacheOpencodeMetadataForTunnel(context.Background(), ownerUserID, deviceID, nil, request, response)
+	// persistence. Callers that do not record the request send time pass the
+	// zero time, which keeps tombstones blocking stale upserts.
+	_ = s.cacheOpencodeMetadataForTunnelAt(context.Background(), ownerUserID, deviceID, nil, request, response, time.Time{})
 }
 
 // cacheOpencodeMetadataForTunnel persists successful OpenCode metadata
@@ -928,6 +934,14 @@ func (s *Server) cacheOpencodeMetadata(ownerUserID string, deviceID string, requ
 // Non-current paths use the original lock() (backed by context.Background())
 // to preserve their fire-and-forget semantics.
 func (s *Server) cacheOpencodeMetadataForTunnel(ctx context.Context, ownerUserID string, deviceID string, tunnel *agentTunnel, request protocol.Envelope, response protocol.Envelope) error {
+	return s.cacheOpencodeMetadataForTunnelAt(ctx, ownerUserID, deviceID, tunnel, request, response, time.Time{})
+}
+
+// cacheOpencodeMetadataForTunnelAt is cacheOpencodeMetadataForTunnel with the
+// request send time. A non-zero requestStartedAt lets an authoritative listing
+// sent after a deletion lift a stale session tombstone; callers without that
+// information pass the zero time and keep tombstones blocking upserts.
+func (s *Server) cacheOpencodeMetadataForTunnelAt(ctx context.Context, ownerUserID string, deviceID string, tunnel *agentTunnel, request protocol.Envelope, response protocol.Envelope, requestStartedAt time.Time) error {
 	if s.resources == nil {
 		return nil
 	}
@@ -995,7 +1009,7 @@ func (s *Server) cacheOpencodeMetadataForTunnel(ctx context.Context, ownerUserID
 		return nil
 	}
 	if request.Path == "/session" || (strings.HasPrefix(request.Path, "/session/") && !strings.HasSuffix(request.Path, "/message")) {
-		s.resources.upsertSessions(ownerUserID, deviceID, string(s.devices.backendKind(deviceID)), request.ProjectPath, response.Body, request.Path == "/session")
+		s.resources.upsertSessionsAt(ownerUserID, deviceID, string(s.devices.backendKind(deviceID)), request.ProjectPath, response.Body, request.Path == "/session", requestStartedAt)
 	}
 	return nil
 }

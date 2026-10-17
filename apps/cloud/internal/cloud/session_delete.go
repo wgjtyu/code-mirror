@@ -263,7 +263,14 @@ func (s *Server) deleteSession(ctx context.Context, user User, rootID string) (s
 		}
 	}
 
-	sessionIDs := unionCanonicalIDs(preliminary.recursiveIDs, validatedAgentIDs, rootID)
+	sessionIDs := unionCanonicalIDs(nil, validatedAgentIDs, rootID)
+	if len(validatedAgentIDs) == 0 {
+		// Agent 未返回任何确认 ID（幂等 404 路径或旧版 Agent）时才回退到
+		// Cloud 侧递归树。否则以 Agent 确认集合为准：Cloud 的 parent_id
+		// 可能过期，直接取并集会误删仍存活会话的元数据，其 tombstone
+		// 还会永久阻止它被重新登记。
+		sessionIDs = unionCanonicalIDs(preliminary.recursiveIDs, nil, rootID)
+	}
 
 	lockedSubscriptionIDs := []string{}
 	for attempts := 0; attempts < 8; attempts++ {

@@ -30,11 +30,20 @@ const (
 	sessionUpsertColumns = 10
 )
 
-// tombstonedSessionIDsBatch returns the subset of rows whose session ID is
-// present in the durable tombstones. It runs inside the caller's transaction
-// so the filter commits atomically with the upsert.
-func (s *resourceStore) tombstonedSessionIDsBatch(ctx context.Context, tx *sql.Tx, rows []sessionUpsertRow) (map[string]bool, error) {
-	tombstoned := map[string]bool{}
+// sessionTombstone records when and where a session deletion was committed.
+// The device and timestamp let an authoritative, post-deletion Agent listing
+// lift a tombstone that was written for a session which is actually still
+// alive (for example after Cloud metadata drift).
+type sessionTombstone struct {
+	deviceID  string
+	deletedAt time.Time
+}
+
+// tombstonedSessionIDsBatch returns the durable tombstone records for the
+// rows' session IDs. It runs inside the caller's transaction so the tombstone
+// filter commits atomically with the upsert.
+func (s *resourceStore) tombstonedSessionIDsBatch(ctx context.Context, tx *sql.Tx, rows []sessionUpsertRow) (map[string]sessionTombstone, error) {
+	tombstoned := map[string]sessionTombstone{}
 	if len(rows) == 0 {
 		return tombstoned, nil
 	}
@@ -43,7 +52,7 @@ func (s *resourceStore) tombstonedSessionIDsBatch(ctx context.Context, tx *sql.T
 		ids = append(ids, row.id)
 	}
 	for _, chunk := range chunkStrings(uniqueStrings(ids), maxSQLInPlaceholders) {
-		query := `SELECT session_id FROM session_deletion_tombstones WHERE session_id IN (` + sqlPlaceholders(len(chunk)) + `)`
+		query := `SELECT session_id, device_id, deleted_at FROM session_deletion_tombstones WHERE session_id IN (` + sqlPlaceholders(len(chunk)) + `)`
 		resultRows, err := tx.QueryContext(ctx, query, sqlStringArgs(chunk)...)
 		if err != nil {
 			// The tombstone table may not exist on a pre-022 database during a
@@ -53,17 +62,23 @@ func (s *resourceStore) tombstonedSessionIDsBatch(ctx context.Context, tx *sql.T
 			var name string
 			checkErr := tx.QueryRow("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_deletion_tombstones'").Scan(&name)
 			if checkErr != nil || name == "" {
-				return map[string]bool{}, nil
+				return map[string]sessionTombstone{}, nil
 			}
 			return nil, err
 		}
 		for resultRows.Next() {
-			var id string
-			if err := resultRows.Scan(&id); err != nil {
+			var id, deviceID, deletedAtText string
+			if err := resultRows.Scan(&id, &deviceID, &deletedAtText); err != nil {
 				resultRows.Close()
 				return nil, err
 			}
-			tombstoned[id] = true
+			deletedAt, parseErr := time.Parse(time.RFC3339Nano, deletedAtText)
+			if parseErr != nil {
+				// Unparsable timestamps stay conservative: the tombstone keeps
+				// blocking upserts because no request can be proven newer.
+				deletedAt = time.Time{}
+			}
+			tombstoned[id] = sessionTombstone{deviceID: deviceID, deletedAt: deletedAt}
 		}
 		if err := resultRows.Err(); err != nil {
 			resultRows.Close()
@@ -74,6 +89,18 @@ func (s *resourceStore) tombstonedSessionIDsBatch(ctx context.Context, tx *sql.T
 		}
 	}
 	return tombstoned, nil
+}
+
+// deleteSessionTombstones lifts durable tombstones for sessions that an
+// authoritative, post-deletion Agent listing proved to be alive again.
+func deleteSessionTombstones(ctx context.Context, tx *sql.Tx, ids []string) error {
+	for _, chunk := range chunkStrings(uniqueStrings(ids), maxSQLInPlaceholders) {
+		query := `DELETE FROM session_deletion_tombstones WHERE session_id IN (` + sqlPlaceholders(len(chunk)) + `)`
+		if _, err := tx.ExecContext(ctx, query, sqlStringArgs(chunk)...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 const (
@@ -1220,6 +1247,15 @@ func piProjectTitle(directory string) string {
 // session response, where omission means an explicit root. It is a thin wrapper
 // over upsertSessionBatch for callers that already hold an encoded body.
 func (s *resourceStore) upsertSessions(ownerUserID string, deviceID string, deviceBackendKind string, fallbackDirectory string, body json.RawMessage, completeResponse ...bool) {
+	parentKnown := len(completeResponse) > 0 && completeResponse[0]
+	s.upsertSessionsAt(ownerUserID, deviceID, deviceBackendKind, fallbackDirectory, body, parentKnown, time.Time{})
+}
+
+// upsertSessionsAt persists session metadata for a response that was produced
+// by a request sent at requestStartedAt. The timestamp lets a fresh response
+// (sent after a deletion committed) lift a stale tombstone for a session that
+// the Agent still lists, while an older or unprovable response stays blocked.
+func (s *resourceStore) upsertSessionsAt(ownerUserID string, deviceID string, deviceBackendKind string, fallbackDirectory string, body json.RawMessage, parentKnown bool, requestStartedAt time.Time) {
 	if s == nil || s.db == nil || ownerUserID == "" || deviceID == "" || len(body) == 0 {
 		return
 	}
@@ -1231,18 +1267,24 @@ func (s *resourceStore) upsertSessions(ownerUserID string, deviceID string, devi
 		}
 		sessions = []sessionMetadata{session}
 	}
-	parentKnown := len(completeResponse) > 0 && completeResponse[0]
-	_ = s.upsertSessionBatch(context.Background(), ownerUserID, deviceID, deviceBackendKind, fallbackDirectory, sessions, parentKnown)
+	_ = s.upsertSessionBatchAt(context.Background(), ownerUserID, deviceID, deviceBackendKind, fallbackDirectory, sessions, parentKnown, requestStartedAt)
 }
 
-// upsertSessionBatch persists session metadata in a single bounded transaction
+// upsertSessionBatch persists session metadata without a request send time;
+// tombstones keep blocking stale upserts. Callers that know when the Agent
+// request was sent use upsertSessionBatchAt.
+func (s *resourceStore) upsertSessionBatch(ctx context.Context, ownerUserID string, deviceID string, deviceBackendKind string, fallbackDirectory string, sessions []sessionMetadata, parentKnown bool) error {
+	return s.upsertSessionBatchAt(ctx, ownerUserID, deviceID, deviceBackendKind, fallbackDirectory, sessions, parentKnown, time.Time{})
+}
+
+// upsertSessionBatchAt persists session metadata in a single bounded transaction
 // using multi-row upsert statements of at most sessionMetadataBatchSize rows
 // each. The whole batch is committed atomically and aborts promptly when ctx is
 // canceled, so a dropped request stops working between batches. The project id
 // for each session is resolved against the actual persisted project row so a
 // tuple conflict never leaves a session pointing at a generated id that
 // differs from the stored one.
-func (s *resourceStore) upsertSessionBatch(ctx context.Context, ownerUserID string, deviceID string, deviceBackendKind string, fallbackDirectory string, sessions []sessionMetadata, parentKnown bool) error {
+func (s *resourceStore) upsertSessionBatchAt(ctx context.Context, ownerUserID string, deviceID string, deviceBackendKind string, fallbackDirectory string, sessions []sessionMetadata, parentKnown bool, requestStartedAt time.Time) error {
 	if s == nil || s.db == nil || ownerUserID == "" || deviceID == "" || len(sessions) == 0 {
 		return nil
 	}
@@ -1299,11 +1341,30 @@ func (s *resourceStore) upsertSessionBatch(ctx context.Context, ownerUserID stri
 	}
 	if len(tombstoned) > 0 {
 		filtered := make([]sessionUpsertRow, 0, len(rows))
+		var lifted []string
 		for _, row := range rows {
-			if tombstoned[row.id] {
+			record, blocked := tombstoned[row.id]
+			if !blocked {
+				filtered = append(filtered, row)
 				continue
 			}
-			filtered = append(filtered, row)
+			// 只有同一设备、且请求发出时间晚于删除提交时间的权威响应，才能
+			// 证明会话仍然存活。更早的响应可能是在删除前生成的过期数据，必须
+			// 继续拦截，避免已删除会话复活。
+			if record.deviceID == row.deviceID && !requestStartedAt.IsZero() && requestStartedAt.After(record.deletedAt) {
+				lifted = append(lifted, row.id)
+				filtered = append(filtered, row)
+				continue
+			}
+		}
+		if len(lifted) > 0 {
+			if err := deleteSessionTombstones(ctx, tx, lifted); err != nil {
+				return err
+			}
+			zap.L().Info("session tombstones lifted by authoritative listing",
+				zap.String("deviceID", deviceID),
+				zap.Int("liftedCount", len(lifted)),
+			)
 		}
 		rows = filtered
 	}
@@ -1808,9 +1869,11 @@ SELECT resource_id, user_id FROM resource_grants WHERE resource_type = ? AND res
 // This function only manipulates database rows and returns the audience plus
 // the bumped revisions so the caller can publish events only after commit.
 //
-// sessionIDs is the deduplicated union of Cloud-known recursive IDs and the
-// Agent-confirmed IDs; cleanup, tombstones, the returned SessionIDs, and the
-// event payload all use this union.
+// sessionIDs is the authoritative set of sessions this deletion may clean up:
+// the Agent-confirmed IDs when the Agent returned any, otherwise the
+// Cloud-known recursive tree (idempotent 404 path or older Agents). Cleanup,
+// tombstones, the returned SessionIDs, and the event payload all use this set,
+// so a session that was never confirmed as deleted keeps its metadata.
 //
 // watchIDs and notificationIDs are the affected watch + notification IDs the
 // caller revalidated under notifications.mu after locking deliveryLocks.

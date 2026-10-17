@@ -357,6 +357,9 @@ func (s *Server) requestSessionCatalog(parent context.Context, user User, device
 	if s.isPiBackendProject(project) {
 		return s.requestPiSessionCatalog(ctx, user, deviceID, project, tunnel)
 	}
+	// Record the catalog request send time so a fresh catalog can lift a stale
+	// session tombstone for a session that is still alive upstream.
+	catalogRequestStartedAt := time.Now()
 	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodGet, Path: "/cm/session-catalog", ProjectPath: project.Directory, Target: protocol.RouteTargetOpencode})
 	if err != nil {
 		return protocol.SessionCatalog{}, "", tunnel, err
@@ -460,7 +463,7 @@ func (s *Server) requestSessionCatalog(parent context.Context, user User, device
 	if !s.devices.active(deviceID) || s.tunnels.get(deviceID) != tunnel {
 		return protocol.SessionCatalog{}, "", tunnel, errSessionCatalogStale
 	}
-	if err := s.resources.upsertSessionBatch(parent, project.OwnerUserID, deviceID, string(s.devices.backendKind(deviceID)), project.Directory, metadata, true); err != nil {
+	if err := s.resources.upsertSessionBatchAt(parent, project.OwnerUserID, deviceID, string(s.devices.backendKind(deviceID)), project.Directory, metadata, true, catalogRequestStartedAt); err != nil {
 		// A failed metadata persist must surface as a retryable error so the
 		// client never marks Web discovery complete when the safe partial
 		// catalog was not persisted. Cancellation is propagated too: a dropped
