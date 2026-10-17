@@ -1936,6 +1936,9 @@ export function App() {
     },
     settingsModalProps: {
       desktopNotificationsEnabled,
+      deviceId: derived.selectedDevice?.id,
+      deviceName: derived.selectedDevice?.name,
+      deviceOnline: Boolean(derived.selectedDevice?.online),
       notificationPermission,
       onClearMessageCache: () => {
         void clearMessageCache();

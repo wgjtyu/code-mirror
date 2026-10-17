@@ -24,6 +24,9 @@ function serverChanStub(overrides: Partial<ServerChanController> = {}): ServerCh
 
 const baseProps = {
   desktopNotificationsEnabled: true,
+  deviceId: "dev_settings",
+  deviceName: "Studio Mac",
+  deviceOnline: true,
   notificationPermission: "granted" as const,
   onClose: vi.fn(),
   onClearMessageCache: vi.fn(),
@@ -91,6 +94,20 @@ describe("SettingsModal", () => {
     );
 
     expect(screen.getByTestId("color-scheme-hint")).toHaveTextContent("Follows your system light or dark setting.");
+  });
+
+  it("shows the connection tab with the relay fallback", async () => {
+    render(
+      <MantineProvider>
+        <SettingsModal {...baseProps} />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("tab", { name: "Connection" }));
+
+    expect(await screen.findByTestId("connection-relay")).toBeInTheDocument();
+    expect(screen.getByText("Relay via Cloud")).toBeInTheDocument();
+    expect(screen.getByText("Studio Mac")).toBeInTheDocument();
   });
 
   it("calls onClearMessageCache only after user confirms", async () => {

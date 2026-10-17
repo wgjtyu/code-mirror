@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { opencode } from "./api";
-import { DIRECT_HEADER_BYTES, DIRECT_MAX_STUN_URLS, DirectFrameReassembler, closeAllDirectTransports, closeDirectTransport, decodeDirectEnvelope, directTransportState, isEligibleDirectRequest, parseDirectFrame, selectReachableSTUNServers, subscribeDirectEventStream, tryDirectOpencode, warmDirectTransport } from "./directTransport";
+import { DIRECT_HEADER_BYTES, DIRECT_MAX_STUN_URLS, DirectFrameReassembler, closeAllDirectTransports, closeDirectTransport, decodeDirectEnvelope, directConnectionInfo, directTransportState, isEligibleDirectRequest, parseDirectFrame, selectReachableSTUNServers, subscribeDirectEventStream, tryDirectOpencode, warmDirectTransport } from "./directTransport";
 
 function frame(kind: number, id: number, index: number, total: number, final: boolean, payload: Uint8Array) {
   const bytes = new Uint8Array(DIRECT_HEADER_BYTES + payload.length);
@@ -64,6 +64,7 @@ class MockPeer {
   close = vi.fn();
   addEventListener = vi.fn();
   removeEventListener = vi.fn();
+  getStats = vi.fn(async (): Promise<RTCStatsReport> => new Map() as unknown as RTCStatsReport);
 }
 
 // ProbePeer 模拟单服务器 ICE 收集：可达时先给出 srflx 候选，不可达时直接完成收集。
@@ -595,5 +596,76 @@ describe("direct transport lifecycle", () => {
     await failed;
     vi.useRealTimers();
     expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain("/api/devices/dev/opencode");
+  });
+});
+
+describe("direct connection info", () => {
+  // statsReport 用普通 Map 模拟浏览器的 getStats 报告：实现只依赖 forEach。
+  function statsReport(entries: Record<string, unknown>[]) {
+    return new Map(entries.map((entry) => [entry.id as string, entry])) as unknown as RTCStatsReport;
+  }
+
+  async function openReadyTransport(deviceId: string) {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.endsWith("/config")) return new Response(JSON.stringify({ enabled: true, stunUrls: [], readOnly: false }), { status: 200 });
+      if (url.endsWith("/offer")) return new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }), { status: 200 });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }));
+    warmDirectTransport(deviceId);
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState(deviceId)).toBe("ready"));
+    return peer;
+  }
+
+  it("reports the selected ICE candidate pair, addresses and traffic", async () => {
+    const peer = await openReadyTransport("dev/info");
+    peer.getStats.mockResolvedValue(statsReport([
+      { id: "T01", type: "transport", selectedCandidatePairId: "CP01" },
+      { id: "CP01", type: "candidate-pair", state: "succeeded", nominated: true, localCandidateId: "L01", remoteCandidateId: "R01", currentRoundTripTime: 0.012, bytesSent: 2048, bytesReceived: 4096 },
+      { id: "L01", type: "local-candidate", address: "192.168.0.26", port: 51827, protocol: "udp", candidateType: "host", networkType: "wifi" },
+      { id: "R01", type: "remote-candidate", address: "61.241.15.146", port: 53657, protocol: "udp", candidateType: "srflx", url: "stun:stun.example.test" },
+    ]));
+
+    const info = await directConnectionInfo("dev/info");
+    expect(info.state).toBe("ready");
+    expect(info.level).toBe("writable");
+    expect(info.local).toMatchObject({ address: "192.168.0.26", port: 51827, protocol: "udp", type: "host", networkType: "wifi" });
+    expect(info.remote).toMatchObject({ address: "61.241.15.146", port: 53657, protocol: "udp", type: "srflx", server: "stun:stun.example.test" });
+    expect(info.rttMs).toBe(12);
+    expect(info.bytesSent).toBe(2048);
+    expect(info.bytesReceived).toBe(4096);
+  });
+
+  it("falls back to the nominated succeeded pair when no transport stat is present", async () => {
+    const peer = await openReadyTransport("dev/fallback");
+    peer.getStats.mockResolvedValue(statsReport([
+      { id: "CP09", type: "candidate-pair", state: "succeeded", nominated: true, localCandidateId: "L09", remoteCandidateId: "R09" },
+      { id: "L09", type: "local-candidate", address: "10.0.0.2", port: 41000, protocol: "udp", candidateType: "host" },
+      { id: "R09", type: "remote-candidate", address: "10.0.0.9", port: 42000, protocol: "udp", candidateType: "host" },
+    ]));
+
+    const info = await directConnectionInfo("dev/fallback");
+    expect(info.local).toMatchObject({ address: "10.0.0.2", port: 41000 });
+    expect(info.remote).toMatchObject({ address: "10.0.0.9", port: 42000 });
+    expect(info.rttMs).toBeUndefined();
+  });
+
+  it("returns a closed snapshot and keeps the last close reason", async () => {
+    const peer = await openReadyTransport("dev/closed");
+    closeDirectTransport("dev/closed");
+    expect(peer.close).toHaveBeenCalled();
+
+    // closeDirectTransport 会移除实例，此时只报告“没有通道”。
+    await expect(directConnectionInfo("dev/closed")).resolves.toMatchObject({ state: "closed", stunServers: [] });
+
+    const transportOnlyPeer = await openReadyTransport("dev/reason");
+    transportOnlyPeer.channel.onclose?.({} as Event);
+    const info = await directConnectionInfo("dev/reason");
+    expect(info.state).toBe("closed");
+    expect(info.lastCloseReason).toBe("channel_closed");
+    expect(info.lastCloseAt).toBeGreaterThan(0);
   });
 });

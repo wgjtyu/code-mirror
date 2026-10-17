@@ -5,6 +5,8 @@ import { PrintFontPreset, PrintLayout, SendShortcut } from "./store";
 import { PRINT_MAX_MARGIN_MM, PRINT_MIN_MARGIN_MM, type PrintMarginSide, type PrintMarginsMm } from "./printSettings";
 import { buildInfo, formatBuildTime } from "./buildInfo";
 import { canUseIndexedDB } from "./indexedDbStorage";
+import { ConnectionInfoPanel } from "./ConnectionInfoPanel";
+import { formatBytes } from "./formatBytes";
 import { useMobileOverlay } from "./useMobileOverlayHistory";
 import { WebPushStatus } from "./useWebPush";
 import { ServerChanController } from "./useServerChan";
@@ -12,6 +14,9 @@ import { formatLocalDateTime } from "./timeUtils";
 
 export function SettingsModal({
   desktopNotificationsEnabled,
+  deviceId,
+  deviceName,
+  deviceOnline,
   notificationPermission,
   onClose,
   onClearMessageCache,
@@ -49,6 +54,9 @@ export function SettingsModal({
   webPushStatus,
 }: {
   desktopNotificationsEnabled: boolean;
+  deviceId?: string;
+  deviceName?: string;
+  deviceOnline: boolean;
   notificationPermission: BrowserNotificationPermission;
   onClose: () => void;
   onClearMessageCache: () => void;
@@ -104,6 +112,7 @@ export function SettingsModal({
       <Tabs defaultValue="general" keepMounted={false}>
         <Tabs.List mb="md">
           <Tabs.Tab value="general">General</Tabs.Tab>
+          <Tabs.Tab value="connection">Connection</Tabs.Tab>
           <Tabs.Tab value="notifications">Notifications</Tabs.Tab>
           <Tabs.Tab value="print">Print</Tabs.Tab>
           <Tabs.Tab value="storage">Storage</Tabs.Tab>
@@ -139,6 +148,10 @@ export function SettingsModal({
               <Text size="xs" c="dimmed">Current send shortcut: {sendShortcutLabel(sendShortcut)}</Text>
             </Stack>
           </Stack>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="connection">
+          <ConnectionInfoPanel deviceId={deviceId} deviceName={deviceName} deviceOnline={deviceOnline} />
         </Tabs.Panel>
 
         <Tabs.Panel value="notifications">
@@ -417,18 +430,6 @@ export function emptyStorageStats(): StorageStats {
     attachmentDraftBytes: 0,
     attachmentDraftUpdatedAt: 0,
   };
-}
-
-function formatBytes(value: number) {
-  if (!Number.isFinite(value) || value <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  let size = value;
-  let unitIndex = 0;
-  while (size >= 1024 && unitIndex < units.length - 1) {
-    size /= 1024;
-    unitIndex += 1;
-  }
-  return `${size >= 10 || unitIndex === 0 ? Math.round(size) : size.toFixed(1)} ${units[unitIndex]}`;
 }
 
 function sendShortcutOptions() {

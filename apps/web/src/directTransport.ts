@@ -214,6 +214,34 @@ export async function decodeDirectEnvelope(data: Uint8Array, maxOutputBytes = DI
   return parsed as DirectEnvelope;
 }
 
+// DirectCandidateInfo 是 ICE 选中的一端候选。address/port 是网络地址，type 是
+// host、srflx、prflx 或 relay，server 是产生 srflx 候选的 STUN 服务器。
+export type DirectCandidateInfo = {
+  address: string;
+  port: number;
+  protocol: string;
+  type: string;
+  networkType?: string;
+  server?: string;
+};
+
+// DirectConnectionInfo 是连接信息面板展示的快照（ADR-0094）。它只描述本浏览器
+// 到设备的直连通道，中继信息由 Cloud 侧决定，不在这里。
+export type DirectConnectionInfo = {
+  state: DirectTransportState;
+  level: DirectLevel;
+  leaseId?: string;
+  expiresAt?: number;
+  stunServers: string[];
+  local?: DirectCandidateInfo;
+  remote?: DirectCandidateInfo;
+  bytesSent?: number;
+  bytesReceived?: number;
+  rttMs?: number;
+  lastCloseReason?: string;
+  lastCloseAt?: number;
+};
+
 type Pending = {
   resolve: (value: DirectEnvelope) => void;
   reject: (reason: Error) => void;
@@ -234,6 +262,9 @@ class Transport {
   private channel?: RTCDataChannel;
   private leaseId?: string;
   private expiresAt = 0;
+  private stunServers: string[] = [];
+  private lastCloseReason?: string;
+  private lastCloseAt = 0;
   private pending = new Map<number, Pending>();
   private canceled = new Map<number, CanceledControl>();
   private nextID = 1;
@@ -272,6 +303,7 @@ class Transport {
       this.level = config.readOnly === false ? "writable" : "readOnly";
       const stunUrls = await selectReachableSTUNServers(config.stunUrls, controller.signal);
       if (!this.isCurrent(generation)) return;
+      this.stunServers = [...stunUrls];
       const pc = this.pc = new RTCPeerConnection({ iceServers: stunUrls.map((urls) => ({ urls })) });
       const channel = this.channel = pc.createDataChannel(DIRECT_LABEL, { ordered: true });
       channel.binaryType = "arraybuffer";
@@ -408,6 +440,8 @@ class Transport {
 
   close(reason = "closed") {
     this.generation++;
+    this.lastCloseReason = reason;
+    this.lastCloseAt = Date.now();
     this.warmController?.abort();
     this.warmController = undefined;
     const leaseId = this.leaseId;
@@ -447,11 +481,33 @@ class Transport {
     }
   }
 
+  // info 读取当前直连状态。连接就绪时额外读一次 getStats，取出 ICE 选中的候选
+  // 对、对端地址和流量计数，供设置面板的连接信息展示（ADR-0094）。
+  async info(): Promise<DirectConnectionInfo> {
+    const info: DirectConnectionInfo = {
+      state: this.state,
+      level: this.level,
+      leaseId: this.leaseId,
+      expiresAt: this.leaseId ? this.expiresAt : undefined,
+      stunServers: [...this.stunServers],
+      lastCloseReason: this.lastCloseReason,
+      lastCloseAt: this.lastCloseAt || undefined,
+    };
+    const pc = this.pc;
+    if (this.state !== "ready" || !pc) return info;
+    try {
+      const report = await pc.getStats();
+      // getStats 是异步的，读取前确认通道没有换成另一条。
+      if (this.pc !== pc || this.state !== "ready") return info;
+      return { ...info, ...readConnectionStats(report) };
+    } catch {
+      return info;
+    }
+  }
   private setState(state: DirectTransportState) {
     this.state = state;
     this.notify();
   }
-
   private isCurrent(generation: number) {
     return this.generation === generation;
   }
@@ -720,6 +776,50 @@ export async function selectReachableSTUNServers(urls: string[], signal: AbortSi
   return reachable.length > 0 ? reachable : bounded;
 }
 
+// readConnectionStats 从 getStats 报告里取 ICE 选中的候选对、两端地址和流量计数。
+// 浏览器之间字段有差异，缺字段就留空，不抛错。
+function readConnectionStats(report: RTCStatsReport): Partial<DirectConnectionInfo> {
+  const entries = new Map<string, any>();
+  report.forEach((value: any) => {
+    if (value && typeof value.id === "string") entries.set(value.id, value);
+  });
+  let transport: any;
+  for (const value of entries.values()) {
+    if (value.type === "transport") {
+      transport = value;
+      break;
+    }
+  }
+  let pair = transport && typeof transport.selectedCandidatePairId === "string" ? entries.get(transport.selectedCandidatePairId) : undefined;
+  if (!pair || pair.type !== "candidate-pair") {
+    pair = [...entries.values()].find((value) => value.type === "candidate-pair" && value.nominated === true && value.state === "succeeded");
+  }
+  const roundTrip = numberField(pair?.currentRoundTripTime);
+  return {
+    local: candidateInfo(pair ? entries.get(String(pair.localCandidateId)) : undefined),
+    remote: candidateInfo(pair ? entries.get(String(pair.remoteCandidateId)) : undefined),
+    bytesSent: numberField(pair?.bytesSent) ?? numberField(transport?.bytesSent),
+    bytesReceived: numberField(pair?.bytesReceived) ?? numberField(transport?.bytesReceived),
+    rttMs: roundTrip !== undefined ? Math.round(roundTrip * 1000) : undefined,
+  };
+}
+
+function candidateInfo(value: any): DirectCandidateInfo | undefined {
+  if (!value || typeof value.address !== "string" || typeof value.port !== "number") return undefined;
+  return {
+    address: value.address,
+    port: value.port,
+    protocol: typeof value.protocol === "string" && value.protocol ? value.protocol : "udp",
+    type: typeof value.candidateType === "string" && value.candidateType ? value.candidateType : "unknown",
+    networkType: typeof value.networkType === "string" && value.networkType ? value.networkType : undefined,
+    server: typeof value.url === "string" && value.url ? value.url : undefined,
+  };
+}
+
+function numberField(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
 const transports = new Map<string, Transport>();
 const listeners = new Set<(deviceId: string, state: DirectTransportState) => void>();
 const eventListeners = new Set<(deviceId: string, envelope: DirectEnvelope) => void>();
@@ -749,6 +849,14 @@ export function warmDirectTransport(deviceId: string) {
 
 export function directTransportState(deviceId: string) {
   return transports.get(deviceId)?.state ?? "closed";
+}
+
+// directConnectionInfo 读取设备直连通道的状态快照。没有通道实例时返回一个
+// closed 快照，面板据此展示“未建立”或“已断开”。
+export async function directConnectionInfo(deviceId: string): Promise<DirectConnectionInfo> {
+  const transport = transports.get(deviceId);
+  if (!transport) return { state: "closed", level: "readOnly", stunServers: [] };
+  return transport.info();
 }
 
 export function subscribeDirectTransport(listener: (deviceId: string, state: DirectTransportState) => void) {
