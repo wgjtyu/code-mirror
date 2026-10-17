@@ -1396,16 +1396,11 @@ func (s *Server) enqueueOutboxTx(tx *sql.Tx, watch promptWatch, notification Not
 	// Completion pushes target every subscription of the account, not only the
 	// initiating session's (ADR-0084): a phone or second browser must learn
 	// about a task it did not start. Each row carries its subscription's own
-	// auth session token, so delivery still revalidates that session. Only
-	// subscriptions still below the unopened-push suppression threshold are
-	// included: a suppressed subscription keeps its durable Cloud notification
-	// history but enqueues no new pending row (ADR-0040). The count is read
-	// inside the caller's transaction under the subscriptions' delivery locks,
-	// so an enqueue that races the third success either enqueues while still
-	// under the threshold (the row is then pre-send revalidated and possibly
-	// cleaned by activity) or observes the suppressed state here and enqueues
-	// nothing.
-	rows, err := tx.Query(`SELECT id, auth_session_token, endpoint_prefix FROM web_push_subscriptions WHERE user_id = ? AND accepted_since_last_activity < ?`, watch.UserID, pushSuppressionThreshold)
+	// auth session token, so delivery still revalidates that session. Every
+	// eligible subscription is targeted: ADR-0102 removed the unopened-push
+	// cutoff, so the durable notification history and the outbox no longer
+	// diverge.
+	rows, err := tx.Query(`SELECT id, auth_session_token, endpoint_prefix FROM web_push_subscriptions WHERE user_id = ?`, watch.UserID)
 	if err != nil {
 		return nil, err
 	}

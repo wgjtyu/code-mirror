@@ -27,6 +27,15 @@ func setSubscriptionAcceptedCount(t *testing.T, server *Server, subscriptionID s
 	}
 }
 
+func subscriptionLastActivity(t *testing.T, server *Server, subscriptionID string) string {
+	t.Helper()
+	var value string
+	if err := server.pushDB.QueryRow("SELECT COALESCE(last_activity_at, '') FROM web_push_subscriptions WHERE id = ?", subscriptionID).Scan(&value); err != nil {
+		t.Fatalf("read subscription last activity: %v", err)
+	}
+	return value
+}
+
 func insertOutboxEntryForNotification(t *testing.T, server *Server, subscription pushSubscription, user User, notificationID string) string {
 	t.Helper()
 	token, err := randomToken()
@@ -120,8 +129,8 @@ func TestPushActivityScopedToOwnedSubscription(t *testing.T) {
 	if recorder := postPushActivity(t, server, cookieB, endpoint); recorder.Code != http.StatusNoContent {
 		t.Fatalf("activity from non-owning session = %d", recorder.Code)
 	}
-	if count := subscriptionAcceptedCount(t, server, subscriptions[0].ID); count != 3 {
-		t.Fatalf("non-owning session reset the count to %d", count)
+	if last := subscriptionLastActivity(t, server, subscriptions[0].ID); last != "" {
+		t.Fatalf("non-owning session recorded activity %q", last)
 	}
 	// A different user does not own the endpoint either.
 	member := createUser(t, server, cookieA, `{"username":"member2","password":"password123","role":"member"}`)
@@ -129,22 +138,26 @@ func TestPushActivityScopedToOwnedSubscription(t *testing.T) {
 	if recorder := postPushActivity(t, server, memberCookie, endpoint); recorder.Code != http.StatusNoContent {
 		t.Fatalf("activity from other user = %d", recorder.Code)
 	}
-	if count := subscriptionAcceptedCount(t, server, subscriptions[0].ID); count != 3 {
-		t.Fatalf("other user reset the count to %d", count)
+	if last := subscriptionLastActivity(t, server, subscriptions[0].ID); last != "" {
+		t.Fatalf("other user recorded activity %q", last)
 	}
 	if count, err := server.countWebPushSubscriptions(member.ID); err != nil || count != 0 {
 		t.Fatalf("other user activity created subscriptions: count=%d err=%v", count, err)
 	}
-	// The owning session resets its own subscription.
+	// The owning session records its own subscription's activity timestamp and
+	// leaves the legacy counter column untouched (ADR-0102).
 	if recorder := postPushActivity(t, server, cookieA, endpoint); recorder.Code != http.StatusNoContent {
 		t.Fatalf("activity from owning session = %d: %s", recorder.Code, recorder.Body.String())
 	}
-	if count := subscriptionAcceptedCount(t, server, subscriptions[0].ID); count != 0 {
-		t.Fatalf("owning session did not reset the count, count=%d", count)
+	if last := subscriptionLastActivity(t, server, subscriptions[0].ID); last == "" {
+		t.Fatal("owning session did not record last_activity_at")
+	}
+	if count := subscriptionAcceptedCount(t, server, subscriptions[0].ID); count != 3 {
+		t.Fatalf("activity changed the legacy counter to %d", count)
 	}
 }
 
-func TestPushActivityResetsCountAndDeletesPending(t *testing.T) {
+func TestPushActivityRecordsTimestampAndKeepsPending(t *testing.T) {
 	server, cookie := pushConfigServer(t, true)
 	user := currentUser(t, server, cookie)
 	subscription := seedDispatchedSubscription(t, server, user, cookie.Value, "https://push.example.com/sub/activity-reset")
@@ -155,22 +168,22 @@ func TestPushActivityResetsCountAndDeletesPending(t *testing.T) {
 	if recorder := postPushActivity(t, server, cookie, subscription.Endpoint); recorder.Code != http.StatusNoContent {
 		t.Fatalf("activity status = %d: %s", recorder.Code, recorder.Body.String())
 	}
-	if count := subscriptionAcceptedCount(t, server, subscription.ID); count != 0 {
-		t.Fatalf("activity did not reset the count, count=%d", count)
+	if last := subscriptionLastActivity(t, server, subscription.ID); last == "" {
+		t.Fatal("activity did not record last_activity_at")
 	}
-	var lastActivity string
-	if err := server.pushDB.QueryRow("SELECT last_activity_at FROM web_push_subscriptions WHERE id = ?", subscription.ID).Scan(&lastActivity); err != nil || lastActivity == "" {
-		t.Fatalf("activity did not record last_activity_at: %q err=%v", lastActivity, err)
+	if count := subscriptionAcceptedCount(t, server, subscription.ID); count != 3 {
+		t.Fatalf("activity changed the legacy counter to %d", count)
 	}
+	// ADR-0102: queued pushes are never cancelled by activity.
 	for _, id := range []string{id1, id2} {
 		var count int
-		if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE id = ?", id).Scan(&count); err != nil || count != 0 {
-			t.Fatalf("activity left pending outbox row %s, count=%d err=%v", id, count, err)
+		if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE id = ?", id).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("activity removed pending outbox row %s, count=%d err=%v", id, count, err)
 		}
 	}
 }
 
-func TestPushActivityReassociationResetsAndOldSessionCannotReset(t *testing.T) {
+func TestPushActivityReassociationAndOldSessionCannotRecord(t *testing.T) {
 	server, cookieA := pushConfigServer(t, true)
 	user := currentUser(t, server, cookieA)
 	endpoint := "https://push.example.com/sub/reassoc-activity"
@@ -183,43 +196,46 @@ func TestPushActivityReassociationResetsAndOldSessionCannotReset(t *testing.T) {
 	if err != nil || len(subscriptions) != 1 {
 		t.Fatalf("subscriptions = %#v err=%v", subscriptions, err)
 	}
-	setSubscriptionAcceptedCount(t, server, subscriptions[0].ID, 3)
 	id := insertOutboxEntry(t, server, subscriptions[0], user)
+	if recorder := postPushActivity(t, server, cookieA, endpoint); recorder.Code != http.StatusNoContent {
+		t.Fatalf("owning session activity = %d", recorder.Code)
+	}
+	if last := subscriptionLastActivity(t, server, subscriptions[0].ID); last == "" {
+		t.Fatal("owning session did not record activity")
+	}
 
-	// Session B reassociates the endpoint: the count restarts and the pending
-	// work is cancelled.
+	// Session B reassociates the endpoint: the activity timestamp is cleared and
+	// the pending work is cancelled.
 	cookieB := login(t, server)
 	if err := server.upsertWebPushSubscription(user.ID, cookieB.Value, request); err != nil {
 		t.Fatal(err)
 	}
-	if count := subscriptionAcceptedCount(t, server, subscriptions[0].ID); count != 0 {
-		t.Fatalf("reassociation did not reset the count, count=%d", count)
+	if last := subscriptionLastActivity(t, server, subscriptions[0].ID); last != "" {
+		t.Fatalf("reassociation left last_activity_at %q", last)
 	}
 	var pending int
 	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE id = ?", id).Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("reassociation left pending outbox, count=%d err=%v", pending, err)
 	}
 
-	// The old session's acknowledgement matches no owned row and cannot reset
-	// (the count is already zero; it must also not be able to re-trigger
-	// anything once the count advances again).
-	setSubscriptionAcceptedCount(t, server, subscriptions[0].ID, 2)
+	// The old session's acknowledgement matches no owned row and records
+	// nothing.
 	if recorder := postPushActivity(t, server, cookieA, endpoint); recorder.Code != http.StatusNoContent {
 		t.Fatalf("old session activity = %d", recorder.Code)
 	}
-	if count := subscriptionAcceptedCount(t, server, subscriptions[0].ID); count != 2 {
-		t.Fatalf("old session reset the reassociated count to %d", count)
+	if last := subscriptionLastActivity(t, server, subscriptions[0].ID); last != "" {
+		t.Fatalf("old session recorded activity %q", last)
 	}
-	// The owning session can reset.
+	// The owning session records it.
 	if recorder := postPushActivity(t, server, cookieB, endpoint); recorder.Code != http.StatusNoContent {
 		t.Fatalf("owning session activity = %d", recorder.Code)
 	}
-	if count := subscriptionAcceptedCount(t, server, subscriptions[0].ID); count != 0 {
-		t.Fatalf("owning session did not reset the count, count=%d", count)
+	if last := subscriptionLastActivity(t, server, subscriptions[0].ID); last == "" {
+		t.Fatal("owning session did not record activity after reassociation")
 	}
 }
 
-func TestSameOwnerPutDoesNotResetCount(t *testing.T) {
+func TestSameOwnerPutDoesNotRecordActivity(t *testing.T) {
 	server, cookie := pushConfigServer(t, true)
 	user := currentUser(t, server, cookie)
 	endpoint := "https://push.example.com/sub/plain-put"
@@ -232,35 +248,43 @@ func TestSameOwnerPutDoesNotResetCount(t *testing.T) {
 	if err != nil || len(subscriptions) != 1 {
 		t.Fatalf("subscriptions = %#v err=%v", subscriptions, err)
 	}
-	setSubscriptionAcceptedCount(t, server, subscriptions[0].ID, 2)
 	id := insertOutboxEntry(t, server, subscriptions[0], user)
 
 	// An ordinary same-identity PUT is an upsert, not an activity
-	// acknowledgement (ADR-0040): it must neither reset the count nor cancel
+	// acknowledgement (ADR-0102): it must neither record activity nor cancel
 	// the pending work.
 	if err := server.upsertWebPushSubscription(user.ID, cookie.Value, request); err != nil {
 		t.Fatal(err)
 	}
-	if count := subscriptionAcceptedCount(t, server, subscriptions[0].ID); count != 2 {
-		t.Fatalf("same-owner PUT reset the count to %d", count)
+	if last := subscriptionLastActivity(t, server, subscriptions[0].ID); last != "" {
+		t.Fatalf("same-owner PUT recorded activity %q", last)
 	}
 	var pending int
 	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE id = ?", id).Scan(&pending); err != nil || pending != 1 {
 		t.Fatalf("same-owner PUT cancelled pending work, count=%d err=%v", pending, err)
 	}
-	// A keys change is a genuine reassociation and resets the counter.
+
+	// A keys change is a genuine reassociation and clears the timestamp.
+	if recorder := postPushActivity(t, server, cookie, endpoint); recorder.Code != http.StatusNoContent {
+		t.Fatalf("activity = %d", recorder.Code)
+	}
+	if last := subscriptionLastActivity(t, server, subscriptions[0].ID); last == "" {
+		t.Fatal("activity was not recorded")
+	}
 	changed := validPushSubscriptionRequest()
 	changed.Endpoint = endpoint
 	changed.Keys.P256DH = strings.Repeat("A", len(changed.Keys.P256DH))
 	if err := server.upsertWebPushSubscription(user.ID, cookie.Value, changed); err != nil {
 		t.Fatal(err)
 	}
-	if count := subscriptionAcceptedCount(t, server, subscriptions[0].ID); count != 0 {
-		t.Fatalf("keys reassociation did not reset the count, count=%d", count)
+	if last := subscriptionLastActivity(t, server, subscriptions[0].ID); last != "" {
+		t.Fatalf("keys reassociation left activity %q", last)
 	}
 }
 
-func TestPushUnopenedCutoffCounting(t *testing.T) {
+// TestWebPushContinuesPastThirdDelivery pins ADR-0102: the ADR-0040 cutoff is
+// gone, so the fourth and later completions still enqueue and deliver.
+func TestWebPushContinuesPastThirdDelivery(t *testing.T) {
 	config := vapidConfig(t)
 	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
 	server := NewServer(config)
@@ -276,44 +300,29 @@ func TestPushUnopenedCutoffCounting(t *testing.T) {
 		return http.StatusCreated, nil
 	})
 
-	// The first three accepted deliveries each advance the count once.
-	for i := 1; i <= 3; i++ {
+	for i := 1; i <= 5; i++ {
 		watch := insertWatchForTest(t, server, user.ID, cookie.Value, created.Device.ID, fmt.Sprintf("ses_cutoff_%d", i), true)
 		if _, err := server.completeWatchAndNotify(watch, "test-cutoff"); err != nil {
 			t.Fatalf("complete %d: %v", i, err)
 		}
+		if count := watchOutboxCount(t, server, user.ID, watch.ID); count != 1 {
+			t.Fatalf("completion %d enqueued %d outbox rows", i, count)
+		}
 		server.pushDispatcher.dispatchOnce()
-		if count := subscriptionAcceptedCount(t, server, subscription.ID); count != i {
-			t.Fatalf("count after %d accepted deliveries = %d", i, count)
+		if sends != i {
+			t.Fatalf("sender calls after delivery %d = %d", i, sends)
 		}
 	}
-	if sends != 3 {
-		t.Fatalf("sender called %d times, want 3", sends)
-	}
-
-	// The fourth completion is still recorded in the durable Cloud notification
-	// history but creates no pending outbox row for the suppressed
-	// subscription, so the sender is never invoked again.
-	watch4 := insertWatchForTest(t, server, user.ID, cookie.Value, created.Device.ID, "ses_cutoff_4", true)
-	if _, err := server.completeWatchAndNotify(watch4, "test-cutoff"); err != nil {
-		t.Fatalf("complete 4: %v", err)
-	}
-	if count := watchNotificationCount(t, server, user.ID, "task:"+watch4.ID); count != 1 {
-		t.Fatalf("suppressed completion created %d notifications", count)
-	}
-	if count := watchOutboxCount(t, server, user.ID, watch4.ID); count != 0 {
-		t.Fatalf("suppressed completion enqueued %d outbox rows", count)
-	}
-	server.pushDispatcher.dispatchOnce()
-	if sends != 3 {
-		t.Fatalf("suppressed completion reached the sender: %d sends", sends)
-	}
-	if count := subscriptionAcceptedCount(t, server, subscription.ID); count != 3 {
-		t.Fatalf("count after suppressed completion = %d", count)
+	// The legacy counter column is no longer maintained by deliveries.
+	if count := subscriptionAcceptedCount(t, server, subscription.ID); count != 0 {
+		t.Fatalf("legacy counter changed to %d", count)
 	}
 }
 
-func TestPreSendRevalidationSkipsSuppressedSubscription(t *testing.T) {
+// TestPreSendDeliversWithLegacyCounterAtThreshold pins ADR-0102: pre-send
+// revalidation no longer skips a subscription whose legacy counter is at the
+// old threshold.
+func TestPreSendDeliversWithLegacyCounterAtThreshold(t *testing.T) {
 	config := vapidConfig(t)
 	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
 	server := NewServer(config)
@@ -322,30 +331,25 @@ func TestPreSendRevalidationSkipsSuppressedSubscription(t *testing.T) {
 	user := currentUser(t, server, cookie)
 	subscription := seedDispatchedSubscription(t, server, user, cookie.Value, "https://push.example.com/sub/presend")
 	setSubscriptionAcceptedCount(t, server, subscription.ID, 3)
-	// A pending row enqueued while the subscription was still under the
-	// threshold (or that survived a race) must be skipped at pre-send
-	// revalidation and removed without invoking the sender.
 	id := insertOutboxEntry(t, server, subscription, user)
 
-	var sent bool
+	var sends int
 	server.pushDispatcher.sender = pushSenderFunc(func(context.Context, pushSubscription, pushOutboxEntry) (int, error) {
-		sent = true
+		sends++
 		return http.StatusCreated, nil
 	})
 	server.pushDispatcher.dispatchOnce()
-	if sent {
-		t.Fatal("dispatcher delivered for a suppressed subscription")
+	if sends != 1 {
+		t.Fatalf("presend sends = %d, want 1", sends)
 	}
-	var count int
-	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE id = ?", id).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("suppressed pending row survived pre-send revalidation, count=%d err=%v", count, err)
-	}
-	if count := subscriptionAcceptedCount(t, server, subscription.ID); count != 3 {
-		t.Fatalf("pre-send skip changed the count to %d", count)
+	if state := outboxState(t, server, id); state != string(pushOutboxDelivered) {
+		t.Fatalf("presend row state = %s", state)
 	}
 }
 
-func TestThirdSuccessDeletesOtherPendingRows(t *testing.T) {
+// TestSuccessfulDeliveryKeepsOtherPendingRows pins ADR-0102: an accepted
+// delivery no longer cancels the subscription's other pending rows.
+func TestSuccessfulDeliveryKeepsOtherPendingRows(t *testing.T) {
 	config := vapidConfig(t)
 	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
 	server := NewServer(config)
@@ -353,7 +357,6 @@ func TestThirdSuccessDeletesOtherPendingRows(t *testing.T) {
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
 	subscription := seedDispatchedSubscription(t, server, user, cookie.Value, "https://push.example.com/sub/third")
-	setSubscriptionAcceptedCount(t, server, subscription.ID, 2)
 	id1 := insertOutboxEntryForNotification(t, server, subscription, user, "notif_third_1")
 	id2 := insertOutboxEntryForNotification(t, server, subscription, user, "notif_third_2")
 
@@ -364,22 +367,22 @@ func TestThirdSuccessDeletesOtherPendingRows(t *testing.T) {
 	})
 	server.pushDispatcher.dispatchOnce()
 
-	if sends != 1 {
-		t.Fatalf("third success sent %d times, want 1", sends)
+	// Both due rows are delivered in one batch: a successful delivery must not
+	// cancel or drop the other pending row.
+	if sends != 2 {
+		t.Fatalf("dispatch sent %d times, want 2", sends)
 	}
-	if state := outboxState(t, server, id1); state != string(pushOutboxDelivered) {
-		t.Fatalf("third success row state = %s", state)
-	}
-	var remaining int
-	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE id = ?", id2).Scan(&remaining); err != nil || remaining != 0 {
-		t.Fatalf("other pending row survived the third success, count=%d err=%v", remaining, err)
-	}
-	if count := subscriptionAcceptedCount(t, server, subscription.ID); count != 3 {
-		t.Fatalf("count after third success = %d", count)
+	for _, id := range []string{id1, id2} {
+		if state := outboxState(t, server, id); state != string(pushOutboxDelivered) {
+			t.Fatalf("row %s state = %s", id, state)
+		}
+		if history := deliveryHistoryCount(t, server, id); history != 1 {
+			t.Fatalf("row %s delivery history = %d", id, history)
+		}
 	}
 }
 
-func TestPushFailureDoesNotIncrementCount(t *testing.T) {
+func TestPushFailureDoesNotRecordDelivery(t *testing.T) {
 	config := vapidConfig(t)
 	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
 	server := NewServer(config)
@@ -388,13 +391,13 @@ func TestPushFailureDoesNotIncrementCount(t *testing.T) {
 	user := currentUser(t, server, cookie)
 
 	retrySub := seedDispatchedSubscription(t, server, user, cookie.Value, "https://push.example.com/sub/retry-count")
-	insertOutboxEntry(t, server, retrySub, user)
+	retryID := insertOutboxEntry(t, server, retrySub, user)
 	server.pushDispatcher.sender = pushSenderFunc(func(context.Context, pushSubscription, pushOutboxEntry) (int, error) {
 		return http.StatusServiceUnavailable, nil
 	})
 	server.pushDispatcher.dispatchOnce()
-	if count := subscriptionAcceptedCount(t, server, retrySub.ID); count != 0 {
-		t.Fatalf("retry incremented the count to %d", count)
+	if state := outboxState(t, server, retryID); state != string(pushOutboxPending) {
+		t.Fatalf("retryable failure state = %s", state)
 	}
 
 	permSub := seedDispatchedSubscription(t, server, user, cookie.Value, "https://push.example.com/sub/perm-count")
@@ -407,12 +410,9 @@ func TestPushFailureDoesNotIncrementCount(t *testing.T) {
 	if state := outboxState(t, server, permID); state != string(pushOutboxPermanentFailure) {
 		t.Fatalf("permanent failure state = %s", state)
 	}
-	if count := subscriptionAcceptedCount(t, server, permSub.ID); count != 0 {
-		t.Fatalf("permanent failure incremented the count to %d", count)
-	}
 }
 
-func TestNontraditionalTwoXXCountsAcceptedOnce(t *testing.T) {
+func TestNontraditionalTwoXXIsAccepted(t *testing.T) {
 	config := vapidConfig(t)
 	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
 	server := NewServer(config)
@@ -423,8 +423,7 @@ func TestNontraditionalTwoXXCountsAcceptedOnce(t *testing.T) {
 	id := insertOutboxEntry(t, server, subscription, user)
 
 	// 226 IM Used is a 2xx that is not among the well-known success codes; it
-	// must be classified as accepted (ADR-0040) and advance the
-	// accepted-since-activity count exactly once through delivery.
+	// must be classified as accepted and mark the row delivered.
 	var sends int
 	server.pushDispatcher.sender = pushSenderFunc(func(context.Context, pushSubscription, pushOutboxEntry) (int, error) {
 		sends++
@@ -438,15 +437,12 @@ func TestNontraditionalTwoXXCountsAcceptedOnce(t *testing.T) {
 	if state := outboxState(t, server, id); state != string(pushOutboxDelivered) {
 		t.Fatalf("nontraditional 2xx row state = %s", state)
 	}
-	if count := subscriptionAcceptedCount(t, server, subscription.ID); count != 1 {
-		t.Fatalf("nontraditional 2xx did not increment the count, count=%d", count)
-	}
 	if history := deliveryHistoryCount(t, server, id); history != 1 {
 		t.Fatalf("nontraditional 2xx recorded %d delivery history rows", history)
 	}
 }
 
-func TestDuplicateAcceptedDeliveryCountsOnce(t *testing.T) {
+func TestDuplicateAcceptedDeliveryRecordsOnce(t *testing.T) {
 	config := vapidConfig(t)
 	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
 	server := NewServer(config)
@@ -460,8 +456,8 @@ func TestDuplicateAcceptedDeliveryCountsOnce(t *testing.T) {
 		return http.StatusCreated, nil
 	})
 	server.pushDispatcher.dispatchOnce()
-	if count := subscriptionAcceptedCount(t, server, subscription.ID); count != 1 {
-		t.Fatalf("count after first acceptance = %d", count)
+	if state := outboxState(t, server, id); state != string(pushOutboxDelivered) {
+		t.Fatalf("row state after acceptance = %s", state)
 	}
 	if history := deliveryHistoryCount(t, server, id); history != 1 {
 		t.Fatalf("delivery history after first acceptance = %d", history)
@@ -469,13 +465,10 @@ func TestDuplicateAcceptedDeliveryCountsOnce(t *testing.T) {
 
 	// A retried or duplicated processing of the same accepted row (for example
 	// a crash after the push service accepted but before the transition was
-	// committed) must not count again: only the atomic pending-to-delivered
-	// transition advances the count.
+	// committed) must not record a second delivery: only the atomic
+	// pending-to-delivered transition records history.
 	entry := pushOutboxEntry{ID: id, SubscriptionID: subscription.ID, UserID: user.ID, AuthSessionID: subscription.AuthSessionID, AttemptCount: 1}
 	server.pushDispatcher.recordOutcome(entry, http.StatusCreated, nil)
-	if count := subscriptionAcceptedCount(t, server, subscription.ID); count != 1 {
-		t.Fatalf("duplicate acceptance incremented the count to %d", count)
-	}
 	if history := deliveryHistoryCount(t, server, id); history != 1 {
 		t.Fatalf("duplicate acceptance recorded %d delivery history rows", history)
 	}
@@ -490,9 +483,11 @@ func TestTwoSubscriptionsAreIndependent(t *testing.T) {
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "macbook")
 
-	suppressed := seedDispatchedSubscription(t, server, user, cookie.Value, "https://push.example.com/sub/independent-a")
-	setSubscriptionAcceptedCount(t, server, suppressed.ID, 3)
-	active := seedDispatchedSubscription(t, server, user, cookie.Value, "https://push.example.com/sub/independent-b")
+	first := seedDispatchedSubscription(t, server, user, cookie.Value, "https://push.example.com/sub/independent-a")
+	// A legacy counter value left at the old threshold by an older Cloud must
+	// not gate the subscription (ADR-0102).
+	setSubscriptionAcceptedCount(t, server, first.ID, 3)
+	second := seedDispatchedSubscription(t, server, user, cookie.Value, "https://push.example.com/sub/independent-b")
 
 	watch := insertWatchForTest(t, server, user.ID, cookie.Value, created.Device.ID, "ses_independent", true)
 	if _, err := server.completeWatchAndNotify(watch, "test-independent"); err != nil {
@@ -501,83 +496,24 @@ func TestTwoSubscriptionsAreIndependent(t *testing.T) {
 	if count := watchNotificationCount(t, server, user.ID, "task:"+watch.ID); count != 1 {
 		t.Fatalf("completion created %d notifications", count)
 	}
-	// Only the under-threshold subscription enqueues a row.
-	var outboxForSuppressed, outboxForActive int
-	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE subscription_id = ?", suppressed.ID).Scan(&outboxForSuppressed); err != nil || outboxForSuppressed != 0 {
-		t.Fatalf("suppressed subscription enqueued %d rows err=%v", outboxForSuppressed, err)
-	}
-	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE subscription_id = ?", active.ID).Scan(&outboxForActive); err != nil || outboxForActive != 1 {
-		t.Fatalf("active subscription enqueued %d rows err=%v", outboxForActive, err)
+	// Every subscription enqueues its own row.
+	for _, subscription := range []pushSubscription{first, second} {
+		var outbox int
+		if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE subscription_id = ?", subscription.ID).Scan(&outbox); err != nil || outbox != 1 {
+			t.Fatalf("subscription %s enqueued %d rows err=%v", subscription.ID, outbox, err)
+		}
 	}
 
 	var sends int
-	var sentSub string
+	sent := map[string]int{}
 	server.pushDispatcher.sender = pushSenderFunc(func(ctx context.Context, sub pushSubscription, entry pushOutboxEntry) (int, error) {
 		sends++
-		sentSub = sub.ID
+		sent[sub.ID]++
 		return http.StatusCreated, nil
 	})
 	server.pushDispatcher.dispatchOnce()
-	if sends != 1 || sentSub != active.ID {
-		t.Fatalf("dispatcher sent %d times for %s, want 1 for %s", sends, sentSub, active.ID)
-	}
-	if count := subscriptionAcceptedCount(t, server, active.ID); count != 1 {
-		t.Fatalf("active subscription count = %d", count)
-	}
-	if count := subscriptionAcceptedCount(t, server, suppressed.ID); count != 3 {
-		t.Fatalf("suppressed subscription count changed to %d", count)
-	}
-}
-
-func TestPushActivityResumesOnlyFuturePushes(t *testing.T) {
-	config := vapidConfig(t)
-	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
-	server := NewServer(config)
-	stopDispatcherForTest(t, server)
-	cookie := login(t, server)
-	user := currentUser(t, server, cookie)
-	created := createDeviceForTest(t, server, cookie, "macbook")
-	subscription := seedDispatchedSubscription(t, server, user, cookie.Value, "https://push.example.com/sub/resume")
-
-	setSubscriptionAcceptedCount(t, server, subscription.ID, 3)
-	staleID := insertOutboxEntry(t, server, subscription, user)
-	var sends int
-	server.pushDispatcher.sender = pushSenderFunc(func(context.Context, pushSubscription, pushOutboxEntry) (int, error) {
-		sends++
-		return http.StatusCreated, nil
-	})
-	// While suppressed, the surviving pending row is skipped and removed.
-	server.pushDispatcher.dispatchOnce()
-	if sends != 0 {
-		t.Fatalf("suppressed dispatch sent %d times", sends)
-	}
-	var stale int
-	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE id = ?", staleID).Scan(&stale); err != nil || stale != 0 {
-		t.Fatalf("suppressed pending row survived, count=%d err=%v", stale, err)
-	}
-
-	// Foreground activity resets the count.
-	if recorder := postPushActivity(t, server, cookie, subscription.Endpoint); recorder.Code != http.StatusNoContent {
-		t.Fatalf("activity status = %d: %s", recorder.Code, recorder.Body.String())
-	}
-	if count := subscriptionAcceptedCount(t, server, subscription.ID); count != 0 {
-		t.Fatalf("activity did not reset the count, count=%d", count)
-	}
-
-	// A future completion enqueues and delivers normally.
-	watch := insertWatchForTest(t, server, user.ID, cookie.Value, created.Device.ID, "ses_resume", true)
-	if _, err := server.completeWatchAndNotify(watch, "test-resume"); err != nil {
-		t.Fatalf("complete watch: %v", err)
-	}
-	if count := watchOutboxCount(t, server, user.ID, watch.ID); count != 1 {
-		t.Fatalf("post-activity completion enqueued %d rows", count)
-	}
-	server.pushDispatcher.dispatchOnce()
-	if sends != 1 {
-		t.Fatalf("post-activity dispatch sent %d times", sends)
-	}
-	if count := subscriptionAcceptedCount(t, server, subscription.ID); count != 1 {
-		t.Fatalf("post-activity count = %d", count)
+	if sends != 2 || sent[first.ID] != 1 || sent[second.ID] != 1 {
+		t.Fatalf("dispatcher sends = %d %v, want one per subscription", sends, sent)
 	}
 }
 
@@ -589,12 +525,11 @@ func TestPushActivitySerializedWithDeliveryLock(t *testing.T) {
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
 	subscription := seedDispatchedSubscription(t, server, user, cookie.Value, "https://push.example.com/sub/activity-lock")
-	setSubscriptionAcceptedCount(t, server, subscription.ID, 3)
 	insertOutboxEntry(t, server, subscription, user)
 
 	// Hold the per-subscription delivery lock to simulate an in-flight send; the
 	// activity acknowledgement for the same subscription must block until
-	// release (ADR-0040 serializes activity and send via the delivery lock).
+	// release (ADR-0102 serializes activity and send via the delivery lock).
 	unlock := server.deliveryLocks.lock(subscription.ID)
 	done := make(chan error)
 	go func() {
@@ -609,8 +544,8 @@ func TestPushActivitySerializedWithDeliveryLock(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("activity failed after lock release: %v", err)
 	}
-	if count := subscriptionAcceptedCount(t, server, subscription.ID); count != 0 {
-		t.Fatalf("activity did not reset the count after serialization, count=%d", count)
+	if last := subscriptionLastActivity(t, server, subscription.ID); last == "" {
+		t.Fatal("activity did not record last_activity_at after serialization")
 	}
 }
 
@@ -623,16 +558,14 @@ func TestPushActivityDoesNotAffectOtherSubscriptions(t *testing.T) {
 	user := currentUser(t, server, cookie)
 	subscriptionA := seedDispatchedSubscription(t, server, user, cookie.Value, "https://push.example.com/sub/other-a")
 	subscriptionB := seedDispatchedSubscription(t, server, user, cookie.Value, "https://push.example.com/sub/other-b")
-	setSubscriptionAcceptedCount(t, server, subscriptionA.ID, 3)
-	setSubscriptionAcceptedCount(t, server, subscriptionB.ID, 1)
 
 	if recorder := postPushActivity(t, server, cookie, subscriptionA.Endpoint); recorder.Code != http.StatusNoContent {
 		t.Fatalf("activity status = %d", recorder.Code)
 	}
-	if count := subscriptionAcceptedCount(t, server, subscriptionA.ID); count != 0 {
-		t.Fatalf("owning activity did not reset A, count=%d", count)
+	if last := subscriptionLastActivity(t, server, subscriptionA.ID); last == "" {
+		t.Fatal("owning activity did not record A")
 	}
-	if count := subscriptionAcceptedCount(t, server, subscriptionB.ID); count != 1 {
-		t.Fatalf("activity for A affected B, count=%d", count)
+	if last := subscriptionLastActivity(t, server, subscriptionB.ID); last != "" {
+		t.Fatalf("activity for A recorded B %q", last)
 	}
 }

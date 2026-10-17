@@ -34,17 +34,9 @@ const (
 	pushIdleTopicPrefix      = "task:"
 	pushEndpointPrefixLength = 24
 	// push_outbox.kind records the row's origin (idle completion or interaction)
-	// for diagnostics. Delivery and suppression no longer differ by kind: both
-	// classes share the ADR-0040 unopened-push limit (ADR-0092).
+	// for diagnostics only: both classes share one delivery path (ADR-0102).
 	pushOutboxKindIdle        = "idle"
 	pushOutboxKindInteraction = "interaction"
-	// pushSuppressionThreshold is the number of accepted deliveries (push
-	// service 2xx whose pending outbox row atomically became delivered) that a
-	// subscription may accumulate since its last foreground activity
-	// acknowledgement before future native pushes are suppressed (ADR-0040). At
-	// this count enqueue filters the subscription out and pre-send revalidation
-	// skips its pending work until activity resets the count.
-	pushSuppressionThreshold = 3
 	// pushOutboxRetention is how long terminal (delivered or permanently
 	// failed) outbox rows and their delivery history are kept before the
 	// bounded retention sweep removes them.
@@ -72,10 +64,9 @@ type pushSubscription struct {
 	ExpirationTime *int64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
-	// AcceptedSinceLastActivity is the number of accepted deliveries (push
-	// service 2xx whose pending outbox row atomically became delivered) since
-	// the subscription's last foreground activity acknowledgement. It is the
-	// durable state backing the unopened-push cutoff (ADR-0040).
+	// AcceptedSinceLastActivity is the legacy ADR-0040 unopened-push counter.
+	// ADR-0102 removed the cutoff, so no delivery path reads or updates this
+	// column anymore; it is retained for schema compatibility.
 	AcceptedSinceLastActivity int
 	// LastActivityAt is when the subscription's most recent activity
 	// acknowledgement was applied, or nil if none has been acknowledged.
@@ -378,12 +369,9 @@ func (d *pushDispatcher) deliver(subscription pushSubscription, entry pushOutbox
 
 // loadOutboxSubscription re-reads the outbox row together with its subscription
 // while holding the delivery lock. It returns the current subscription only if
-// the outbox identity still matches (user, session, and subscription all agree),
-// the session and subscription are still valid, and the subscription is still
-// below the unopened-push suppression threshold. Stale rows are removed so they
-// can never be picked up again, and a suppressed subscription's pending work is
-// removed so a row enqueued while the subscription was still eligible can never
-// escape suppression.
+// the outbox identity still matches (user, session, and subscription all agree)
+// and the session and subscription are still valid. Stale rows are removed so
+// they can never be picked up again.
 func (s *Server) loadOutboxSubscription(entry pushOutboxEntry) (pushSubscription, bool) {
 	if s == nil || s.pushDB == nil {
 		return pushSubscription{}, false
@@ -391,15 +379,14 @@ func (s *Server) loadOutboxSubscription(entry pushOutboxEntry) (pushSubscription
 	var subscription pushSubscription
 	var expiration sql.NullInt64
 	var createdAt, updatedAt string
-	var acceptedSinceLastActivity int
-	err := s.pushDB.QueryRow(`SELECT s.id, s.user_id, s.auth_session_token, s.endpoint, s.endpoint_prefix, s.p256dh_key, s.auth_key, s.expiration_time, s.created_at, s.updated_at, s.accepted_since_last_activity
+	err := s.pushDB.QueryRow(`SELECT s.id, s.user_id, s.auth_session_token, s.endpoint, s.endpoint_prefix, s.p256dh_key, s.auth_key, s.expiration_time, s.created_at, s.updated_at
 FROM push_outbox o
 JOIN web_push_subscriptions s ON s.id = o.subscription_id AND o.user_id = s.user_id AND o.auth_session_token = s.auth_session_token
 JOIN auth_sessions a ON a.token = s.auth_session_token AND a.user_id = s.user_id
 JOIN users u ON u.id = s.user_id AND u.disabled = 0
 WHERE o.id = ? AND o.state = ? AND a.expires_at > ? AND (s.expiration_time IS NULL OR s.expiration_time > ?)`,
 		entry.ID, string(pushOutboxPending), time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().UnixMilli()).
-		Scan(&subscription.ID, &subscription.UserID, &subscription.AuthSessionID, &subscription.Endpoint, &subscription.EndpointPrefix, &subscription.P256DHKey, &subscription.AuthKey, &expiration, &createdAt, &updatedAt, &acceptedSinceLastActivity)
+		Scan(&subscription.ID, &subscription.UserID, &subscription.AuthSessionID, &subscription.Endpoint, &subscription.EndpointPrefix, &subscription.P256DHKey, &subscription.AuthKey, &expiration, &createdAt, &updatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			// The row, its subscription, or its session was invalidated before
@@ -414,22 +401,6 @@ WHERE o.id = ? AND o.state = ? AND a.expires_at > ? AND (s.expiration_time IS NU
 	}
 	subscription.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
 	subscription.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)
-	subscription.AcceptedSinceLastActivity = acceptedSinceLastActivity
-	// Pre-send eligibility (ADR-0040): a subscription at or past the suppression
-	// threshold must never be delivered, and its pending work is removed without
-	// invoking the sender. Such rows exist only for notifications enqueued while
-	// the subscription was still under the threshold (or rows that survived a
-	// race); the authoritative record is the durable notification history, which
-	// the visible client reconciles over HTTP plus SSE. Both push classes share
-	// this limit (ADR-0092): after three accepted deliveries without a later
-	// foreground activity acknowledgement the subscription pauses until the app
-	// is opened again.
-	if subscription.AcceptedSinceLastActivity >= pushSuppressionThreshold {
-		// Every pending row is cancelled, not only idle rows: a paused
-		// subscription must not receive a queued backlog when it resumes.
-		_, _ = s.pushDB.Exec("DELETE FROM push_outbox WHERE subscription_id = ? AND state = ?", subscription.ID, string(pushOutboxPending))
-		return pushSubscription{}, false
-	}
 	return subscription, true
 }
 
@@ -474,16 +445,11 @@ func (d *pushDispatcher) recordOutcome(entry pushOutboxEntry, status int, sendEr
 
 // recordSuccessfulDelivery atomically transitions the accepted pending outbox
 // row to delivered and, only when exactly one row transitioned, records its
-// delivery history and advances the subscription's accepted-since-activity
-// count (capped at pushSuppressionThreshold). The count therefore advances in
-// the same transaction that marks the row delivered, so a retried or duplicated
-// processing of an accepted row can never count twice: the conditional
-// state transition succeeds only for the row that is still pending. When the
-// count reaches the suppression threshold, the subscription's other pending
-// rows are removed so they can never be replayed or burst-delivered; the
-// durable notification history remains authoritative. This runs under the
-// subscription's delivery lock, so a reassociation or invalidation that wins
-// the lock observes the outcome and one that loses it cannot race the count.
+// delivery history. The conditional state transition succeeds only for the row
+// that is still pending, so a retried or duplicated processing of an accepted
+// row can never record a second delivery. This runs under the subscription's
+// delivery lock, so a reassociation or invalidation that wins the lock observes
+// the outcome and cannot race the transition.
 func (d *pushDispatcher) recordSuccessfulDelivery(entry pushOutboxEntry, attempt int, status int, message string) error {
 	server := d.server
 	if server == nil || server.pushDB == nil {
@@ -517,25 +483,6 @@ func (d *pushDispatcher) recordSuccessfulDelivery(entry pushOutboxEntry, attempt
 		"pushdlv_"+token[:16], entry.ID, attempt, nullableIntFromInt(status), boolToInt(true), string(pushOutcomeSuccess), now, message); err != nil {
 		return err
 	}
-	// Every accepted delivery advances the ADR-0040 counter, regardless of kind
-	// (ADR-0092): interaction pushes and idle completions share one unopened
-	// push budget. Reaching the threshold cancels the subscription's other
-	// pending rows so they can never be replayed or burst-delivered; the durable
-	// notification history remains authoritative and a visible app resets the
-	// counter.
-	if _, err := tx.Exec(`UPDATE web_push_subscriptions SET accepted_since_last_activity = MIN(accepted_since_last_activity + 1, ?), updated_at = ? WHERE id = ?`,
-		pushSuppressionThreshold, now, entry.SubscriptionID); err != nil {
-		return err
-	}
-	var count int
-	if err := tx.QueryRow("SELECT accepted_since_last_activity FROM web_push_subscriptions WHERE id = ?", entry.SubscriptionID).Scan(&count); err != nil {
-		return err
-	}
-	if count >= pushSuppressionThreshold {
-		if _, err := tx.Exec("DELETE FROM push_outbox WHERE subscription_id = ? AND state = ? AND id != ?", entry.SubscriptionID, string(pushOutboxPending), entry.ID); err != nil {
-			return err
-		}
-	}
 	return tx.Commit()
 }
 
@@ -560,7 +507,7 @@ const (
 )
 
 // classifyPushOutcome maps a push service response to the action the
-// dispatcher must take. Any 2xx status is an accepted delivery (ADR-0040),
+// dispatcher must take. Any 2xx status is an accepted delivery,
 // regardless of which code the push service uses; the well-known success codes
 // are just the common cases. 404/410 identify an invalid subscription and are
 // terminal without retry; 408/429 and server errors retry; other 4xx are
@@ -1020,8 +967,8 @@ type pushSubscriptionDeleteRequest struct {
 
 // pushSubscriptionActivityRequest names the subscription the visible,
 // authenticated PWA currently has bound. It is the foreground activity
-// acknowledgement (ADR-0040): only an authenticated session that owns the
-// endpoint can reset that subscription's accepted-since-activity count.
+// acknowledgement (ADR-0102): only an authenticated session that owns the
+// endpoint can record its last-activity timestamp.
 type pushSubscriptionActivityRequest struct {
 	Endpoint string `json:"endpoint"`
 }
@@ -1064,14 +1011,13 @@ func isInteractionNotificationSourceKey(sourceKey string) bool {
 // enqueueInteractionOutboxTx snapshots an interaction notification into the Web
 // Push outbox for every subscription of the user, independent of an initiating
 // browser session (ADR-0083). Each row carries its subscription's own auth
-// session token so delivery still revalidates that session. Subscriptions at or
-// past the ADR-0040 unopened-push threshold are skipped: interaction and idle
-// pushes share one budget (ADR-0092).
+// session token so delivery still revalidates that session. Every eligible
+// subscription is targeted: ADR-0102 removed the unopened-push cutoff.
 func enqueueInteractionOutboxTx(tx *sql.Tx, userID string, notification Notification) ([]string, error) {
 	if tx == nil {
 		return nil, errors.New("push outbox unavailable")
 	}
-	rows, err := tx.Query(`SELECT id, auth_session_token, endpoint_prefix FROM web_push_subscriptions WHERE user_id = ? AND accepted_since_last_activity < ? ORDER BY created_at`, userID, pushSuppressionThreshold)
+	rows, err := tx.Query(`SELECT id, auth_session_token, endpoint_prefix FROM web_push_subscriptions WHERE user_id = ? ORDER BY created_at`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1127,7 +1073,7 @@ func enqueueLastDeviceOutboxTx(tx *sql.Tx, userID string, notification Notificat
 		return nil, errors.New("push outbox unavailable")
 	}
 	var subscriptionID, authSessionID, endpointPrefix string
-	err := tx.QueryRow(`SELECT id, auth_session_token, endpoint_prefix FROM web_push_subscriptions WHERE user_id = ? AND accepted_since_last_activity < ? ORDER BY COALESCE(last_activity_at, updated_at) DESC, created_at DESC LIMIT 1`, userID, pushSuppressionThreshold).Scan(&subscriptionID, &authSessionID, &endpointPrefix)
+	err := tx.QueryRow(`SELECT id, auth_session_token, endpoint_prefix FROM web_push_subscriptions WHERE user_id = ? ORDER BY COALESCE(last_activity_at, updated_at) DESC, created_at DESC LIMIT 1`, userID).Scan(&subscriptionID, &authSessionID, &endpointPrefix)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -1296,11 +1242,11 @@ func (s *Server) handleDeletePushSubscription(w http.ResponseWriter, r *http.Req
 }
 
 // handlePushSubscriptionActivity acknowledges foreground activity for the
-// subscription named by the request endpoint (ADR-0040). Only the exact
-// authenticated user and auth session that own the endpoint can reset its
-// accepted-since-activity count; stale, reassociated, or other-user endpoints
-// match no owned row and are answered with the same idempotent 204. The
-// endpoint is never logged.
+// subscription named by the request endpoint (ADR-0102). Only the exact
+// authenticated user and auth session that own the endpoint can record its
+// last-activity timestamp; stale, reassociated, or other-user endpoints match
+// no owned row and are answered with the same idempotent 204. The endpoint is
+// never logged.
 func (s *Server) handlePushSubscriptionActivity(w http.ResponseWriter, r *http.Request) {
 	user, ok := s.currentUser(r)
 	if !ok {
@@ -1341,12 +1287,12 @@ func (s *Server) handlePushSubscriptionActivity(w http.ResponseWriter, r *http.R
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// acknowledgeWebPushActivity resets the accepted-since-activity count of the
-// subscription owned by exactly userID + sessionToken + endpoint and deletes
-// its pending outbox rows in the same serialized transaction. Unknown or
+// acknowledgeWebPushActivity records the foreground activity timestamp of the
+// subscription owned by exactly userID + sessionToken + endpoint. The
+// timestamp feeds last-used-device selection (ADR-0099). Unknown or
 // reassociated endpoints match no owned row and are a no-op: the acknowledgement
 // can never affect another user's, another session's, or another
-// subscription's state. The matching subscription is locked so the reset cannot
+// subscription's state. The matching subscription is locked so the write cannot
 // race an in-flight send or an enqueue, and the initiating auth session is
 // revalidated inside the transaction so a session invalidated between the
 // request check and this point cannot acknowledge under a dead identity.
@@ -1375,20 +1321,9 @@ func (s *Server) acknowledgeWebPushActivity(userID string, sessionToken string, 
 	for _, id := range ids {
 		// The UPDATE is scoped to the exact identity, so a reassociation that
 		// happened after lock discovery (and serialized on the same lock)
-		// matches zero rows and cannot be reset by a stale acknowledgement.
-		result, err := tx.Exec(`UPDATE web_push_subscriptions SET accepted_since_last_activity = 0, last_activity_at = ?, updated_at = ? WHERE id = ? AND user_id = ? AND auth_session_token = ?`,
-			now, now, id, userID, sessionToken)
-		if err != nil {
-			return err
-		}
-		affected, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if affected == 0 {
-			continue
-		}
-		if _, err := tx.Exec("DELETE FROM push_outbox WHERE subscription_id = ? AND state = ?", id, string(pushOutboxPending)); err != nil {
+		// matches zero rows and cannot be overwritten by a stale acknowledgement.
+		if _, err := tx.Exec(`UPDATE web_push_subscriptions SET last_activity_at = ?, updated_at = ? WHERE id = ? AND user_id = ? AND auth_session_token = ?`,
+			now, now, id, userID, sessionToken); err != nil {
 			return err
 		}
 	}
@@ -1454,15 +1389,14 @@ func (s *Server) upsertWebPushSubscription(userID string, sessionToken string, r
 	// Reassociation of an endpoint cancels the old outbox work even when the
 	// user is unchanged but the session or keys changed: the pending payloads
 	// were authorized for (and encrypted to) the previous identity only. It
-	// also restarts the accepted-since-activity counter at zero and clears the
-	// activity timestamp, because the endpoint is bound to a fresh identity. An
-	// ordinary same-identity PUT is not an activity acknowledgement (ADR-0040)
-	// and must not touch the counter.
+	// also clears the activity timestamp, because the endpoint is bound to a
+	// fresh identity. An ordinary same-identity PUT is not an activity
+	// acknowledgement (ADR-0102) and must not touch the timestamp.
 	if existingUserID != userID || existingSession != sessionToken || existingP256 != p256dh || existingAuth != auth {
 		if _, err := tx.Exec("DELETE FROM push_outbox WHERE subscription_id = ?", existingID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("UPDATE web_push_subscriptions SET accepted_since_last_activity = 0, last_activity_at = NULL WHERE id = ?", existingID); err != nil {
+		if _, err := tx.Exec("UPDATE web_push_subscriptions SET last_activity_at = NULL WHERE id = ?", existingID); err != nil {
 			return err
 		}
 	}

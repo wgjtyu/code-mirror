@@ -540,12 +540,11 @@ func TestInteractionPushObservesWebPushOnlyUsers(t *testing.T) {
 	}
 }
 
-// TestInteractionPushHonorsUnopenedSuppression pins ADR-0092: interaction and
-// idle pushes share the ADR-0040 limit. At the threshold an interaction
-// notification is still recorded in history but enqueues no push, a pending
-// interaction row is dropped before send, foreground activity resets the
-// budget, and an accepted interaction delivery advances the counter again.
-func TestInteractionPushHonorsUnopenedSuppression(t *testing.T) {
+// TestInteractionPushIgnoresLegacyUnopenedCounter pins ADR-0102: the ADR-0040
+// unopened-push cutoff is gone, so a legacy counter value has no effect.
+// Interaction notifications always enqueue and deliver, and a foreground
+// activity acknowledgement no longer resets a budget.
+func TestInteractionPushIgnoresLegacyUnopenedCounter(t *testing.T) {
 	config := vapidConfig(t)
 	server := newTestCloudServer(t, config)
 	stopServerChanDispatcherForTest(t, server)
@@ -554,9 +553,15 @@ func TestInteractionPushHonorsUnopenedSuppression(t *testing.T) {
 	admin := currentUser(t, server, cookie)
 	endpoint := "https://push.example.com/sub/unified"
 	subscription := seedDispatchedSubscription(t, server, admin, cookie.Value, endpoint)
-	if _, err := server.pushDB.Exec("UPDATE web_push_subscriptions SET accepted_since_last_activity = ? WHERE id = ?", pushSuppressionThreshold, subscription.ID); err != nil {
+	// Simulate a counter left at the old threshold by an older Cloud.
+	if _, err := server.pushDB.Exec("UPDATE web_push_subscriptions SET accepted_since_last_activity = 3 WHERE id = ?", subscription.ID); err != nil {
 		t.Fatal(err)
 	}
+	sends := 0
+	server.pushDispatcher.sender = pushSenderFunc(func(context.Context, pushSubscription, pushOutboxEntry) (int, error) {
+		sends++
+		return http.StatusCreated, nil
+	})
 	interactionRequest := func(sourceKey string) createNotificationRequest {
 		return createNotificationRequest{
 			SourceKey: sourceKey,
@@ -566,46 +571,39 @@ func TestInteractionPushHonorsUnopenedSuppression(t *testing.T) {
 		}
 	}
 
-	// At the threshold the enqueue is skipped but the durable notification is
-	// still created for the in-app history.
+	// The notification enqueues and delivers even though the legacy counter is
+	// at the old threshold.
 	notification, created, _, err := server.notifications.create(admin.ID, interactionRequest("opencode:dev_abc123:ses_1:permission:per_1"), createNotificationOptions{interactionWebPush: true})
 	if err != nil || !created {
 		t.Fatalf("interaction notification = %v created=%t", err, created)
 	}
-	var enqueued int
-	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE notification_id = ?", notification.ID).Scan(&enqueued); err != nil || enqueued != 0 {
-		t.Fatalf("suppressed interaction enqueued %d rows err=%v", enqueued, err)
+	var outboxID string
+	if err := server.pushDB.QueryRow("SELECT id FROM push_outbox WHERE notification_id = ?", notification.ID).Scan(&outboxID); err != nil {
+		t.Fatalf("interaction outbox: %v", err)
 	}
-
-	// A pending interaction row that raced the threshold is cancelled before it
-	// reaches the sender.
-	raced := insertKindOutboxEntry(t, server, subscription, admin, pushOutboxKindInteraction)
-	sends := 0
-	server.pushDispatcher.sender = pushSenderFunc(func(context.Context, pushSubscription, pushOutboxEntry) (int, error) {
-		sends++
-		return http.StatusCreated, nil
-	})
 	server.pushDispatcher.dispatchOnce()
-	if sends != 0 {
-		t.Fatalf("suppressed interaction reached the sender: %d sends", sends)
+	if sends != 1 {
+		t.Fatalf("sender calls = %d, want 1", sends)
 	}
-	var racedCount int
-	if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM push_outbox WHERE id = ?", raced).Scan(&racedCount); err != nil || racedCount != 0 {
-		t.Fatalf("raced interaction row count = %d err=%v", racedCount, err)
+	if state := outboxState(t, server, outboxID); state != string(pushOutboxDelivered) {
+		t.Fatalf("interaction state = %q", state)
 	}
 
-	// Opening the app resets the budget. The next accepted interaction delivery
-	// advances the counter again.
+	// A foreground acknowledgement records last_activity_at only; it neither
+	// resets the legacy counter nor gates later pushes.
 	if err := server.acknowledgeWebPushActivity(admin.ID, cookie.Value, endpoint); err != nil {
 		t.Fatalf("acknowledge activity: %v", err)
+	}
+	if accepted := subscriptionAcceptedCount(t, server, subscription.ID); accepted != 3 {
+		t.Fatalf("activity changed the legacy counter to %d", accepted)
 	}
 	second, created, _, err := server.notifications.create(admin.ID, interactionRequest("pi:dev_abc123:pi-approval:appr_1"), createNotificationOptions{interactionWebPush: true})
 	if err != nil || !created {
 		t.Fatalf("second interaction notification = %v created=%t", err, created)
 	}
 	server.pushDispatcher.dispatchOnce()
-	if sends != 1 {
-		t.Fatalf("sender calls = %d, want 1 after reset", sends)
+	if sends != 2 {
+		t.Fatalf("sender calls = %d, want 2", sends)
 	}
 	var secondID string
 	if err := server.pushDB.QueryRow("SELECT id FROM push_outbox WHERE notification_id = ?", second.ID).Scan(&secondID); err != nil {
@@ -613,9 +611,6 @@ func TestInteractionPushHonorsUnopenedSuppression(t *testing.T) {
 	}
 	if state := outboxState(t, server, secondID); state != string(pushOutboxDelivered) {
 		t.Fatalf("second interaction state = %q", state)
-	}
-	if accepted := subscriptionAcceptedCount(t, server, subscription.ID); accepted != 1 {
-		t.Fatalf("accepted counter after interaction delivery = %d, want 1", accepted)
 	}
 }
 

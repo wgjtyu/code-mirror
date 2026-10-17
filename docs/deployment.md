@@ -232,11 +232,11 @@ Rotation is a new key pair plus a redeploy: update all three variables (keep the
 
 After deployment, confirm the summary line reports idle Web Push enabled and Cloud started cleanly. In the Web UI, enable push notifications in Settings (the "Push notifications" panel); this requires the browser notification permission and, on iOS/iPadOS, an installed home-screen app (below). Then start a task from Cloud and let it run to idle while the page is closed or suspended. The completion should arrive as a native notification via the push-only service worker on every subscribed device, not only the browser that started the task. An approval or question raised while the page is closed should arrive the same way. Cloud's durable notification history remains authoritative regardless of whether any device displays a native notification.
 
-### Per-device suppression of unopened pushes
+### Native push delivery
 
-Each Web Push subscription (one device or session) pauses its native pushes after three pushes of any class have been accepted by the push service without later visible, authenticated PWA activity. Idle completions and interaction pushes (approvals and questions) share this one budget: each accepted delivery advances the counter, and all of the subscription's pending rows are discarded when the limit is reached. A push-service `2xx` is only acceptance, never proof that the device displayed or opened the notification. Opening or foregrounding the bound PWA resets only that device's counter, discards its pending rows, and resumes its pushes; other subscriptions are unaffected.
+Native pushes are not capped per subscription. Every eligible notification is enqueued for every subscription of the account, and the only throttle is connection-based presence: while a Web client of the account is connected, Cloud enqueues no push (ADR-0099, ADR-0102). A push-service `2xx` is only acceptance, never proof that the device displayed or opened the notification. A foreground activity acknowledgement records the subscription's last-activity timestamp, which last-device targeting uses; it no longer resets a counter or cancels queued pushes.
 
-Suppressed and old native pushes are not replayed: older pending rows are discarded on activity, and a suppressed subscription creates no new pending row. The durable Cloud notification history remains available the whole time and is authoritative; the visible client reconciles it through the HTTP snapshot plus SSE invalidation stream, not over WSS. See ADR-0040 for the threshold, reset, and failure semantics.
+The durable Cloud notification history remains authoritative and is available even when a device misses a native notification; the visible client reconciles it through the HTTP snapshot plus SSE invalidation stream, not over WSS. See ADR-0102 for the removal of the former unopened-push budget.
 
 ### Pi completion and approval notifications
 

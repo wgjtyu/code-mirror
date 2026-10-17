@@ -98,9 +98,11 @@ export function useWebPush({
   const messageHandlerRef = useRef<((payload: PushPayload) => void) | undefined>(onPushMessage);
   messageHandlerRef.current = onPushMessage;
 
-  // Independent foreground activity acknowledgement (ADR-0040), kept separate
-  // from the browser subscription lifecycle. A fresh epoch is entered whenever
-  // the current user changes; stale in-flight completions are ignored.
+  // Independent foreground activity acknowledgement (ADR-0102), kept separate
+  // from the browser subscription lifecycle. It records the last-activity
+  // timestamp used for last-device push targeting (ADR-0099). A fresh epoch is
+  // entered whenever the current user changes; stale in-flight completions are
+  // ignored.
   const epochRef = useRef(0);
   const boundEndpointRef = useRef<string | null>(null);
   const activityGenerationRef = useRef(0);
