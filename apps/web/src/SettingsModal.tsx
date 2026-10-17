@@ -182,12 +182,12 @@ export function SettingsModal({
                     <Badge color="green" variant="light">Push notifications enabled</Badge>
                     <Button variant="light" color="red" onClick={onWebPushDisable}>Disable push</Button>
                   </Group>
-                  <Text size="sm" c="dimmed">Pushes pause after 3 notifications until you open the app.</Text>
+                  <Text size="sm" c="dimmed">While an app page is open, notifications stay in the app instead of being pushed.</Text>
                 </Stack>
               )}
               {webPushStatus.state === "default" && (
                 <Stack gap={6}>
-                  <Text size="sm" c="dimmed">Receive notifications for task completions, approvals, and questions, even when this page is closed. Pushes pause after 3 notifications until you open the app.</Text>
+                  <Text size="sm" c="dimmed">Receive notifications for task completions, approvals, and questions, even when this page is closed. While an app page is open, notifications stay in the app instead of being pushed.</Text>
                   <Button variant="light" onClick={onWebPushSubscribe}>Enable push</Button>
                 </Stack>
               )}
