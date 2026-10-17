@@ -195,6 +195,7 @@ describe("ChatPanel delete action", () => {
     piTextOnly?: boolean;
     contextUsage?: import("./contextUsage").ContextUsage | null;
     piContextWindow?: number;
+    messages?: import("./api").MessageBundle[];
     approvalHistory?: import("./store").InboxHistoryItem[];
     isMobileConsole?: boolean;
   } = {}) {
@@ -226,7 +227,7 @@ describe("ChatPanel delete action", () => {
           hasOlderMessages={false}
           messagesLoading={false}
           messagesRefreshing={false}
-          messages={[]}
+          messages={overrides.messages ?? []}
           models={overrides.models ?? []}
           modelPickerInspectable={overrides.modelPickerInspectable}
           piTextOnly={overrides.piTextOnly}
@@ -351,6 +352,30 @@ describe("ChatPanel delete action", () => {
         fireEvent.focus(context);
         expect(await screen.findByText(/^1,234 \/ 200K · 1% used$/)).toBeInTheDocument();
         expect(screen.queryByText(/Pi does not provide context usage/)).not.toBeInTheDocument();
+    });
+
+    it("shows the latest Pi token speed in the header", async () => {
+        renderPanel({
+          piTextOnly: true,
+          messages: [
+            { info: { id: "pim_1", role: "user" }, parts: [{ type: "text", text: "ask" }] },
+            { info: { id: "pim_2", role: "assistant", outputTokens: 12_000, outputTokensPerSecond: 42.5 }, parts: [{ type: "text", text: "answer" }] },
+          ],
+        });
+        const badge = screen.getByLabelText("Token speed 43 tokens per second");
+        expect(badge).toHaveTextContent("43 tok/s");
+        fireEvent.focus(badge);
+        expect(await screen.findByText("12K output tokens · 42.5 tok/s")).toBeInTheDocument();
+    });
+
+    it("hides the Pi token speed badge without a measurement", () => {
+        renderPanel({ piTextOnly: true, messages: [{ info: { id: "pim_1", role: "assistant" }, parts: [] }] });
+        expect(screen.queryByLabelText(/Token speed/)).not.toBeInTheDocument();
+    });
+
+    it("does not show token speed for OpenCode sessions", () => {
+        renderPanel({ messages: [{ info: { id: "msg_1", role: "assistant", outputTokensPerSecond: 40 }, parts: [] }] });
+        expect(screen.queryByLabelText(/Token speed/)).not.toBeInTheDocument();
     });
 
     it("retains known OpenCode context usage", () => {

@@ -251,6 +251,9 @@ export type MessageBundle = {
     time?: number;
     createdTime?: number;
     completedTime?: number;
+    // Pi 助手消息的生成用量与实测速度（tok/s），其他后端不提供。
+    outputTokens?: number;
+    outputTokensPerSecond?: number;
   };
   parts: Array<Record<string, unknown>>;
 };
@@ -1411,7 +1414,7 @@ export type PiToolCall = {
   status: 'running' | 'completed' | 'error';
   output?: string;
 };
-export type PiChatMessage = { id: string; role: 'user' | 'assistant'; text?: string; tools?: PiToolCall[]; createdAt: string };
+export type PiChatMessage = { id: string; role: 'user' | 'assistant'; text?: string; tools?: PiToolCall[]; createdAt: string; outputTokens?: number; outputTokensPerSecond?: number };
 export type PiChatCursor = { epoch: string; sequence: number };
 // Pi 会话的上下文用量估算。tokens 为 null 表示暂不可知（例如刚压缩后）。
 export type PiContextUsage = { tokens: number | null; contextWindow: number };

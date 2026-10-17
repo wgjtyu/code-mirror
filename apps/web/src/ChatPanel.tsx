@@ -7,7 +7,8 @@ import { Composer } from "./Composer";
 import { MessageBlockSegment, MessageList } from "./MessageList";
 import { ModelPickerModal } from "./ModelPickerModal";
 import { SessionApprovalHistoryModal } from "./SessionApprovalHistoryModal";
-import { ContextUsage, ContextUsageBadge } from "./contextUsage";
+import { ContextUsage, ContextUsageBadge, formatTokenCount } from "./contextUsage";
+import { latestPiTokenSpeed } from "./piEvent";
 import { InboxHistoryItem, PromptAgent, SendShortcut } from "./store";
 import { SessionStatusDetail } from "./useOpencodeEvents";
 import { todosPath } from "./routes";
@@ -163,6 +164,23 @@ export function ChatPanel({
       unavailableReason={piTextOnly && !contextUsage ? (piContextWindow ? "Pi has not reported context tokens yet" : "Pi does not provide context usage") : undefined}
     />
   );
+  // Pi 会话展示最近一次生成的真实输出速度（tok/s）。
+  const tokenSpeed = piTextOnly ? latestPiTokenSpeed(safeMessages) : null;
+  const tokenSpeedBadge = tokenSpeed ? (
+    <Tooltip
+      events={{ hover: true, focus: true, touch: true }}
+      label={
+        tokenSpeed.outputTokens !== undefined
+          ? `${formatTokenCount(tokenSpeed.outputTokens)} output tokens · ${tokenSpeed.tokensPerSecond.toFixed(1)} tok/s`
+          : `Latest generation · ${tokenSpeed.tokensPerSecond.toFixed(1)} tok/s`
+      }
+      withArrow
+    >
+      <Badge className="chat-token-speed" color="gray" variant="light" tabIndex={0} aria-label={`Token speed ${formatTokenSpeed(tokenSpeed.tokensPerSecond)} tokens per second`}>
+        {formatTokenSpeed(tokenSpeed.tokensPerSecond)} tok/s
+      </Badge>
+    </Tooltip>
+  ) : null;
 
   return (
     <Card className="console-panel chat-panel" shadow="sm" padding="md" radius="xl" withBorder>
@@ -183,6 +201,7 @@ export function ChatPanel({
             <Group className="chat-title-status" gap={6} wrap="nowrap">
               {loadedRecordsBadge}
               {contextUsageBadge}
+              {tokenSpeedBadge}
             </Group>
           )}
           {currentSessionQuestionCount > 0 && <Badge color="orange" variant="filled" size="sm">{currentSessionQuestionCount} question</Badge>}
@@ -210,6 +229,7 @@ export function ChatPanel({
           <Group className="chat-status-icons" gap={6} wrap="nowrap">
             <TodoProgressPopover deviceId={deviceId} interrupted={Boolean(sessionTerminalError)} isMobileConsole={isMobileConsole} projectId={projectId} sessionId={selectedSession?.id || ""} todos={todos} />
             {isMobileConsole && contextUsageBadge}
+            {isMobileConsole && tokenSpeedBadge}
             <StatusIcon {...eventStatusIcon(eventState)} />
             <SessionStatusControl
               detail={sessionStatusDetail}
@@ -432,6 +452,11 @@ function sessionStatusIcon(sessionStatus: string, detail: SessionStatusDetail, t
   if (sessionStatus === "attention") return { color: "orange", icon: <IconAlertTriangle size={15} stroke={2} />, label: "Needs input" };
   if (sessionStatus === "retry") return { color: "orange", icon: <IconRefresh size={15} stroke={2} />, label: retryStatusLabel(detail) };
   return { color: "gray", icon: <IconCircleDashed size={15} stroke={2} />, label: "Unknown" };
+}
+
+function formatTokenSpeed(value: number) {
+  // 流式速度每次快照都会变化，10 tok/s 以上取整避免徽章抖动。
+  return value >= 10 ? String(Math.round(value)) : value.toFixed(1);
 }
 
 function retryStatusLabel(detail: SessionStatusDetail) {

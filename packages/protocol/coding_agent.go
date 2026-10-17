@@ -70,6 +70,12 @@ const (
 	MaxPiContextTokens       = 1 << 26
 )
 
+// 生成速度指标的单位是 tok/s。上限取得很宽松，合法值永远不会被拒，同时拒绝荒谬值。
+const (
+	MaxPiMessageOutputTokens    = 1 << 30
+	MaxPiMessageTokensPerSecond = 1e6
+)
+
 const (
 	PiApprovalIDPrefix         = "pia_"
 	MaxPiApprovalIDBytes       = 128
@@ -261,6 +267,10 @@ type PiChatMessage struct {
 	Text      string       `json:"text,omitempty"`
 	Tools     []PiToolCall `json:"tools,omitempty"`
 	CreatedAt string       `json:"createdAt"`
+	// 助手消息可携带该次生成的输出 token 数与实测速度。两个字段都可选，
+	// 旧版 sidecar 不提供时消息仍然合法，Web 端不展示速度。
+	OutputTokens          *int64   `json:"outputTokens,omitempty"`
+	OutputTokensPerSecond *float64 `json:"outputTokensPerSecond,omitempty"`
 }
 
 func (m PiChatMessage) Validate() error {
@@ -275,6 +285,15 @@ func (m PiChatMessage) Validate() error {
 	}
 	if m.Role == "user" && (m.Text == "" || len(m.Tools) != 0) {
 		return fmt.Errorf("invalid user chat message")
+	}
+	if m.Role == "user" && (m.OutputTokens != nil || m.OutputTokensPerSecond != nil) {
+		return fmt.Errorf("user chat message cannot carry token metrics")
+	}
+	if m.OutputTokens != nil && (*m.OutputTokens < 0 || *m.OutputTokens > MaxPiMessageOutputTokens) {
+		return fmt.Errorf("invalid chat output tokens")
+	}
+	if m.OutputTokensPerSecond != nil && (!(*m.OutputTokensPerSecond > 0) || *m.OutputTokensPerSecond > MaxPiMessageTokensPerSecond) {
+		return fmt.Errorf("invalid chat output tokens per second")
 	}
 	if m.Role == "assistant" && m.Text == "" && len(m.Tools) == 0 {
 		return fmt.Errorf("empty assistant chat message")

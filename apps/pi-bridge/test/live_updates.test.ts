@@ -47,11 +47,11 @@ class FakeSDKSession {
             this.state.streamingMessage = undefined
             this.state.messages.push(message)
         }
-        for (const listener of this.listeners) listener({ type })
+        for (const listener of this.listeners) listener({ type, message })
     }
 
-    partial(text: string): void {
-        this.emit('message_update', { role: 'assistant', content: [{ type: 'text', text }], timestamp: 2 })
+    partial(text: string, options: { usage?: unknown; timestamp?: number } = {}): void {
+        this.emit('message_update', { role: 'assistant', content: [{ type: 'text', text }], timestamp: options.timestamp ?? 2, ...(options.usage ? { usage: options.usage } : {}) })
     }
 
     async prompt(text: string, options?: { preflightResult?: (accepted: boolean) => void }): Promise<void> {
@@ -159,6 +159,27 @@ test('SidecarBridge fake SDK publishes coalesced partials before settlement and 
     assert.equal((await catalog.listSessions(ref.cwd))[0].messageCount, 2)
     assert.equal(sdk.subscriptions, 1)
     assert.equal(runtimes.length, 1)
+})
+
+test('SidecarBridge reports measured output token speed for the latest generation', async (t) => {
+    const { runtimes, history, events, prompt } = await liveBridge(t)
+    await history()
+    const startedAt = Date.now() - 2000
+    await prompt()
+    const sdk = runtimes[0]
+    sdk.partial('streaming answer', { timestamp: startedAt, usage: { output: 100 } })
+    await waitFor(() => events().at(-1)?.messages.at(-1)?.outputTokens === 100)
+    const live = events().at(-1)!.messages.at(-1)!
+    assert.equal(live.outputTokens, 100)
+    assert.ok((live.outputTokensPerSecond ?? 0) > 0, 'streaming speed must be measured')
+    sdk.partial('final answer', { timestamp: startedAt, usage: { output: 120 } })
+    sdk.finish()
+    await waitFor(() => events().at(-1)?.status === 'idle')
+    const final = events().at(-1)!.messages.at(-1)!
+    assert.equal(final.outputTokens, 120)
+    assert.ok((final.outputTokensPerSecond ?? 0) > 0, 'completed speed must be measured')
+    // HTTP history reads repair from the same snapshot and keep the metric.
+    assert.equal((await history()).messages.at(-1)?.outputTokens, 120)
 })
 
 for (const phase of ['initial', 'final'] as const) {

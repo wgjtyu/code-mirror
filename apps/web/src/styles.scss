@@ -1928,6 +1928,14 @@ body {
   letter-spacing: -0.01em;
 }
 
+.chat-token-speed {
+  border: 1px solid rgb(var(--cm-rgb-slate-400) / 0.16) !important;
+  background: rgb(var(--cm-rgb-slate-50) / 0.54) !important;
+  color: rgb(var(--cm-rgb-muted-2) / 0.72) !important;
+  font-weight: 650 !important;
+  letter-spacing: -0.01em;
+}
+
 .chat-status-icons {
   flex: 0 0 auto;
 }

@@ -144,7 +144,7 @@ interface AgentSessionRuntimeLike {
     id?: string
     sessionId?: string
     state?: { messages?: unknown[]; streamingMessage?: unknown }
-    subscribe?(listener: (event: { type: string }) => void): () => void
+    subscribe?(listener: (event: { type: string; message?: unknown }) => void): () => void
     model?: unknown
     getContextUsage?(): { tokens: number | null; contextWindow: number; percent: number | null } | undefined
     thinkingLevel?: PiThinkingLevel
@@ -252,6 +252,8 @@ interface ActiveEntry {
   refreshRun?: Promise<boolean>
   metadataRun?: Promise<PersistedSessionSummary | undefined>
   runtimeTransition?: Promise<void>
+  // 最近一次完成的助手生成的实测结果，仅保存在当前进程内。
+  lastGeneration?: { messageTimestamp: number; outputTokens: number; endedAt: number }
   closing: boolean
     unsubscribeChat?: () => void
 }
@@ -611,6 +613,9 @@ export class SidecarSessionCatalog {
             if (!listening || entry.closing || entry.runtime !== runtime || this.activeEntry(entry.cwd, entry.nativeId) !== entry) return
             if (!entry.chatRun) return
             if (!['message_start', 'message_update', 'message_end', 'tool_execution_end'].includes(event.type)) return
+            // 新生成开始时丢弃上一轮的速度，避免流式期间展示旧数据。
+            if (event.type === 'message_start' && asRecord(event.message)?.role === 'assistant') entry.lastGeneration = undefined
+            if (event.type === 'message_end') this.recordGeneration(entry, event.message)
             this.updateChatMetadata(entry)
             this.chatUpdateListener?.(entry.nativeId, entry.cwd)
         })
@@ -625,6 +630,16 @@ export class SidecarSessionCatalog {
         const state = entry.runtime.session.state
         entry.modifiedAt = nowIso()
         entry.messageCount = Math.max(entry.messageCount, (state?.messages?.length ?? 0) + (state?.streamingMessage ? 1 : 0))
+    }
+
+    // recordGeneration 在 message_end 时记录一次已完成生成的输出 token 与耗时。
+    // SDK 只在结束时给出最终 usage，事件到达时间即生成结束时间。
+    private recordGeneration(entry: ActiveEntry, message: unknown): void {
+        const record = asRecord(message)
+        if (!record || record.role !== 'assistant' || typeof record.timestamp !== 'number' || !Number.isFinite(record.timestamp)) return
+        const outputTokens = outputTokensOf(record)
+        if (outputTokens <= 0) return
+        entry.lastGeneration = { messageTimestamp: record.timestamp, outputTokens, endedAt: Date.now() }
     }
 
     private activeSummary(entry: ActiveEntry): PiSessionResult {
@@ -1351,6 +1366,7 @@ export class SidecarSessionCatalog {
         const source = state?.messages || []
         const partial = entry.chatRun ? state?.streamingMessage : undefined
         const messages = normalizeTextMessages(source, entry.cwd, source.at(-1) !== partial ? partial : undefined)
+        this.attachGenerationSpeed(entry, messages, partial)
         const status = entry.chatRun ? 'busy' : 'idle'
         // Context usage is snapshot metadata: it must not move the chat cursor,
         // so it stays out of the fingerprint.
@@ -1362,6 +1378,33 @@ export class SidecarSessionCatalog {
         const sequence = previous?.fingerprint === fingerprint ? previous.sequence : (previous?.sequence ?? 0) + 1
         this.chatRevisions.set(key, { fingerprint, sequence })
         return { messages, status, sequence, contextUsage }
+    }
+
+    // attachGenerationSpeed 把输出 token 数与速度附到最新一条助手消息。
+    // 流式消息按快照时刻实时估算，已完成消息使用 message_end 时记录的一次性测量。
+    private attachGenerationSpeed(entry: ActiveEntry, messages: PiChatMessage[], partial: unknown): void {
+        let target: PiChatMessage | undefined
+        for (let index = messages.length - 1; index >= 0; index--) {
+            if (messages[index].role === 'assistant') {
+                target = messages[index]
+                break
+            }
+        }
+        if (!target) return
+        const targetTimestamp = Date.parse(target.createdAt)
+        const streaming = entry.chatRun ? asRecord(partial) : undefined
+        if (streaming?.role === 'assistant' && typeof streaming.timestamp === 'number' && streaming.timestamp === targetTimestamp) {
+            const outputTokens = outputTokensOf(streaming)
+            if (outputTokens > 0) target.outputTokens = outputTokens
+            const speed = tokenSpeed(outputTokens, Date.now() - streaming.timestamp)
+            if (speed !== undefined) target.outputTokensPerSecond = speed
+            return
+        }
+        const generation = entry.lastGeneration
+        if (!generation || generation.messageTimestamp !== targetTimestamp) return
+        target.outputTokens = generation.outputTokens
+        const speed = tokenSpeed(generation.outputTokens, generation.endedAt - generation.messageTimestamp)
+        if (speed !== undefined) target.outputTokensPerSecond = speed
     }
 
   async refreshExternallyModifiedSessions(): Promise<Array<{ sessionId: string; cwd: string }>> {
@@ -1765,6 +1808,23 @@ export interface PiChatMessage {
   text?: string
   tools?: PiToolCallResult[]
   createdAt: string
+  // 生成用量与实测速度，仅助手消息可能携带；无法可靠计时时省略速度。
+  outputTokens?: number
+  outputTokensPerSecond?: number
+}
+
+// outputTokensOf 从 SDK 消息的 usage.output 中取出安全的正整数输出 token 数。
+function outputTokensOf(message: Record<string, unknown>): number {
+  const usage = asRecord(message.usage)
+  const output = usage?.output
+  return typeof output === 'number' && Number.isFinite(output) && output > 0 ? Math.floor(output) : 0
+}
+
+// tokenSpeed 计算 tok/s，保留一位小数；数据不足或结果非正时返回 undefined。
+function tokenSpeed(outputTokens: number, elapsedMs: number): number | undefined {
+  if (outputTokens <= 0 || elapsedMs <= 0) return undefined
+  const speed = Math.round((outputTokens / (elapsedMs / 1000)) * 10) / 10
+  return Number.isFinite(speed) && speed > 0 ? speed : undefined
 }
 
 // normalizeTextMessages exposes bounded text and redacted tool records. Raw SDK

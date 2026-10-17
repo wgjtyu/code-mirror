@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -211,6 +212,29 @@ func TestPiChatMessageValidate(t *testing.T) {
 		"empty":     {Role: "user", CreatedAt: testNow},
 		"nul":       {Role: "user", Text: "a\x00b", CreatedAt: testNow},
 		"timestamp": {Role: "user", Text: "hello", CreatedAt: "now"},
+	} {
+		if err := message.Validate(); err == nil {
+			t.Errorf("%s: expected validation error", name)
+		}
+	}
+}
+
+func TestPiChatMessageTokenMetricsValidate(t *testing.T) {
+	outputTokens, tokensPerSecond := int64(120), 42.5
+	valid := PiChatMessage{ID: "pim_speed", Role: "assistant", Text: "hello", CreatedAt: testNow, OutputTokens: &outputTokens, OutputTokensPerSecond: &tokensPerSecond}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid token metrics rejected: %v", err)
+	}
+	negative, tooFast, zero := int64(-1), 1e7, 0.0
+	nan, infinite := math.NaN(), math.Inf(1)
+	for name, message := range map[string]PiChatMessage{
+		"user tokens":    {Role: "user", Text: "hello", CreatedAt: testNow, OutputTokens: &outputTokens},
+		"user speed":     {Role: "user", Text: "hello", CreatedAt: testNow, OutputTokensPerSecond: &tokensPerSecond},
+		"negative":       {Role: "assistant", Text: "hello", CreatedAt: testNow, OutputTokens: &negative},
+		"zero speed":     {Role: "assistant", Text: "hello", CreatedAt: testNow, OutputTokensPerSecond: &zero},
+		"too fast":       {Role: "assistant", Text: "hello", CreatedAt: testNow, OutputTokensPerSecond: &tooFast},
+		"nan speed":      {Role: "assistant", Text: "hello", CreatedAt: testNow, OutputTokensPerSecond: &nan},
+		"infinite speed": {Role: "assistant", Text: "hello", CreatedAt: testNow, OutputTokensPerSecond: &infinite},
 	} {
 		if err := message.Validate(); err == nil {
 			t.Errorf("%s: expected validation error", name)

@@ -33,7 +33,15 @@ export function parsePiChatReplacement(data: string): PiChatReplacement | null {
       if (text === null) return null;
       const tools = message.tools === undefined ? undefined : parsePiTools(message.tools);
       if (tools === null || (message.role === "user" && (!text || tools !== undefined)) || (message.role === "assistant" && !text && !tools?.length)) return null;
-      messages.push({ id: message.id, role: message.role, ...(text ? { text } : {}), ...(tools?.length ? { tools } : {}), createdAt: message.createdAt });
+      const outputTokens = parsePiOutputTokens(message.outputTokens);
+      const outputTokensPerSecond = parsePiOutputTokensPerSecond(message.outputTokensPerSecond);
+      if (outputTokens === null || outputTokensPerSecond === null) return null;
+      if (message.role === "user" && (outputTokens !== undefined || outputTokensPerSecond !== undefined)) return null;
+      messages.push({
+        id: message.id, role: message.role, ...(text ? { text } : {}), ...(tools?.length ? { tools } : {}), createdAt: message.createdAt,
+        ...(outputTokens !== undefined ? { outputTokens } : {}),
+        ...(outputTokensPerSecond !== undefined ? { outputTokensPerSecond } : {}),
+      });
     }
     const usage = parsePiContextUsage(value.contextUsage);
     if (!usage.ok) return null;
@@ -62,6 +70,19 @@ export function reducePiChatReplacement(previous: PiChatReplacement | undefined,
   return next;
 }
 
+// 生成指标只接受非负安全整数输出 token 与有限正速度，其他值整帧拒绝。
+function parsePiOutputTokens(value: unknown): number | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > 1 << 30) return null;
+  return value;
+}
+
+function parsePiOutputTokensPerSecond(value: unknown): number | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 1e6) return null;
+  return value;
+}
+
 export function piChatMessagesToBundles(messages: PiChatMessage[]): MessageBundle[] {
     let parentID: string | undefined;
     return messages.map((message) => {
@@ -72,6 +93,8 @@ export function piChatMessagesToBundles(messages: PiChatMessage[]): MessageBundl
                 role: message.role,
                 ...(message.role === "assistant" && parentID ? { parentID } : {}),
                 time: Date.parse(message.createdAt) || undefined,
+                ...(message.outputTokens !== undefined ? { outputTokens: message.outputTokens } : {}),
+                ...(message.outputTokensPerSecond !== undefined ? { outputTokensPerSecond: message.outputTokensPerSecond } : {}),
             },
             parts: [
                 ...(message.text ? [{ id: `${message.id}:text`, type: "text", text: message.text }] : []),
@@ -89,6 +112,21 @@ export function piChatMessagesToBundles(messages: PiChatMessage[]): MessageBundl
             ],
         };
     });
+}
+
+export type PiTokenSpeed = { outputTokens?: number; tokensPerSecond: number };
+
+// latestPiTokenSpeed 返回最新一条助手消息的实测速度。遇到第一条助手消息就停止，
+// 避免把更早生成的旧速度当成当前值展示。
+export function latestPiTokenSpeed(messages: MessageBundle[]): PiTokenSpeed | null {
+    for (let index = messages.length - 1; index >= 0; index--) {
+        const info = messages[index]?.info;
+        if (info?.role !== "assistant") continue;
+        const tokensPerSecond = info.outputTokensPerSecond;
+        if (typeof tokensPerSecond !== "number" || !Number.isFinite(tokensPerSecond) || tokensPerSecond <= 0) return null;
+        return { ...(typeof info.outputTokens === "number" ? { outputTokens: info.outputTokens } : {}), tokensPerSecond };
+    }
+    return null;
 }
 
 function piToolTitle(tool: PiToolCall): string {

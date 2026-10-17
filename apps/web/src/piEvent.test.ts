@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parsePiChatReplacement, piChatMessagesToBundles, reducePiChatReplacement } from "./piEvent";
+import { latestPiTokenSpeed, parsePiChatReplacement, piChatMessagesToBundles, reducePiChatReplacement } from "./piEvent";
 import type { PiChatMessage, PiToolCall } from "./api";
 import { extractToolDetail } from "./messagePartLookup";
 
@@ -40,6 +40,41 @@ describe("Pi chat events", () => {
     ]) {
       expect(parsePiChatReplacement(withUsage(invalid))).toBeNull();
     }
+  });
+
+  it("keeps measured token speed on assistant messages and rejects invalid metrics", () => {
+    const event = (message: Record<string, unknown>) => JSON.stringify({ body: {
+      type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [message],
+    } });
+    const parsed = parsePiChatReplacement(event({ id: "pim_1", role: "assistant", text: "answer", createdAt: "2026-01-01T00:00:00Z", outputTokens: 120, outputTokensPerSecond: 42.5 }));
+    expect(parsed?.messages[0]).toMatchObject({ outputTokens: 120, outputTokensPerSecond: 42.5 });
+    expect(piChatMessagesToBundles(parsed?.messages ?? [])[0].info).toMatchObject({ outputTokens: 120, outputTokensPerSecond: 42.5 });
+    for (const metrics of [
+      { outputTokens: -1 },
+      { outputTokens: 1.5 },
+      { outputTokensPerSecond: 0 },
+      { outputTokensPerSecond: Number.POSITIVE_INFINITY },
+      { outputTokensPerSecond: 1e7 },
+    ]) {
+      expect(parsePiChatReplacement(event({ id: "pim_1", role: "assistant", text: "answer", createdAt: "2026-01-01T00:00:00Z", ...metrics }))).toBeNull();
+    }
+    // 用户消息不允许携带生成指标。
+    expect(parsePiChatReplacement(event({ id: "pim_1", role: "user", text: "ask", createdAt: "2026-01-01T00:00:00Z", outputTokens: 1 }))).toBeNull();
+  });
+
+  it("reports only the latest assistant generation speed", () => {
+    const at = "2026-01-01T00:00:00Z";
+    const bundles = (messages: PiChatMessage[]) => piChatMessagesToBundles(messages);
+    expect(latestPiTokenSpeed([])).toBeNull();
+    expect(latestPiTokenSpeed(bundles([
+      { id: "pim_a", role: "assistant", text: "old", createdAt: at, outputTokens: 10, outputTokensPerSecond: 5 },
+      { id: "pim_b", role: "assistant", text: "newest", createdAt: at },
+    ]))).toBeNull();
+    expect(latestPiTokenSpeed(bundles([
+      { id: "pim_a", role: "assistant", text: "old", createdAt: at, outputTokens: 10, outputTokensPerSecond: 5 },
+      { id: "pim_u", role: "user", text: "ask", createdAt: at },
+      { id: "pim_b", role: "assistant", text: "newest", createdAt: at, outputTokens: 120, outputTokensPerSecond: 42.5 },
+    ]))).toEqual({ outputTokens: 120, tokensPerSecond: 42.5 });
   });
 
   it("converts read-only tools to standard tool cards", () => {
