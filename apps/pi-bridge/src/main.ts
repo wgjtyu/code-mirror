@@ -152,6 +152,7 @@ interface AgentSessionRuntimeLike {
     thinkingLevel?: PiThinkingLevel
     modelRuntime?: {
       getAvailableSnapshot(): readonly unknown[]
+      complete?(model: unknown, context: { systemPrompt?: string; messages: unknown[] }, options?: { signal?: AbortSignal; maxTokens?: number; transformHeaders?: (headers: Record<string, string | null>) => Promise<Record<string, string | null>> }): Promise<unknown>
       completeSimple?(model: unknown, context: { systemPrompt?: string; messages: unknown[] }, options?: { signal?: AbortSignal; maxTokens?: number; reasoning?: PiThinkingLevel; transformHeaders?: (headers: Record<string, string | null>) => Promise<Record<string, string | null>> }): Promise<unknown>
     }
     extensionRunner?: {
@@ -1324,7 +1325,8 @@ export class SidecarSessionCatalog {
         if (entry.chatRun) throw new ModelOperationError('session_busy')
         if (params.signal?.aborted) throw new Error('session name regeneration canceled')
         const model = entry.runtime.session.model
-        const complete = entry.runtime.session.modelRuntime?.completeSimple
+        // complete 不触发 streamSimple 的 reasoning 映射，避免生成 Kimi 拒绝的 thinking 字段。
+        const complete = entry.runtime.session.modelRuntime?.complete
         if (!model || !complete) throw new Error('model runtime unavailable')
         const transcript = normalizeTextMessages(entry.runtime.session.state?.messages || [])
           .filter((message) => message.text)
@@ -1333,7 +1335,7 @@ export class SidecarSessionCatalog {
           .join('\n\n')
         if (!transcript) throw new Error('session has no text messages')
         const boundedTranscript = truncateUtf8(transcript, 24 << 10)
-        // completeSimple 绕过 AgentSession 的正常请求链，需显式执行扩展提供的鉴权头钩子。
+        // complete 同样绕过 AgentSession 的正常请求链，需显式执行扩展提供的鉴权头钩子。
         const extensionRunner = entry.runtime.session.extensionRunner
         const response = await complete.call(entry.runtime.session.modelRuntime, model, {
           systemPrompt: 'Generate a concise display name for a coding session. Return only the name, with no quotes, markdown, explanation, or trailing punctuation. Preserve important identifiers. Use the language of the conversation. Prefer 8-24 Chinese characters or 3-8 English words.',
@@ -1344,9 +1346,7 @@ export class SidecarSessionCatalog {
           }],
         }, {
           signal: params.signal,
-          // 不传 reasoning：anthropic-messages 下 'off' 会反而开启思考预算，kimi 等端点直接 400；
-          // 省略后 SDK 会显式关闭思考，openai-completions 下行为与 'off' 相同。
-          // maxTokens 给足空间，避免个别模型仍输出思考时正文被截断为空。
+          // 给兼容端点保留充足的输出预算，避免默认推理输出挤占正文。
           maxTokens: 1024,
           ...(extensionRunner ? { transformHeaders: (headers: Record<string, string | null>) => extensionRunner.emitBeforeProviderHeaders(headers) } : {}),
         })
