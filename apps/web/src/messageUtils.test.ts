@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { completedTimeValue, createdTimeValue, formatCompletedTime } from "./messageUtils";
+import { completedTimeValue, createdTimeValue, formatCompletedTime, sessionHasTerminalError } from "./messageUtils";
+import { piChatMessagesToBundles } from "./piEvent";
 
 describe("createdTimeValue", () => {
   it("extracts positive finite numeric and object creation times", () => {
@@ -114,5 +115,21 @@ describe("formatCompletedTime", () => {
     expect(formatCompletedTime(new Date(2026, 6, 15, 13, 0).getTime(), referenceTime)).toBe("13:00");
     expect(formatCompletedTime(new Date(2026, 6, 16, 1, 2).getTime(), referenceTime)).toBe("07-16 01:02");
     expect(formatCompletedTime(new Date(2027, 0, 2, 1, 2).getTime(), referenceTime)).toBe("2027-01-02 01:02");
+  });
+});
+
+describe("sessionHasTerminalError", () => {
+  const at = "2026-01-01T00:00:00Z";
+
+  it("treats a failed pi response as a terminal error but not a truncation", () => {
+    expect(sessionHasTerminalError(piChatMessagesToBundles([{ id: "pim_1", role: "assistant", createdAt: at, error: { reason: "error" } }]))).toBe(true);
+    expect(sessionHasTerminalError(piChatMessagesToBundles([{ id: "pim_2", role: "assistant", createdAt: at, error: { reason: "length" } }]))).toBe(false);
+  });
+
+  it("only inspects the last assistant message", () => {
+    expect(sessionHasTerminalError(piChatMessagesToBundles([
+      { id: "pim_1", role: "assistant", createdAt: at, error: { reason: "error" } },
+      { id: "pim_2", role: "assistant", text: "recovered", createdAt: at },
+    ]))).toBe(false);
   });
 });

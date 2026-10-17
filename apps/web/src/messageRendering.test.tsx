@@ -533,6 +533,23 @@ describe("step finish metadata", () => {
   });
 });
 
+describe("pi error metadata", () => {
+  it("renders a failed pi response with the bridge-provided message", () => {
+    const bundles = piChatMessagesToBundles([{ id: "pim_1", role: "assistant", createdAt: "2026-01-01T00:00:00Z", error: { reason: "error", message: "provider returned 500" } }]);
+    renderBlocks(bundles[0].parts, "ses_1", { id: "pim_1", role: "assistant" });
+    expect(screen.getByText("Response failed")).toBeInTheDocument();
+    expect(screen.getByText("provider returned 500")).toBeInTheDocument();
+    expect(screen.getByText("error")).toBeInTheDocument();
+  });
+
+  it("renders a truncated pi response without bridge text", () => {
+    const bundles = piChatMessagesToBundles([{ id: "pim_2", role: "assistant", createdAt: "2026-01-01T00:00:00Z", error: { reason: "length" } }]);
+    renderBlocks(bundles[0].parts, "ses_1", { id: "pim_2", role: "assistant" });
+    expect(screen.getByText("Response truncated")).toBeInTheDocument();
+    expect(screen.getByText("The model stopped before finishing the response")).toBeInTheDocument();
+  });
+});
+
 describe("messageGroupSegments cross-message batching", () => {
   it("bashes tool calls that span several assistant messages of one group", () => {
     const segments = messageGroupSegments(

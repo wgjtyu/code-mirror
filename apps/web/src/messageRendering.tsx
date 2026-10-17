@@ -108,6 +108,7 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
   if (type === "subtask") return <SubtaskBlock key={partKey(part, index)} part={part} />;
   if (type === "agent") return <AgentBlock key={partKey(part, index)} part={part} />;
   if (type === "retry") return <RetryBlock key={partKey(part, index)} part={part} />;
+  if (type === "pi-error") return <PiErrorBlock key={partKey(part, index)} part={part} />;
   if (type === "compaction") return <CompactionBlock key={partKey(part, index)} part={part} />;
   if (type === "snapshot") return null;
 
@@ -788,6 +789,25 @@ function RetryBlock({ part }: { part: MessageBundle["parts"][number] }) {
   const attempt = numberValue(part.attempt);
   const error = isObject(part.error) ? stringPartValue(part.error.message) : stringPartValue(part.error);
   return <EventBlock title={attempt ? `Retry ${attempt}` : "Retrying"} detail={error || "The assistant retried this step"} badge="retry" color="orange" />;
+}
+
+// PiErrorBlock 展示 pi 助手回复的终态失败或截断。reason 为 error 时表示生成
+// 失败，为 length 时表示模型在完成前停止；两种都只展示 bridge 提供的有限文本。
+function PiErrorBlock({ part }: { part: MessageBundle["parts"][number] }) {
+  const truncated = stringPartValue(part.reason) === "length";
+  const message = stringPartValue(part.message);
+  const detail = message || (truncated ? "The model stopped before finishing the response" : "Pi reported an error before completing the response");
+  return (
+    <Card className={`event-card pi-error-card${truncated ? " pi-error-card-warning" : ""}`} withBorder>
+      <Group justify="space-between" gap="xs" wrap="nowrap">
+        <Box>
+          <Text fw={700} size="sm">{truncated ? "Response truncated" : "Response failed"}</Text>
+          <Text size="xs" c="dimmed" className="pi-error-detail">{detail}</Text>
+        </Box>
+        <Badge color={truncated ? "orange" : "red"} variant="light">{truncated ? "length" : "error"}</Badge>
+      </Group>
+    </Card>
+  );
 }
 
 function CompactionBlock({ part }: { part: MessageBundle["parts"][number] }) {

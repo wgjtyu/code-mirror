@@ -76,6 +76,10 @@ const (
 	MaxPiMessageTokensPerSecond = 1e6
 )
 
+// Pi 消息错误说明的字节上限。2 KiB 足以容纳 provider 报错，同时避免单条
+// 聊天事件被超长错误文本撑大。
+const MaxPiMessageErrorBytes = 2048
+
 const (
 	PiApprovalIDPrefix         = "pia_"
 	MaxPiApprovalIDBytes       = 128
@@ -261,6 +265,23 @@ type PiSessionCloseResult struct {
 	SessionID string `json:"sessionId"`
 }
 
+// PiChatMessageError 描述一次失败或截断的助手回复。reason 只允许 error 与
+// length；message 是限长且已脱敏的说明文本，可以缺省。
+type PiChatMessageError struct {
+	Reason  string `json:"reason"`
+	Message string `json:"message,omitempty"`
+}
+
+func (e PiChatMessageError) Validate() error {
+	if e.Reason != "error" && e.Reason != "length" {
+		return fmt.Errorf("invalid chat message error reason")
+	}
+	if len(e.Message) > MaxPiMessageErrorBytes || strings.Contains(e.Message, "\x00") || !utf8.ValidString(e.Message) {
+		return fmt.Errorf("invalid chat message error")
+	}
+	return nil
+}
+
 type PiChatMessage struct {
 	ID        string       `json:"id"`
 	Role      string       `json:"role"`
@@ -271,6 +292,8 @@ type PiChatMessage struct {
 	// 旧版 sidecar 不提供时消息仍然合法，Web 端不展示速度。
 	OutputTokens          *int64   `json:"outputTokens,omitempty"`
 	OutputTokensPerSecond *float64 `json:"outputTokensPerSecond,omitempty"`
+	// 失败或截断的助手回复可以携带错误元数据，可选。
+	Error *PiChatMessageError `json:"error,omitempty"`
 }
 
 func (m PiChatMessage) Validate() error {
@@ -289,13 +312,21 @@ func (m PiChatMessage) Validate() error {
 	if m.Role == "user" && (m.OutputTokens != nil || m.OutputTokensPerSecond != nil) {
 		return fmt.Errorf("user chat message cannot carry token metrics")
 	}
+	if m.Role == "user" && m.Error != nil {
+		return fmt.Errorf("user chat message cannot carry error metadata")
+	}
+	if m.Error != nil {
+		if err := m.Error.Validate(); err != nil {
+			return err
+		}
+	}
 	if m.OutputTokens != nil && (*m.OutputTokens < 0 || *m.OutputTokens > MaxPiMessageOutputTokens) {
 		return fmt.Errorf("invalid chat output tokens")
 	}
 	if m.OutputTokensPerSecond != nil && (!(*m.OutputTokensPerSecond > 0) || *m.OutputTokensPerSecond > MaxPiMessageTokensPerSecond) {
 		return fmt.Errorf("invalid chat output tokens per second")
 	}
-	if m.Role == "assistant" && m.Text == "" && len(m.Tools) == 0 {
+	if m.Role == "assistant" && m.Text == "" && len(m.Tools) == 0 && m.Error == nil {
 		return fmt.Errorf("empty assistant chat message")
 	}
 	if len(m.Tools) > MaxPiToolCallsPerMessage {

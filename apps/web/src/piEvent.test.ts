@@ -62,6 +62,31 @@ describe("Pi chat events", () => {
     expect(parsePiChatReplacement(event({ id: "pim_1", role: "user", text: "ask", createdAt: "2026-01-01T00:00:00Z", outputTokens: 1 }))).toBeNull();
   });
 
+  it("keeps pi error metadata and rejects malformed values", () => {
+    const event = (message: Record<string, unknown>) => JSON.stringify({ body: {
+      type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [message],
+    } });
+    const at = "2026-01-01T00:00:00Z";
+    // 只有错误元数据的助手消息仍然合法，并生成 pi-error 部分。
+    const parsed = parsePiChatReplacement(event({ id: "pim_1", role: "assistant", createdAt: at, error: { reason: "error", message: "provider 500" } }));
+    expect(parsed?.messages[0]).toMatchObject({ error: { reason: "error", message: "provider 500" } });
+    expect(piChatMessagesToBundles(parsed?.messages ?? [])[0].parts).toEqual([{ id: "pim_1:error", type: "pi-error", reason: "error", message: "provider 500" }]);
+    expect(piChatMessagesToBundles(parsePiChatReplacement(event({ id: "pim_2", role: "assistant", createdAt: at, error: { reason: "length" } }))?.messages ?? [])[0].parts).toEqual([{ id: "pim_2:error", type: "pi-error", reason: "length" }]);
+    for (const error of [
+      { reason: "aborted" },
+      { reason: "" },
+      { reason: "error", message: "" },
+      { reason: "error", message: "bad\u0000" },
+      { reason: "error", message: "x".repeat(2049) },
+      "error",
+      [],
+    ]) {
+      expect(parsePiChatReplacement(event({ id: "pim_1", role: "assistant", createdAt: at, error }))).toBeNull();
+    }
+    // 用户消息不允许携带错误元数据。
+    expect(parsePiChatReplacement(event({ id: "pim_1", role: "user", text: "ask", createdAt: at, error: { reason: "error" } }))).toBeNull();
+  });
+
   it("reports only the latest assistant generation speed", () => {
     const at = "2026-01-01T00:00:00Z";
     const bundles = (messages: PiChatMessage[]) => piChatMessagesToBundles(messages);

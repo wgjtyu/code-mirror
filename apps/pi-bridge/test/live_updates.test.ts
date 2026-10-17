@@ -182,6 +182,20 @@ test('SidecarBridge reports measured output token speed for the latest generatio
     assert.equal((await history()).messages.at(-1)?.outputTokens, 120)
 })
 
+test('SidecarBridge surfaces failed assistant responses with bounded error text', async (t) => {
+    const { runtimes, history, events, prompt } = await liveBridge(t)
+    await history()
+    await prompt()
+    const sdk = runtimes[0]
+    sdk.emit('message_end', { role: 'assistant', content: [], timestamp: Date.now() - 1000, stopReason: 'error', errorMessage: 'Provider error 500 at /work/proj/router' })
+    sdk.finish()
+    await waitFor(() => events().at(-1)?.status === 'idle')
+    const failed = events().at(-1)!.messages.at(-1)!
+    assert.deepEqual(failed.error, { reason: 'error', message: 'Provider error 500 at ./router' })
+    assert.doesNotMatch(JSON.stringify(events().at(-1)!.messages), /\/work\/proj/)
+    assert.deepEqual((await history()).messages.at(-1)?.error, failed.error)
+})
+
 for (const phase of ['initial', 'final'] as const) {
     test(`SidecarBridge fake SDK ${phase} snapshot failure emits resync without another SDK event`, async (t) => {
         const { catalog, runtimes, history, events, prompt } = await liveBridge(t)

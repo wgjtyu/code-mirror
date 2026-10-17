@@ -24,6 +24,8 @@ export const MAX_RESULT_LINE_BYTES = (8 << 20) + (64 << 10)
 export const MAX_PENDING_OUTPUT_BYTES = 64 << 20
 export const MAX_PENDING_OUTPUT_FRAMES = 128
 export const MAX_CHAT_TEXT_BYTES = 32 << 10
+// 与 Go 协议包的 MaxPiMessageErrorBytes 保持一致。
+const MAX_MESSAGE_ERROR_BYTES = 2048
 const MAX_TOOL_FILE_BYTES = 4 << 20
 const MAX_TOOL_TRANSCRIPT_BYTES = 128 << 10
 const MAX_CHAT_HISTORY_MESSAGES = 1000
@@ -1802,6 +1804,13 @@ function readOnlySessionManager(manager: SessionManagerInstance): SessionManager
   })
 }
 
+export interface PiChatMessageError {
+  // error 表示生成失败；length 表示模型未完成就停止（上下文或输出上限）。
+  reason: 'error' | 'length'
+  // 限长且已擦除 cwd 的说明文本，可能缺省。
+  message?: string
+}
+
 export interface PiChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -1811,6 +1820,8 @@ export interface PiChatMessage {
   // 生成用量与实测速度，仅助手消息可能携带；无法可靠计时时省略速度。
   outputTokens?: number
   outputTokensPerSecond?: number
+  // 失败或截断的助手回复可以携带错误元数据，可选。
+  error?: PiChatMessageError
 }
 
 // outputTokensOf 从 SDK 消息的 usage.output 中取出安全的正整数输出 token 数。
@@ -1825,6 +1836,16 @@ function tokenSpeed(outputTokens: number, elapsedMs: number): number | undefined
   if (outputTokens <= 0 || elapsedMs <= 0) return undefined
   const speed = Math.round((outputTokens / (elapsedMs / 1000)) * 10) / 10
   return Number.isFinite(speed) && speed > 0 ? speed : undefined
+}
+
+// normalizeMessageError 只公开失败与截断两类终态；用户主动取消（aborted）
+// 不当作错误展示。说明文本限长、去掉 NUL 并擦除 cwd，与工具输出同一策略。
+function normalizeMessageError(stopReason: unknown, rawMessage: unknown, cwd: string): PiChatMessageError | undefined {
+  if (stopReason !== 'error' && stopReason !== 'length') return undefined
+  const raw = typeof rawMessage === 'string' ? rawMessage : ''
+  const cleaned = truncateUtf8(raw.replaceAll('\x00', '').trim(), MAX_MESSAGE_ERROR_BYTES)
+  const message = cwd ? cleaned.replaceAll(cwd, '.').replaceAll(cwd.replaceAll('\\', '/'), '.') : cleaned
+  return { reason: stopReason, ...(message ? { message } : {}) }
 }
 
 // normalizeTextMessages exposes bounded text and redacted tool records. Raw SDK
@@ -1847,13 +1868,14 @@ export function normalizeTextMessages(messages: unknown[], cwd = '', partial?: u
   for (const [recentIndex, message] of visibleMessages.entries()) {
     const sourceIndex = sourceOffset + recentIndex
     if (!message || typeof message !== 'object') continue
-    const value = message as { role?: unknown; content?: unknown; timestamp?: unknown }
+    const value = message as { role?: unknown; content?: unknown; timestamp?: unknown; stopReason?: unknown; errorMessage?: unknown }
     if (value.role !== 'user' && value.role !== 'assistant') continue
     const text = boundedMessageText(value.content)
     const tools = value.role === 'assistant' && Array.isArray(value.content)
       ? normalizeToolCalls(value.content, toolResults, cwd, sourceIndex)
       : []
-    if (!text && tools.length === 0) continue
+    const error = value.role === 'assistant' ? normalizeMessageError(value.stopReason, value.errorMessage, cwd) : undefined
+    if (!text && tools.length === 0 && !error) continue
     if (typeof value.timestamp !== 'number' || !Number.isFinite(value.timestamp)) continue
     const time = new Date(value.timestamp)
     if (Number.isNaN(time.valueOf())) continue
@@ -1862,7 +1884,7 @@ export function normalizeTextMessages(messages: unknown[], cwd = '', partial?: u
     // not a persistent SDK object.
     const toolFingerprint = tools.map((tool) => `${tool.id}:${tool.name}`).join(',')
     const id = syntheticID('pim', `${sourceIndex}\x00${value.role}\x00${time.toISOString()}\x00${text}\x00${toolFingerprint}`)
-    normalized.push({ id, role: value.role, ...(text ? { text } : {}), ...(tools.length > 0 ? { tools } : {}), createdAt: time.toISOString() })
+    normalized.push({ id, role: value.role, ...(text ? { text } : {}), ...(tools.length > 0 ? { tools } : {}), createdAt: time.toISOString(), ...(error ? { error } : {}) })
   }
   return normalized
 }

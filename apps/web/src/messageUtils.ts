@@ -9,7 +9,12 @@ export function sessionHasTerminalError(messages: MessageBundle[]) {
   const lastAssistant = [...messages].reverse().find((message) => message.info?.role === "assistant");
   if (!lastAssistant) return false;
   if (stringPartValue((lastAssistant.info as Record<string, unknown>).finish) === "error") return true;
-  return safeParts(lastAssistant).some((part) => stringPartValue(part.type) === "step-finish" && stringPartValue(part.reason) === "error");
+  return safeParts(lastAssistant).some((part) => {
+    const type = stringPartValue(part.type);
+    // pi 的截断（length）不是错误，只有失败（error）才让标题栏显示 Error。
+    if (type === "pi-error") return stringPartValue(part.reason) === "error";
+    return type === "step-finish" && stringPartValue(part.reason) === "error";
+  });
 }
 
 export function sessionTerminalErrorSummary(messages: MessageBundle[]) {

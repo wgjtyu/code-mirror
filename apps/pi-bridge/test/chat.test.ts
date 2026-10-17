@@ -57,6 +57,28 @@ test('chat history normalizes text and drops unknown SDK content', () => {
   assert.ok(messages.every((message) => message.id.startsWith('pim_')))
 })
 
+test('chat history surfaces failed and truncated assistant responses', () => {
+  const messages = normalizeTextMessages([
+    { role: 'user', content: 'go', timestamp: 1 },
+    { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Provider error 500 from /work/proj/router', timestamp: 2 },
+    { role: 'assistant', content: [{ type: 'text', text: 'cut off' }], stopReason: 'length', timestamp: 3 },
+    // 用户主动取消不是错误，不应进入消息列表。
+    { role: 'assistant', content: [], stopReason: 'aborted', errorMessage: 'Request was aborted', timestamp: 4 },
+  ], '/work/proj')
+  assert.equal(messages.length, 3)
+  assert.deepEqual(messages[1].error, { reason: 'error', message: 'Provider error 500 from ./router' })
+  assert.equal(messages[2].text, 'cut off')
+  assert.deepEqual(messages[2].error, { reason: 'length' })
+  assert.doesNotMatch(JSON.stringify(messages), /Request was aborted|\/work\/proj/)
+
+  const bounded = normalizeTextMessages([{
+    role: 'assistant', content: [], stopReason: 'error', errorMessage: `bad\u0000 ${'e'.repeat(4096)}`, timestamp: 1,
+  }], '/work/proj')
+  assert.equal(bounded[0].error?.reason, 'error')
+  assert.equal(bounded[0].error?.message?.includes('\u0000'), false)
+  assert.ok(Buffer.byteLength(bounded[0].error?.message ?? '', 'utf8') <= 2048)
+})
+
 test('chat history exposes bounded read-only tool records with relative paths', () => {
   const messages = normalizeTextMessages([
     { role: 'user', content: 'inspect', timestamp: 1 },

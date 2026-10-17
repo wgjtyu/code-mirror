@@ -1,10 +1,11 @@
-import type { MessageBundle, PiChatMessage, PiContextUsage, PiToolCall } from "./api";
+import type { MessageBundle, PiChatMessage, PiChatMessageError, PiContextUsage, PiToolCall } from "./api";
 import { truncateText } from "./messageUtils";
 
 const MAX_PI_TOOL_COMMAND_BYTES = 4096;
 // 与 Go 协议包的上限保持一致；越界值视为非法帧。
 const MAX_PI_CONTEXT_WINDOW_TOKENS = 1 << 24;
 const MAX_PI_CONTEXT_TOKENS = 1 << 26;
+const MAX_PI_MESSAGE_ERROR_BYTES = 2048;
 
 export type PiEventCursor = { epoch: string; sequence: number };
 export type PiEventMessage = PiChatMessage & { id: string };
@@ -32,7 +33,10 @@ export function parsePiChatReplacement(data: string): PiChatReplacement | null {
       const text = message.text === undefined ? undefined : typeof message.text === "string" && message.text.length > 0 && utf8Bytes(message.text) <= 32 * 1024 ? message.text : null;
       if (text === null) return null;
       const tools = message.tools === undefined ? undefined : parsePiTools(message.tools);
-      if (tools === null || (message.role === "user" && (!text || tools !== undefined)) || (message.role === "assistant" && !text && !tools?.length)) return null;
+      const error = parsePiMessageError(message.error);
+      if (tools === null || error === null) return null;
+      if (message.role === "user" && (!text || tools !== undefined || error !== undefined)) return null;
+      if (message.role === "assistant" && !text && !tools?.length && !error) return null;
       const outputTokens = parsePiOutputTokens(message.outputTokens);
       const outputTokensPerSecond = parsePiOutputTokensPerSecond(message.outputTokensPerSecond);
       if (outputTokens === null || outputTokensPerSecond === null) return null;
@@ -41,6 +45,7 @@ export function parsePiChatReplacement(data: string): PiChatReplacement | null {
         id: message.id, role: message.role, ...(text ? { text } : {}), ...(tools?.length ? { tools } : {}), createdAt: message.createdAt,
         ...(outputTokens !== undefined ? { outputTokens } : {}),
         ...(outputTokensPerSecond !== undefined ? { outputTokensPerSecond } : {}),
+        ...(error ? { error } : {}),
       });
     }
     const usage = parsePiContextUsage(value.contextUsage);
@@ -68,6 +73,18 @@ export function reducePiChatReplacement(previous: PiChatReplacement | undefined,
   if (!previous) return next;
   if (previous.sessionId !== next.sessionId || previous.epoch !== next.epoch || next.sequence !== previous.sequence + 1) return undefined;
   return next;
+}
+
+// parsePiMessageError 校验可选的错误元数据。reason 只允许 error 与 length；
+// 形状非法时拒绝整帧，让调用方改走 chat.history 修复。
+function parsePiMessageError(value: unknown): PiChatMessageError | undefined | null {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (record.reason !== "error" && record.reason !== "length") return null;
+  const message = record.message === undefined ? undefined : typeof record.message === "string" && record.message.length > 0 && utf8Bytes(record.message) <= MAX_PI_MESSAGE_ERROR_BYTES && !record.message.includes("\u0000") ? record.message : null;
+  if (message === null) return null;
+  return { reason: record.reason, ...(message !== undefined ? { message } : {}) };
 }
 
 // 生成指标只接受非负安全整数输出 token 与有限正速度，其他值整帧拒绝。
@@ -109,6 +126,12 @@ export function piChatMessagesToBundles(messages: PiChatMessage[]): MessageBundl
                         ...(tool.output ? { output: tool.output } : {}),
                     },
                 })),
+                ...(message.error ? [{
+                    id: `${message.id}:error`,
+                    type: "pi-error",
+                    reason: message.error.reason,
+                    ...(message.error.message ? { message: message.error.message } : {}),
+                }] : []),
             ],
         };
     });

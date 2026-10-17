@@ -242,6 +242,31 @@ func TestPiChatMessageTokenMetricsValidate(t *testing.T) {
 	}
 }
 
+func TestPiChatMessageErrorValidate(t *testing.T) {
+	valid := []PiChatMessage{
+		{ID: "pim_error", Role: "assistant", Text: "partial", CreatedAt: testNow, Error: &PiChatMessageError{Reason: "error", Message: "provider returned 500"}},
+		// 只有错误元数据的助手消息仍然合法，Web 端据此渲染失败卡片。
+		{ID: "pim_length", Role: "assistant", CreatedAt: testNow, Error: &PiChatMessageError{Reason: "length"}},
+	}
+	for _, message := range valid {
+		if err := message.Validate(); err != nil {
+			t.Fatalf("valid error metadata rejected: %v", err)
+		}
+	}
+	overlong := strings.Repeat("a", MaxPiMessageErrorBytes+1)
+	for name, message := range map[string]PiChatMessage{
+		"user error":     {Role: "user", Text: "hello", CreatedAt: testNow, Error: &PiChatMessageError{Reason: "error"}},
+		"unknown reason": {Role: "assistant", CreatedAt: testNow, Error: &PiChatMessageError{Reason: "aborted"}},
+		"empty reason":   {Role: "assistant", CreatedAt: testNow, Error: &PiChatMessageError{}},
+		"nul byte":       {Role: "assistant", CreatedAt: testNow, Error: &PiChatMessageError{Reason: "error", Message: "bad\x00"}},
+		"overlong":       {Role: "assistant", CreatedAt: testNow, Error: &PiChatMessageError{Reason: "error", Message: overlong}},
+	} {
+		if err := message.Validate(); err == nil {
+			t.Errorf("%s: expected validation error", name)
+		}
+	}
+}
+
 func TestPiToolMessageValidate(t *testing.T) {
 	valid := PiChatMessage{
 		ID: "pim_tools", Role: "assistant", CreatedAt: testNow,

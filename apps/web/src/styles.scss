@@ -2727,6 +2727,21 @@ body {
   background: rgb(var(--cm-rgb-slate-50) / 0.56) !important;
 }
 
+.pi-error-card {
+  border-color: rgb(var(--cm-rgb-red-400) / 0.42) !important;
+  background: rgb(var(--cm-rgb-red-soft) / 0.5) !important;
+}
+
+.pi-error-card.pi-error-card-warning {
+  border-color: rgb(var(--cm-rgb-orange-400) / 0.42) !important;
+  background: rgb(var(--cm-rgb-orange-soft) / 0.5) !important;
+}
+
+.pi-error-detail {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .step-meta-row {
   display: flex;
   justify-content: flex-end;
