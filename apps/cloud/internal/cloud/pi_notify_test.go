@@ -162,7 +162,7 @@ func TestPiNotifyRejectsInvalidEvents(t *testing.T) {
 
 	invalid := []string{
 		`{"kind":"exploded","nativeSessionId":"native_1","cwd":"/native/project","occurredAt":"2026-01-01T00:00:00Z"}`,
-		`{"kind":"completed","nativeSessionId":"native_1","cwd":"/native/project"}`,                          // 缺 occurredAt
+		`{"kind":"completed","nativeSessionId":"native_1","cwd":"/native/project"}`,                                   // 缺 occurredAt
 		`{"kind":"client_left","leaseId":"lease_1","nativeSessionId":"native_1","occurredAt":"2026-01-01T00:00:00Z"}`, // client_left 带会话字段
 		`{"kind":"completed","nativeSessionId":"","cwd":"/native/project","occurredAt":"2026-01-01T00:00:00Z"}`,
 	}

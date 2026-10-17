@@ -242,6 +242,36 @@ func TestServerChanInteractionSkipsUsersWithoutDeviceAccess(t *testing.T) {
 	}
 }
 
+// TestServerChanInteractionScopeSkipsPiSources 固定推送与浏览器流的边界
+// （ADR-0099、ADR-0105）：账户交互 scope 仍为 Pi 建立观察源，供浏览器收件箱
+// 发现审批与会话状态；手机推送协调器必须跳过这些源，避免与 Agent 主动上报
+// 重复推送。
+func TestServerChanInteractionScopeSkipsPiSources(t *testing.T) {
+	server := newServerChanTestServer(t)
+	cookie := login(t, server)
+	admin := currentUser(t, server, cookie)
+	device := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi)).Device
+	enableServerChan(t, server, cookie)
+
+	browserStream := server.accountInteractionScope(admin)
+	if !browserStream.sources[accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}] {
+		t.Fatalf("browser inbox stream needs the Pi source: %#v", browserStream.sources)
+	}
+
+	scopes := primeServerChanInteractionScopes(t, server).buildScopes()
+	if scopes == nil {
+		t.Fatal("serverchan scopes unavailable")
+	}
+	for key := range scopes.sources {
+		if key.Backend == accountInteractionPi {
+			t.Fatalf("serverchan must not observe Pi sources: %#v", key)
+		}
+	}
+	if _, ok := scopes.projectPaths[accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}]; ok {
+		t.Fatal("serverchan must not track Pi project paths")
+	}
+}
+
 func TestServerChanInteractionPiApprovalNotifies(t *testing.T) {
 	server := newServerChanTestServer(t)
 	cookie := login(t, server)

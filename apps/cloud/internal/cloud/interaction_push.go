@@ -177,7 +177,6 @@ type serverChanInteractionScopes struct {
 type serverChanInteractionUser struct {
 	user     User
 	opencode map[string]opencodeEventScope
-	pi       map[string]piInteractionScope
 }
 
 func newServerChanInteractionCoordinator(server *Server) *serverChanInteractionCoordinator {
@@ -362,18 +361,15 @@ func (c *serverChanInteractionCoordinator) buildScopes() *serverChanInteractionS
 		entry := serverChanInteractionUser{
 			user:     user,
 			opencode: map[string]opencodeEventScope{},
-			pi:       map[string]piInteractionScope{},
 		}
 		for key := range c.server.accountInteractionScope(user).sources {
 			switch key.Backend {
 			case accountInteractionOpencode:
 				entry.opencode[key.DeviceID] = c.server.opencodeEventScope(user, key.DeviceID, resourceRoleViewer)
 			case accountInteractionPi:
-				scope, err := c.server.piInteractionScope(user, key.DeviceID)
-				if err != nil || !scope.Allowed() {
-					continue
-				}
-				entry.pi[key.DeviceID] = scope
+				// Pi 推送由 Agent 主动上报（ADR-0099），观察源只服务浏览器收件箱
+				// （ADR-0105）。手机推送不再订阅 Pi 事件，避免重复推送与带宽消耗。
+				continue
 			default:
 				continue
 			}
@@ -500,8 +496,6 @@ func (c *serverChanInteractionCoordinator) handleEnvelope(key accountInteraction
 	switch key.Backend {
 	case accountInteractionOpencode:
 		c.handleOpencodeEnvelope(scopes, key.DeviceID, envelope)
-	case accountInteractionPi:
-		c.handlePiEnvelope(scopes, key.DeviceID, envelope)
 	}
 }
 
@@ -673,114 +667,6 @@ func jsStringValue(value any) string {
 	default:
 		return ""
 	}
-}
-
-func (c *serverChanInteractionCoordinator) handlePiEnvelope(scopes *serverChanInteractionScopes, deviceID string, envelope protocol.Envelope) {
-	switch envelope.Event {
-	case "pi-approval":
-		for _, entry := range scopes.users {
-			scope, ok := entry.pi[deviceID]
-			if !ok || !scope.Allowed() {
-				continue
-			}
-			event, ok := c.server.canonicalPiApprovalForInteractionScope(scope, envelope)
-			if !ok {
-				continue
-			}
-			for _, approval := range event.Approvals {
-				c.notifyPiApproval(entry.user.ID, deviceID, event.SessionID, approval.ID)
-			}
-		}
-	case "pi-approval-index":
-		c.handlePiApprovalIndex(scopes, deviceID, envelope)
-	}
-}
-
-// handlePiApprovalIndex materializes indexed sessions and refreshes pending
-// approvals, so already-pending Pi approvals still notify after a reconnect.
-func (c *serverChanInteractionCoordinator) handlePiApprovalIndex(scopes *serverChanInteractionScopes, deviceID string, envelope protocol.Envelope) {
-	if len(envelope.Body) == 0 || hasDuplicateJSONKeys(envelope.Body) {
-		return
-	}
-	var event protocol.PiApprovalIndexEvent
-	if decodeJSONStrict(&event, envelope.Body) != nil || event.Validate() != nil {
-		return
-	}
-	keys := piApprovalIndexKeys(event)
-	for _, entry := range scopes.users {
-		if scope, ok := entry.pi[deviceID]; ok && scope.Allowed() {
-			c.server.materializePiIndexSessions(deviceID, keys, scope)
-		}
-	}
-	for _, ref := range event.Refs {
-		if ref.PendingCount <= 0 {
-			continue
-		}
-		c.refreshPiApprovals(scopes, deviceID, PiSessionID(deviceID, ref.Cwd, ref.SessionID, c.server.resources.hmacSecret))
-	}
-}
-
-func (c *serverChanInteractionCoordinator) refreshPiApprovals(scopes *serverChanInteractionScopes, deviceID, sessionID string) {
-	meta, err := c.server.piSessionByID(sessionID)
-	if err != nil || meta.DeviceID != deviceID {
-		return
-	}
-	eligible := make([]serverChanInteractionUser, 0)
-	for _, entry := range scopes.users {
-		scope, ok := entry.pi[deviceID]
-		if !ok || !piInteractionScopeAllowsMeta(scope, meta) {
-			continue
-		}
-		eligible = append(eligible, entry)
-	}
-	if len(eligible) == 0 {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	approvals, ok := c.server.piApprovalListForPush(ctx, eligible[0].user, deviceID, sessionID)
-	cancel()
-	if !ok {
-		return
-	}
-	for _, entry := range eligible {
-		for _, approval := range approvals {
-			c.notifyPiApproval(entry.user.ID, deviceID, sessionID, approval.ID)
-		}
-	}
-}
-
-func piInteractionScopeAllowsMeta(scope piInteractionScope, meta *piSessionRow) bool {
-	if scope.FullDevice {
-		return true
-	}
-	if meta == nil {
-		return false
-	}
-	if exact := scope.ByExact[piInteractionExactKey{Cwd: meta.Cwd, NativeID: meta.NativeID}]; exact != nil && exact.ID == meta.ID {
-		return true
-	}
-	for _, candidate := range scope.ByNative[meta.NativeID] {
-		if candidate.ID == meta.ID {
-			return true
-		}
-	}
-	return false
-}
-
-func (c *serverChanInteractionCoordinator) notifyPiApproval(userID, deviceID, sessionID, approvalID string) {
-	if userID == "" || sessionID == "" || approvalID == "" {
-		return
-	}
-	projectPath := c.server.piInteractionPushProjectPath(sessionID)
-	sourceKey := interactionPushSourceKey(interactionPushCompositeKey("pi", deviceID, projectPath, sessionID, "pi-approval", approvalID))
-	c.createInteractionNotification(userID, createNotificationRequest{
-		SourceKey: sourceKey,
-		Kind:      "warning",
-		Title:     "Pi needs approval",
-		Message:   c.server.interactionNotificationSubject(sessionID, projectPath) + ": Pi needs tool approval.",
-		Color:     "orange",
-		Target:    &notificationTarget{DeviceID: deviceID, ProjectPath: projectPath, SessionID: sessionID},
-	})
 }
 
 // piApprovalListForPush performs the internal approval.list tunnel request so

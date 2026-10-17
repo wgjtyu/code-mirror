@@ -102,27 +102,27 @@ func (r *deviceLockRegistry) lockContext(ctx context.Context, deviceID string) (
 }
 
 type Server struct {
-	config                 Config
-	auth                   *authStore
-	mailer                 mailer
-	turnstile              turnstileVerifier
-	devices                *deviceStore
-	resources              *resourceStore
-	notifications          *notificationStore
-	notificationEvents     *notificationHub
-	tunnels                *tunnelRegistry
-	events                 *eventHub
-	grantEvents            *grantEventHub
-	preferenceEvents       *sessionPreferenceEventHub
-	sessionDeletionEvents  *sessionDeletionEventHub
-	eventBridges           *deviceEventBridges
-	piEventBridges         *deviceEventBridges
-	directLeases           *directLeaseRegistry
-	directSettings         *directSettingsStore
-	directCloseQueue       chan directCloseJob
+	config                Config
+	auth                  *authStore
+	mailer                mailer
+	turnstile             turnstileVerifier
+	devices               *deviceStore
+	resources             *resourceStore
+	notifications         *notificationStore
+	notificationEvents    *notificationHub
+	tunnels               *tunnelRegistry
+	events                *eventHub
+	grantEvents           *grantEventHub
+	preferenceEvents      *sessionPreferenceEventHub
+	sessionDeletionEvents *sessionDeletionEventHub
+	eventBridges          *deviceEventBridges
+	piEventBridges        *deviceEventBridges
+	directLeases          *directLeaseRegistry
+	directSettings        *directSettingsStore
+	directCloseQueue      chan directCloseJob
 	// piNotify 支撑 ADR-0099：presence 登记表与提示发起者记录。
-	piNotifyPresence  *piPresenceRegistry
-	piPromptActors    *piPromptActorStore
+	piNotifyPresence       *piPresenceRegistry
+	piPromptActors         *piPromptActorStore
 	pushDB                 *sql.DB
 	promptWatchStore       *promptWatchStore
 	promptWatchCoordinator *promptWatchCoordinator
