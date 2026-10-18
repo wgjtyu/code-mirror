@@ -1074,6 +1074,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.Int("filteredSessionCount", stats.filteredSessionCount),
 		zap.Int("returnedSessionCount", stats.returnedSessionCount),
 		zap.Int("rawProjectCount", stats.rawProjectCount),
+		zap.Int("filteredProjectCount", stats.filteredProjectCount),
 		zap.Int("sortedProjectCount", stats.sortedProjectCount),
 		zap.Bool("truncated", stats.truncated),
 		zap.Bool("anchorMissing", stats.anchorMissing),
@@ -1309,10 +1310,31 @@ type opencodeResponseStats struct {
 	filteredSessionCount int
 	returnedSessionCount int
 	rawProjectCount      int
+	filteredProjectCount int
 	sortedProjectCount   int
 	truncated            bool
 	anchorMissing        bool
 	compression          compressionStats
+}
+
+// filterProjectsToWorkspaceRoots 丢弃 worktree 在 workspace roots 之外的项目。
+// Agent 会拒绝这些路径的每个请求，继续列出只会让客户端反复请求一个必然失败的接口。
+func (p *OpencodeProxy) filterProjectsToWorkspaceRoots(projects []projectMetadata) []projectMetadata {
+	if p.Manager == nil {
+		return projects
+	}
+	kept := make([]projectMetadata, 0, len(projects))
+	for _, project := range projects {
+		worktree := strings.TrimSpace(project.Worktree)
+		if worktree != "" {
+			absolute, err := filepath.Abs(worktree)
+			if err != nil || !p.Manager.isWorkspaceAllowed(absolute) {
+				continue
+			}
+		}
+		kept = append(kept, project)
+	}
+	return kept
 }
 
 func (p *OpencodeProxy) sortProjectResponse(ctx context.Context, client *http.Client, baseURL string, envelope protocol.Envelope, stats opencodeResponseStats) (protocol.Envelope, opencodeResponseStats) {
@@ -1321,6 +1343,8 @@ func (p *OpencodeProxy) sortProjectResponse(ctx context.Context, client *http.Cl
 		return envelope, stats
 	}
 	stats.rawProjectCount = len(projects)
+	projects = p.filterProjectsToWorkspaceRoots(projects)
+	stats.filteredProjectCount = stats.rawProjectCount - len(projects)
 	collectedSessionIDs := make([]string, 0)
 	seenSessionIDs := map[string]bool{}
 	for index := range projects {
@@ -1383,6 +1407,7 @@ func (p *OpencodeProxy) sortProjectResponse(ctx context.Context, client *http.Cl
 	zap.L().Info("opencode project response sorted",
 		zap.String("baseURL", baseURL),
 		zap.Int("rawProjectCount", stats.rawProjectCount),
+		zap.Int("filteredProjectCount", stats.filteredProjectCount),
 		zap.Int("sortedProjectCount", stats.sortedProjectCount),
 		zap.Int("collectedSessionCount", len(collectedSessionIDs)),
 		zap.Strings("projectOrder", projectOrder),

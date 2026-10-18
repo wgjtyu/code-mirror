@@ -1316,6 +1316,58 @@ func TestOpencodeProxySortsProjectsByMainSessionActivity(t *testing.T) {
 	}
 }
 
+func TestOpencodeProxyProjectCatalogFiltersWorkspaceRoots(t *testing.T) {
+	workspace := t.TempDir()
+	outside := t.TempDir()
+	insideProject := filepath.Join(workspace, "inside")
+	outsideProject := filepath.Join(outside, "outside")
+
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/project":
+			body, _ := json.Marshal([]map[string]any{
+				{"id": "proj_inside", "worktree": insideProject, "time": map[string]any{"created": 1}},
+				{"id": "proj_outside", "worktree": outsideProject, "time": map[string]any{"created": 2}},
+				{"id": "global", "worktree": "/", "time": map[string]any{"created": 3}},
+			})
+			_, _ = w.Write(body)
+		case "/session":
+			if directory := r.URL.Query().Get("directory"); directory != insideProject {
+				t.Errorf("expected sessions only for the allowed project, got %q", directory)
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[{"id":"ses_inside","updatedAt":"2026-10-18T00:00:00Z"}]`))
+		case "/session/status":
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer opencode.Close()
+
+	manager := NewOpencodeManager(Config{WorkspaceRoots: []string{workspace}})
+	proxy := OpencodeProxy{
+		Manager:        manager,
+		ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil },
+	}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/project"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	var projects []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(response.Body, &projects); err != nil {
+		t.Fatalf("decode response body: %v", err)
+	}
+	if len(projects) != 1 || projects[0].ID != "proj_inside" {
+		t.Fatalf("expected only the in-root project, got %#v", projects)
+	}
+}
+
 func TestOpencodeProxyNoSessionFallbackIgnoresUpdatedTime(t *testing.T) {
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1405,8 +1457,7 @@ func TestOpencodeProxySessionActivityOverridesProjectScanUpdatedTime(t *testing.
 }
 
 func TestOpencodeProxyAddsProjectSessionStatuses(t *testing.T) {
-	workspace := t.TempDir()
-	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{"/repo"}})
 	manager.MarkRequest("/repo/c", http.MethodPost, "/session/ses_fallbackbusy/prompt_async")
 	statusCalls := 0
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1504,8 +1555,7 @@ func TestOpencodeProxyAddsProjectSessionStatuses(t *testing.T) {
 }
 
 func TestOpencodeProxyProjectSessionStatusesSurvivesStatusFailure(t *testing.T) {
-	workspace := t.TempDir()
-	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{"/repo"}})
 	manager.MarkRequest("/repo/a", http.MethodPost, "/session/ses_x/prompt_async")
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1547,8 +1597,7 @@ func TestOpencodeProxyProjectSessionStatusesSurvivesStatusFailure(t *testing.T) 
 }
 
 func TestOpencodeProxyManagerAggregateIdleIsNotPerSessionAuthority(t *testing.T) {
-	workspace := t.TempDir()
-	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{"/repo"}})
 	manager.ApplyEvent("/repo/a", json.RawMessage(`{"type":"session.idle"}`))
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
