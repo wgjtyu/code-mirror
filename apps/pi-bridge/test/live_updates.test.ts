@@ -89,6 +89,8 @@ interface ChatEvent {
     status: 'busy' | 'idle'
     messages: PiChatMessage[]
     contextUsage: { tokens: number | null; contextWindow: number } | null
+    eventId: number
+    prevEventId: number
 }
 
 async function liveBridge(t: TestContext, options: { sessionFile?: string; onFrame?: (frame: Frame) => void | Promise<void> } = {}) {
@@ -114,7 +116,7 @@ async function liveBridge(t: TestContext, options: { sessionFile?: string; onFra
     const history = async () => {
         const result = await bridge.handle('chat.history', ref)
         assert.equal(result.ok, true)
-        return result.body as { messages: PiChatMessage[]; status: 'busy' | 'idle'; cursor: { epoch: string; sequence: number } }
+        return result.body as { messages: PiChatMessage[]; status: 'busy' | 'idle'; cursor: { epoch: string; sequence: number }; eventId: number; anchorFound: boolean; truncated: boolean }
     }
     assert.equal((await bridge.handle('session.create', ref)).ok, true)
     await history()
@@ -900,3 +902,47 @@ for (const exit of ['error frame failure', 'input failure', 'EOF', 'queue failur
         }
     })
 }
+
+test('chat events carry monotonic event ids that history reads do not advance', async (t) => {
+    const { history, events, prompt, runtimes } = await liveBridge(t)
+    const sdk = runtimes[0]
+    assert.equal((await history()).eventId, 0)
+    await prompt()
+    sdk.partial('first')
+    await waitFor(() => events().length > 0)
+    assert.equal(events().at(-1)?.eventId, 1)
+    assert.equal(events().at(-1)?.prevEventId, 0)
+    // HTTP 读取不得推进事件编号。
+    assert.equal((await history()).eventId, 1)
+    sdk.partial('second')
+    await waitFor(() => events().at(-1)?.eventId === 2)
+    assert.equal(events().at(-1)?.prevEventId, 1)
+    sdk.finish('final')
+    await waitFor(() => events().at(-1)?.status === 'idle')
+    assert.equal(events().at(-1)?.eventId, 3)
+    assert.equal(events().at(-1)?.prevEventId, 2)
+})
+
+test('chat history returns only messages after the anchor', async (t) => {
+    const { bridge, runtimes, history } = await liveBridge(t)
+    const sdk = runtimes[0]
+    await history()
+    sdk.emit('message_end', { role: 'user', content: 'one', timestamp: 1 })
+    sdk.emit('message_end', { role: 'assistant', content: [{ type: 'text', text: 'two' }], timestamp: 2 })
+    sdk.emit('message_end', { role: 'user', content: 'three', timestamp: 3 })
+    const full = await history()
+    assert.equal(full.messages.length, 3)
+    const anchor = full.messages[1].id
+    const delta = await bridge.handle('chat.history', { ...ref, afterMessageId: anchor })
+    assert.equal(delta.ok, true)
+    const body = delta.body as { anchorFound: boolean; truncated: boolean; messages: PiChatMessage[] }
+    assert.equal(body.anchorFound, true)
+    assert.equal(body.truncated, false)
+    assert.deepEqual(body.messages.map((message) => message.text), ['three'])
+    const missing = await bridge.handle('chat.history', { ...ref, afterMessageId: 'pim_missing' })
+    const missingBody = missing.body as { anchorFound: boolean; truncated: boolean; messages: PiChatMessage[] }
+    assert.equal(missingBody.anchorFound, false)
+    assert.equal(missingBody.messages.length, 3)
+    const invalid = await bridge.handle('chat.history', { ...ref, afterMessageId: 'bad id' })
+    assert.equal(invalid.status, 400)
+})

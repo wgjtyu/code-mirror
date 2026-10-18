@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { capturePiChatRequest, clearPiChatCache, commitPiChatSnapshot, getPiChatCursor, invalidatePiChatRequests, isPiChatScopeCurrent, prunePiChatScopes } from "./piChatCache";
+import { capturePiChatRequest, clearPiChatCache, commitPiChatSnapshot, getPiChatAnchor, getPiChatCursor, getPiChatLastEventId, invalidatePiChatRequests, isPiChatScopeCurrent, prunePiChatScopes } from "./piChatCache";
 import { useWebStore } from "./store";
 import { publishIndexedDbPurgeSignal } from "./indexedDbStorage";
 import { SESSION_MESSAGE_CACHE_LIMIT } from "./messageCacheDb";
@@ -242,5 +242,63 @@ describe("piChatCache", () => {
             expect(getPiChatCursor("user-a", "dev_1", "pis_1")).toBeUndefined();
             expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", snapshot(2), { request })).toBe(false);
         }
+    });
+
+    it("appends an incremental delta and keeps earlier messages", () => {
+        const at = (second: number) => `2026-09-09T00:00:0${second}Z`;
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", {
+            epoch, sequence: 5, status: "idle",
+            messages: [
+                { id: "m1", role: "user", text: "hello", createdAt: at(1) },
+                { id: "m2", role: "assistant", text: "hi", createdAt: at(2) },
+            ],
+        })).toBe(true);
+        const request = capturePiChatRequest("user-a", "dev_1", "pis_1");
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", {
+            epoch, sequence: 6, status: "idle",
+            messages: [{ id: "m3", role: "assistant", text: "more", createdAt: at(3) }],
+        }, { request, append: true })).toBe(true);
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_1"].map((message) => message.info.id)).toEqual(["m1", "m2", "m3"]);
+    });
+
+    it("keeps the cache when an incremental delta has no new messages", () => {
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", snapshot(5))).toBe(true);
+        const request = capturePiChatRequest("user-a", "dev_1", "pis_1");
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", { ...snapshot(5), messages: [] }, { request, append: true })).toBe(true);
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_1"].map((message) => message.info.id)).toEqual(["m1"]);
+        expect(getPiChatCursor("user-a", "dev_1", "pis_1")?.sequence).toBe(5);
+    });
+
+    it("tracks the stable sync anchor and the last applied event id", () => {
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", {
+            epoch, sequence: 1, status: "busy", eventId: 7,
+            messages: [
+                { id: "u1", role: "user", text: "hello", createdAt: "2026-09-09T00:00:01Z" },
+                { id: "a1", role: "assistant", text: "partial", createdAt: "2026-09-09T00:00:02Z" },
+            ],
+        })).toBe(true);
+        // busy 时最后一条可能仍在增长，锚点退一条。
+        expect(getPiChatAnchor("user-a", "dev_1", "pis_1")).toBe("u1");
+        expect(getPiChatLastEventId("user-a", "dev_1", "pis_1")).toBe(7);
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", {
+            epoch, sequence: 2, status: "idle", eventId: 6,
+            messages: [
+                { id: "u1", role: "user", text: "hello", createdAt: "2026-09-09T00:00:01Z" },
+                { id: "a1", role: "assistant", text: "final", createdAt: "2026-09-09T00:00:02Z" },
+            ],
+        })).toBe(true);
+        expect(getPiChatAnchor("user-a", "dev_1", "pis_1")).toBe("a1");
+        // 事件编号只增不减。
+        expect(getPiChatLastEventId("user-a", "dev_1", "pis_1")).toBe(7);
+    });
+
+    it("resets the event baseline when the cursor epoch changes", () => {
+        const at = (second: number) => `2026-09-09T00:00:0${second}Z`;
+        const message = { id: "m1", role: "user" as const, text: "hello", createdAt: at(1) };
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", { epoch, sequence: 4, status: "idle", eventId: 12, messages: [message] })).toBe(true);
+        expect(getPiChatLastEventId("user-a", "dev_1", "pis_1")).toBe(12);
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", { epoch: nextEpoch, sequence: 1, status: "idle", eventId: 0, messages: [message] })).toBe(true);
+        // bridge 重启后编号从 1 重新计数，基线必须跟着 epoch 重置。
+        expect(getPiChatLastEventId("user-a", "dev_1", "pis_1")).toBe(0);
     });
 });

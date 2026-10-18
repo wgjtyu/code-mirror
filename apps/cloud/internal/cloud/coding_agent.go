@@ -128,6 +128,14 @@ type piSessionActionRequest struct {
 	SessionID string `json:"sessionId"`
 }
 
+// piChatHistoryRequest 只新增可选的增量锚点。旧客户端仍只发
+// operation 与 sessionId，可以继续严格解码。
+type piChatHistoryRequest struct {
+	Operation      string `json:"operation"`
+	SessionID      string `json:"sessionId"`
+	AfterMessageID string `json:"afterMessageId,omitempty"`
+}
+
 type piChatPromptRequest struct {
 	Operation string `json:"operation"`
 	SessionID string `json:"sessionId"`
@@ -960,9 +968,20 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 		}
 		cmd.Title = req.Title
 		return cmd, nil
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
 		cmd.Cwd = authCtx.projectPath
 		cmd.NativeID = authCtx.nativeID
+		return cmd, nil
+	case protocol.PiOpChatHistory:
+		cmd.Cwd = authCtx.projectPath
+		cmd.NativeID = authCtx.nativeID
+		if len(bytes.TrimSpace(body)) > 0 {
+			var req piChatHistoryRequest
+			if err := decodeJSONStrict(&req, body); err != nil {
+				return cmd, err
+			}
+			cmd.AfterMessageID = req.AfterMessageID
+		}
 		return cmd, nil
 	case protocol.PiOpChatPrompt:
 		var req piChatPromptRequest

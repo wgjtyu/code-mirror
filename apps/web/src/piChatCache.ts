@@ -1,4 +1,4 @@
-import { isValidPiSessionId, supportsPi, type PiChatMessage, type PiContextUsage } from "./api";
+import { isValidPiSessionId, listPiChatHistory, supportsPi, type MessageBundle, type PiChatHistory, type PiChatMessage, type PiContextUsage } from "./api";
 import { subscribeToIndexedDbPurgeSignals } from "./indexedDbStorage";
 import { piChatMessagesToBundles } from "./piEvent";
 import { sessionKey } from "./sessionKeys";
@@ -14,6 +14,10 @@ type Scope = {
     eventRevision: number;
     requestOrder: number;
     cursor?: PiChatCursor;
+    // 增量读取锚点：本地最后一条稳定消息的 id。
+    anchor?: string;
+    // 已应用的最后一个事件编号；旧版 bridge 不提供时为 undefined。
+    lastEventId?: number;
 };
 declare const requestBrand: unique symbol;
 type PiChatRequest = { readonly [requestBrand]: true };
@@ -65,12 +69,53 @@ export function getPiChatCursor(userId: string, deviceId: string, sessionId: str
     return cursor && { ...cursor };
 }
 
+// 同步锚点是本地最后一条稳定消息的 id。会话 busy 时最后一条助手消息可能仍在
+// 流式增长（id 含文本指纹），因此退一条，避免锚点立即失效。
+export function getPiChatAnchor(userId: string, deviceId: string, sessionId: string): string | undefined {
+    if (!authorized(userId, deviceId, sessionId)) return;
+    return scopes.get(sessionKey(deviceId, sessionId))?.anchor;
+}
+
+export function getPiChatLastEventId(userId: string, deviceId: string, sessionId: string): number | undefined {
+    if (!authorized(userId, deviceId, sessionId)) return;
+    return scopes.get(sessionKey(deviceId, sessionId))?.lastEventId;
+}
+
+function messageBundles(key: string): MessageBundle[] {
+    return useWebStore.getState().messagesBySessionKey[key] ?? [];
+}
+
+// 按 id 合并增量：已存在的消息原位替换，新消息追加。排序由 store 的
+// canonicalMessageOrder 统一收敛。
+function mergeMessageBundles(base: MessageBundle[], delta: MessageBundle[]): MessageBundle[] {
+    if (delta.length === 0) return base;
+    const positions = new Map<string, number>();
+    base.forEach((bundle, index) => positions.set(bundle.info.id, index));
+    const merged = base.slice();
+    for (const bundle of delta) {
+        const at = positions.get(bundle.info.id);
+        if (at === undefined) {
+            positions.set(bundle.info.id, merged.length);
+            merged.push(bundle);
+        } else {
+            merged[at] = bundle;
+        }
+    }
+    return merged;
+}
+
+function syncAnchor(messages: MessageBundle[], status: "busy" | "idle"): string | undefined {
+    if (messages.length === 0) return undefined;
+    const index = status === "busy" && messages.length >= 2 ? messages.length - 2 : messages.length - 1;
+    return messages[index]?.info.id;
+}
+
 export function commitPiChatSnapshot(
     userId: string,
     deviceId: string,
     sessionId: string,
-    snapshot: { epoch: string; sequence: number; status: "busy" | "idle"; messages: PiChatMessage[]; contextUsage?: PiContextUsage | null },
-    options: { request?: ReturnType<typeof capturePiChatRequest>; select?: boolean } = {},
+    snapshot: { epoch: string; sequence: number; status: "busy" | "idle"; messages: PiChatMessage[]; contextUsage?: PiContextUsage | null; eventId?: number },
+    options: { request?: ReturnType<typeof capturePiChatRequest>; select?: boolean; append?: boolean } = {},
 ): boolean {
     const scope = scopeFor(userId, deviceId, sessionId);
     if (!scope) return false;
@@ -93,7 +138,9 @@ export function commitPiChatSnapshot(
         select();
         return false;
     }
-    const messages = piChatMessagesToBundles(snapshot.messages);
+    const messages = options.append
+        ? mergeMessageBundles(messageBundles(key), piChatMessagesToBundles(snapshot.messages, lastUserId(messageBundles(key))))
+        : piChatMessagesToBundles(snapshot.messages);
     if (previous?.epoch !== snapshot.epoch) scope.revision++;
     // Same-cursor HTTP reads can repair resyncs or observe unsubscribed changes.
     // Order those reads by request start, but never across a newer SSE write.
@@ -101,18 +148,87 @@ export function commitPiChatSnapshot(
     else scope.eventRevision++;
     const nextCursor = { epoch: snapshot.epoch, sequence: snapshot.sequence, status: snapshot.status };
     scope.cursor = nextCursor;
+    // 事件编号在同一 epoch 内只增不减；bridge 重启会换 epoch 并从 1 重新计数。
+    if (snapshot.eventId !== undefined) {
+        scope.lastEventId = previous?.epoch === snapshot.epoch
+            ? Math.max(scope.lastEventId ?? 0, snapshot.eventId)
+            : snapshot.eventId;
+    }
     // Publish the cursor before Zustand notifies cache subscribers, in the same synchronous commit.
     // null 或缺失都表示用量未知，删除旧值，避免展示过期数字。
+    if (options.append && snapshot.messages.length === 0) {
+        // 没有新消息时只推进 cursor 与锚点，避免无意义的整段写入。
+        scope.anchor = syncAnchor(messageBundles(key), snapshot.status);
+        if (options.select) select();
+        return true;
+    }
     useWebStore.getState().setSessionMessageCache(key, messages, snapshot.contextUsage ?? null);
     if (!authorized(userId, deviceId, sessionId) || scopes.get(key) !== scope) return false;
+    // 用已落库的规范化结果计算锚点，保证与界面顺序一致。
+    scope.anchor = syncAnchor(messageBundles(key), snapshot.status);
     if (scope.cursor !== nextCursor) {
         select();
         return false;
     }
     const store = useWebStore.getState();
-    if (options.select && store.selectedDeviceId === deviceId && store.selectedSessionId === sessionId) store.setMessages(messages);
+    if (options.select && store.selectedDeviceId === deviceId && store.selectedSessionId === sessionId) store.setMessages(messageBundles(key));
     return true;
 }
+
+function lastUserId(messages: MessageBundle[]): string | undefined {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+        if (messages[index]?.info.role === "user") return messages[index].info.id;
+    }
+    return undefined;
+}
+
+// 增量读取：先读本地锚点，再只请求锚点之后的消息。调用方负责在提交前做
+// 自己的授权与代际检查。
+export type PiChatHistoryLoad = {
+    history: PiChatHistory;
+    request: PiChatRequest;
+    append: boolean;
+};
+
+export async function fetchPiChatHistoryDelta(
+    userId: string,
+    deviceId: string,
+    sessionId: string,
+    options: { signal?: AbortSignal; request?: PiChatRequest } = {},
+): Promise<PiChatHistoryLoad | undefined> {
+    // 保持与旧路径相同的请求时机：授权由提交阶段统一校验。
+    const request = options.request ?? capturePiChatRequest(userId, deviceId, sessionId);
+    // 只有本地仍持有锚点时才请求增量；否则必须整窗拉取。
+    const candidate = getPiChatAnchor(userId, deviceId, sessionId);
+    const anchor = candidate && messageBundles(sessionKey(deviceId, sessionId)).some((message) => message.info.id === candidate)
+        ? candidate
+        : undefined;
+    const history = await listPiChatHistory(deviceId, sessionId, {
+        signal: options.signal,
+        ...(anchor ? { afterMessageId: anchor } : {}),
+    });
+    // 只有 bridge 确认锚点存在且未被截断时才追加；否则整窗替换。
+    const append = Boolean(anchor) && history.anchorFound === true && history.truncated !== true;
+    return { history, request, append };
+}
+
+export function commitPiChatHistoryResult(
+    userId: string,
+    deviceId: string,
+    sessionId: string,
+    loaded: PiChatHistoryLoad,
+    options: { select?: boolean } = {},
+): boolean {
+    return commitPiChatSnapshot(userId, deviceId, sessionId, {
+        epoch: loaded.history.cursor.epoch,
+        sequence: loaded.history.cursor.sequence,
+        status: loaded.history.status,
+        messages: loaded.history.messages,
+        contextUsage: loaded.history.contextUsage,
+        eventId: loaded.history.eventId,
+    }, { request: loaded.request, select: options.select, append: loaded.append });
+}
+
 
 // Invalidate opaque tokens as well as cursors. Call on resource scope loss before accepting new work.
 export function clearPiChatCache(userId?: string, deviceId?: string, sessionId?: string): void {
@@ -138,6 +254,8 @@ useWebStore.subscribe((state, previous) => {
             else if (previous.messagesBySessionKey[key] && !state.messagesBySessionKey[key]) {
                 // Capacity eviction is not revocation; mounted streams keep their identity.
                 scope.cursor = undefined;
+                // 本地消息已不在，旧锚点失效；下一次必须整窗拉取。
+                scope.anchor = undefined;
                 scope.generation++;
             }
         }

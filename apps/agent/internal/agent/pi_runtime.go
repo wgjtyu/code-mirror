@@ -2691,8 +2691,14 @@ func (r *PiRuntime) buildSidecarParams(cmd protocol.PiAgentCommand) (json.RawMes
 			params["title"] = cmd.Title
 		}
 		return json.Marshal(params)
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionDelete, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionDelete, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpModelList:
 		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID})
+	case protocol.PiOpChatHistory:
+		params := map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID}
+		if cmd.AfterMessageID != "" {
+			params["afterMessageId"] = cmd.AfterMessageID
+		}
+		return json.Marshal(params)
 	case protocol.PiOpChatPrompt:
 		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID, "prompt": cmd.Prompt})
 	case protocol.PiOpModelSet:
@@ -2856,10 +2862,12 @@ func (r *PiRuntime) validateSidecarResponse(operation string, requestProjectPath
 		}
 		return nil
 	case protocol.PiOpChatHistory:
-		// v10 bridges omit contextUsage; v11 always includes it.
+		// 旧版 bridge 不返回增量字段；新版按需返回。两种形状都接受。
 		expectedKeys := []string{"messages", "cursor", "status"}
-		if _, ok := raw["contextUsage"]; ok {
-			expectedKeys = append(expectedKeys, "contextUsage")
+		for _, key := range []string{"contextUsage", "anchorFound", "truncated", "eventId"} {
+			if _, ok := raw[key]; ok {
+				expectedKeys = append(expectedKeys, key)
+			}
 		}
 		if err := expectSingleKey(raw, expectedKeys...); err != nil {
 			return err

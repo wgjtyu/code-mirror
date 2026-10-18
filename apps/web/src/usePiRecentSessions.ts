@@ -3,7 +3,6 @@ import {
     IncompleteCatalogError,
     isPiProjectWorkspaceKey,
     isValidPiSessionId,
-    listPiChatHistory,
     listPiProjects,
     listProjectSessionCatalog,
     supportsPi,
@@ -11,7 +10,7 @@ import {
     type SessionResource,
 } from "./api";
 import { subscribeToIndexedDbPurgeSignals } from "./indexedDbStorage";
-import { capturePiChatRequest, commitPiChatSnapshot } from "./piChatCache";
+import { commitPiChatHistoryResult, fetchPiChatHistoryDelta } from "./piChatCache";
 import { subscribePiSessionActivity } from "./piSessionActivity";
 import { recentSessionCandidates } from "./recentDeviceSessions";
 import { sessionKey } from "./sessionKeys";
@@ -163,12 +162,11 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
                     jobs.push({ key: keyFor("history", deviceId, sessionId), ttl: HISTORY_TTL,
                         authorized: () => authorizedSession(deviceId, sessionId), run: async (signal, current) => {
                         const dirty = dirtySessions.get(key);
-                        const request = capturePiChatRequest(userId, deviceId, sessionId);
-                        const history = await listPiChatHistory(deviceId, sessionId, { signal });
-                        if (!current()) return;
+                        const loaded = await fetchPiChatHistoryDelta(userId, deviceId, sessionId, { signal });
+                        if (!current() || !loaded) return;
                         if (!authorizedSession(deviceId, sessionId) || !latest.current.sessionsAuthoritativelyFetched
                             || !latest.current.projectsAuthoritativelyFetched) throw new Error("Recent authorization changed");
-                        commitPiChatSnapshot(userId, deviceId, sessionId, { ...history.cursor, status: history.status, messages: history.messages, contextUsage: history.contextUsage }, { request });
+                        commitPiChatHistoryResult(userId, deviceId, sessionId, loaded);
                         if (dirtySessions.get(key) === dirty) dirtySessions.delete(key);
                     } });
                 }

@@ -1,9 +1,10 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef } from "react";
-import { FilePartInput, Session, isValidPiSessionId, listPiChatHistory, logFrontend, opencode, promptPiChat, uploadAttachments } from "./api";
+import { FilePartInput, Session, isValidPiSessionId, logFrontend, opencode, promptPiChat, uploadAttachments } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage } from "./appHelpers";
 import { isSendShortcutEvent } from "./modelUtils";
 import { acceptPiPromptSubmission, beginPiPromptSubmission, endPiPromptSubmission, settlePiPromptSubmission } from "./piPromptTracking";
+import { fetchPiChatHistoryDelta } from "./piChatCache";
 import { type AttachmentDraftIdentity, PromptAgent, type SelectedModel, type SendShortcut, useWebStore } from "./store";
 
 type AttachmentTarget = AttachmentDraftIdentity & { token: string };
@@ -221,7 +222,9 @@ export function usePromptSubmission({
           endPiPromptSubmission(requestUserId, requestDeviceId, requestSessionId, submissionToken);
           return;
         }
-        void listPiChatHistory(requestDeviceId, requestSessionId).then((history) => {
+        void fetchPiChatHistoryDelta(requestUserId, requestDeviceId, requestSessionId).then((loaded) => {
+          const history = loaded?.history;
+          if (!history) return;
           if (settlePiPromptSubmission(requestUserId, requestDeviceId, requestSessionId, submissionToken, history.cursor)
             && currentUserIdRef.current === requestUserId
             && history.status === "idle") notifyTaskCompleted(requestSessionId);

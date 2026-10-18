@@ -16,6 +16,10 @@ export type PiChatReplacement = PiEventCursor & {
   messages: PiEventMessage[];
   // null 表示 bridge 明确报告暂不可知；旧版 bridge 缺省该字段。
   contextUsage: PiContextUsage | null;
+  // 事件编号只在 bridge 真正发送事件时递增，用于检测漏事件。
+  // 旧版 bridge 两个字段都缺失。
+  eventId?: number;
+  prevEventId?: number;
 };
 
 // Pi events are full replacements. Reject malformed or discontinuous frames so
@@ -50,8 +54,24 @@ export function parsePiChatReplacement(data: string): PiChatReplacement | null {
     }
     const usage = parsePiContextUsage(value.contextUsage);
     if (!usage.ok) return null;
-    return { type: value.type, sessionId: value.sessionId, epoch: value.epoch, sequence: Number(value.sequence), status: value.status, messages, contextUsage: usage.usage };
+    const eventId = parsePiEventID(value.eventId);
+    const prevEventId = parsePiEventID(value.prevEventId);
+    if (eventId === null || prevEventId === null) return null;
+    // 两个字段必须同时存在或同时缺失。
+    if ((eventId === undefined) !== (prevEventId === undefined)) return null;
+    if (eventId !== undefined && (eventId < 1 || prevEventId === undefined || prevEventId >= eventId)) return null;
+    return {
+      type: value.type, sessionId: value.sessionId, epoch: value.epoch, sequence: Number(value.sequence), status: value.status, messages, contextUsage: usage.usage,
+      ...(eventId !== undefined ? { eventId, prevEventId } : {}),
+    };
   } catch { return null; }
+}
+
+// 事件编号必须是非负安全整数。缺失表示旧版 bridge。
+function parsePiEventID(value: unknown): number | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return null;
+  return value;
 }
 
 // parsePiContextUsage 校验可选的 contextUsage 字段。缺失或 null 统一归为
@@ -66,6 +86,12 @@ function parsePiContextUsage(value: unknown): { ok: true; usage: PiContextUsage 
   const tokens = record.tokens;
   if (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens < 0 || tokens > MAX_PI_CONTEXT_TOKENS) return { ok: false };
   return { ok: true, usage: { tokens, contextWindow } };
+}
+
+// 事件编号不连续表示中间有事件丢失。旧版 bridge 没有编号时无法判断。
+export function piChatEventGap(lastEventId: number | undefined, replacement: PiChatReplacement): boolean {
+  return replacement.eventId !== undefined && lastEventId !== undefined
+    && replacement.eventId > lastEventId && replacement.prevEventId !== lastEventId;
 }
 
 export function reducePiChatReplacement(previous: PiChatReplacement | undefined, next: PiChatReplacement): PiChatReplacement | undefined {
@@ -100,8 +126,10 @@ function parsePiOutputTokensPerSecond(value: unknown): number | undefined | null
   return value;
 }
 
-export function piChatMessagesToBundles(messages: PiChatMessage[]): MessageBundle[] {
-    let parentID: string | undefined;
+// initialParentID 用于增量追加：增量首条若是助手消息，需要沿用本地最后一条
+// user 消息的 id，分组才不会断开。
+export function piChatMessagesToBundles(messages: PiChatMessage[], initialParentID?: string): MessageBundle[] {
+    let parentID: string | undefined = initialParentID;
     return messages.map((message) => {
         if (message.role === "user") parentID = message.id;
         return {

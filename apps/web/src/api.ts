@@ -1419,7 +1419,16 @@ export type PiChatMessage = { id: string; role: 'user' | 'assistant'; text?: str
 export type PiChatCursor = { epoch: string; sequence: number };
 // Pi 会话的上下文用量估算。tokens 为 null 表示暂不可知（例如刚压缩后）。
 export type PiContextUsage = { tokens: number | null; contextWindow: number };
-export type PiChatHistory = { messages: PiChatMessage[]; cursor: PiChatCursor; status: 'busy' | 'idle'; contextUsage?: PiContextUsage | null };
+export type PiChatHistory = {
+  messages: PiChatMessage[];
+  cursor: PiChatCursor;
+  status: 'busy' | 'idle';
+  contextUsage?: PiContextUsage | null;
+  // 增量读取元数据。旧版 bridge 不返回这些字段，Web 因此回退到整窗替换。
+  anchorFound?: boolean;
+  truncated?: boolean;
+  eventId?: number;
+};
 export type PiApproval = {
   id: string;
   sessionId: string;
@@ -1484,7 +1493,7 @@ export type PiCodingAgentRequest =
   | { operation: 'session.get'; sessionId: string }
   | { operation: 'session.close'; sessionId: string }
   | { operation: 'session.name.regenerate'; sessionId: string }
-  | { operation: 'chat.history'; sessionId: string }
+  | { operation: 'chat.history'; sessionId: string; afterMessageId?: string }
   | { operation: 'chat.prompt'; sessionId: string; prompt: string }
   | { operation: 'chat.cancel'; sessionId: string }
   | { operation: 'model.list'; sessionId: string }
@@ -1629,8 +1638,9 @@ export async function regeneratePiSessionName(
   return data.session;
 }
 
-export async function listPiChatHistory(deviceId: string, sessionId: string, options: RequestSignalOptions = {}): Promise<PiChatHistory> {
-  return await piCodingAgentSend<PiChatHistory>(deviceId, { operation: 'chat.history', sessionId }, options);
+export async function listPiChatHistory(deviceId: string, sessionId: string, options: RequestSignalOptions & { afterMessageId?: string } = {}): Promise<PiChatHistory> {
+  const { afterMessageId, ...requestOptions } = options;
+  return await piCodingAgentSend<PiChatHistory>(deviceId, { operation: 'chat.history', sessionId, ...(afterMessageId ? { afterMessageId } : {}) }, requestOptions);
 }
 
 export function piEventsURL(deviceId: string, sessionId: string): string {
@@ -1651,6 +1661,10 @@ function piDirectAgentCommand(request: PiCodingAgentRequest, level: DirectLevel,
   if (!isRead && !(level !== "readOnly" && PI_DIRECT_WRITE_OPERATIONS.has(operation))) return null;
   const cmd: Record<string, unknown> = { operation, cwd: routing.directory, nativeId: routing.nativeId };
   switch (operation) {
+    case "chat.history":
+      // 增量锚点必须随直连命令一起发送，否则直连会退化成整窗拉取。
+      if (request.afterMessageId) cmd.afterMessageId = request.afterMessageId;
+      break;
     case "chat.prompt":
       cmd.prompt = request.prompt;
       break;

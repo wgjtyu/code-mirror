@@ -49,6 +49,10 @@ const MaxPiPromptBytes = 32 << 10
 
 const MaxPiHistoryMessages = 1000
 
+// MaxPiChatMessageIDBytes bounds the opaque message id used as an incremental
+// history anchor and as a dedupe key on the Web.
+const MaxPiChatMessageIDBytes = 128
+
 const (
 	MaxPiToolCallsPerMessage = 32
 	MaxPiToolIDBytes         = 128
@@ -297,7 +301,7 @@ type PiChatMessage struct {
 }
 
 func (m PiChatMessage) Validate() error {
-	if m.ID == "" || len(m.ID) > 128 || strings.ContainsAny(m.ID, "\x00\n\r\t /\\") {
+	if m.ID == "" || len(m.ID) > MaxPiChatMessageIDBytes || strings.ContainsAny(m.ID, "\x00\n\r\t /\\") {
 		return fmt.Errorf("invalid chat message id")
 	}
 	if m.Role != "user" && m.Role != "assistant" {
@@ -554,6 +558,10 @@ type PiChatEvent struct {
 	Status       string          `json:"status"`
 	Messages     []PiChatMessage `json:"messages"`
 	ContextUsage *PiContextUsage `json:"contextUsage,omitempty"`
+	// EventID 在真正发送事件时递增；HTTP 读取不推进它。旧版 bridge 缺省为 0。
+	EventID uint64 `json:"eventId"`
+	// PrevEventID 是同一会话上一条已发送事件的编号；首条事件为 0。
+	PrevEventID uint64 `json:"prevEventId"`
 }
 
 func (e PiChatEvent) Validate() error {
@@ -568,6 +576,13 @@ func (e PiChatEvent) Validate() error {
 	}
 	if e.Type == "chat.resync" && len(e.Messages) != 0 {
 		return fmt.Errorf("invalid pi chat resync event")
+	}
+	// EventID 为 0 表示旧版 bridge 未提供事件编号。新事件必须严格递增。
+	if e.EventID == 0 && e.PrevEventID != 0 {
+		return fmt.Errorf("invalid pi chat event id")
+	}
+	if e.EventID > 0 && e.PrevEventID >= e.EventID {
+		return fmt.Errorf("invalid pi chat event id")
 	}
 	if e.ContextUsage != nil {
 		if err := e.ContextUsage.Validate(); err != nil {
@@ -1343,6 +1358,13 @@ type PiChatHistoryResult struct {
 	Cursor       PiChatCursor    `json:"cursor"`
 	Status       string          `json:"status"`
 	ContextUsage *PiContextUsage `json:"contextUsage"`
+	// AnchorFound 表示请求的 afterMessageId 仍在当前可见窗口内。
+	// 旧版 bridge 缺省为 false，Web 因此回退到整窗替换。
+	AnchorFound bool `json:"anchorFound"`
+	// Truncated 表示返回结果丢弃了更早的消息，客户端必须替换本地窗口。
+	Truncated bool `json:"truncated"`
+	// EventID 是该会话最后一次已发送事件的编号，用于初始化漏检基线。
+	EventID uint64 `json:"eventId"`
 }
 
 type PiChatPromptResult struct {
@@ -1546,6 +1568,8 @@ type PiAgentCommand struct {
 	Decision      string `json:"decision,omitempty"`
 	Offset        int    `json:"offset,omitempty"`
 	Limit         int    `json:"limit,omitempty"`
+	// AfterMessageID 只用于 chat.history：只返回该消息之后的消息。
+	AfterMessageID string `json:"afterMessageId,omitempty"`
 }
 
 func (c PiAgentCommand) Validate() error {
@@ -1577,7 +1601,7 @@ func (c PiAgentCommand) Validate() error {
 		if strings.ContainsAny(c.Title, "\x00\n\r\t") {
 			return fmt.Errorf("title contains invalid characters")
 		}
-	case PiOpSessionGet, PiOpSessionClose, PiOpSessionDelete, PiOpSessionNameRegenerate, PiOpChatHistory, PiOpChatCancel, PiOpModelList, PiOpApprovalList, PiOpApprovalClear:
+	case PiOpSessionGet, PiOpSessionClose, PiOpSessionDelete, PiOpSessionNameRegenerate, PiOpChatCancel, PiOpModelList, PiOpApprovalList, PiOpApprovalClear:
 		if c.Cwd == "" || c.NativeID == "" {
 			return fmt.Errorf("cwd and nativeId required")
 		}
@@ -1589,6 +1613,22 @@ func (c PiAgentCommand) Validate() error {
 		}
 		if c.Title != "" || c.Prompt != "" || c.ProviderID != "" || c.ModelID != "" {
 			return fmt.Errorf("title not allowed")
+		}
+	case PiOpChatHistory:
+		if c.Cwd == "" || c.NativeID == "" {
+			return fmt.Errorf("cwd and nativeId required")
+		}
+		if len(c.NativeID) > MaxPiNativeIDBytes {
+			return fmt.Errorf("nativeId too long")
+		}
+		if strings.ContainsAny(c.NativeID, "\x00\n\r\t /\\") {
+			return fmt.Errorf("nativeId contains invalid characters")
+		}
+		if c.Title != "" || c.Prompt != "" || c.ProviderID != "" || c.ModelID != "" {
+			return fmt.Errorf("title not allowed")
+		}
+		if c.AfterMessageID != "" && (len(c.AfterMessageID) > MaxPiChatMessageIDBytes || strings.ContainsAny(c.AfterMessageID, "\x00\n\r\t /\\")) {
+			return fmt.Errorf("invalid afterMessageId")
 		}
 	case PiOpChatPrompt:
 		if c.Cwd == "" || c.NativeID == "" || c.Prompt == "" {
@@ -1644,6 +1684,9 @@ func (c PiAgentCommand) Validate() error {
 	}
 	if c.Operation != PiOpApprovalHistory && (c.Offset != 0 || c.Limit != 0) {
 		return fmt.Errorf("pagination fields not allowed")
+	}
+	if c.Operation != PiOpChatHistory && c.AfterMessageID != "" {
+		return fmt.Errorf("afterMessageId not allowed")
 	}
 	if c.Cwd != "" && !isCleanWirePath(c.Cwd) {
 		return fmt.Errorf("cwd must be absolute and clean")

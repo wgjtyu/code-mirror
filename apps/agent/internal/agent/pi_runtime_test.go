@@ -2910,3 +2910,15 @@ func TestPiSidecarAcceptsHistoricalActivity(t *testing.T) {
 		})
 	}
 }
+
+func TestCodingAgentChatHistoryParamsIncludeOptionalAnchor(t *testing.T) {
+	rt := newTestRuntime(t, Config{})
+	legacy, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpChatHistory, Cwd: "/work/proj", NativeID: "native_1"})
+	if err != nil || string(legacy) != `{"cwd":"/work/proj","sessionId":"native_1"}` {
+		t.Fatalf("legacy history params = %s err=%v", legacy, err)
+	}
+	anchor, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpChatHistory, Cwd: "/work/proj", NativeID: "native_1", AfterMessageID: "pim_abc"})
+	if err != nil || string(anchor) != `{"afterMessageId":"pim_abc","cwd":"/work/proj","sessionId":"native_1"}` {
+		t.Fatalf("anchor history params = %s err=%v", anchor, err)
+	}
+}

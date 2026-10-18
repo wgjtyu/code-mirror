@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { isValidPiSessionId, listPiApprovals, listPiChatHistory, type PiApprovalEvent } from "./api";
+import { isValidPiSessionId, listPiApprovals, type PiApprovalEvent } from "./api";
 import { subscribePiSessionEvents } from "./piEventStream";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { isDefinitivePiApprovalError } from "./piApprovalErrors";
@@ -9,7 +9,7 @@ import { acceptedPiPromptSubmission, isPiCompletionAfterFloor, isPiPromptSubmiss
 import { type PendingPiApproval, useWebStore } from "./store";
 import { interactionCompositeKeyForItem } from "./interactionIdentity";
 import { accountInteractionCovers } from "./accountInteractionCoverage";
-import { capturePiChatRequest, commitPiChatSnapshot, getPiChatCursor, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
+import { capturePiChatRequest, commitPiChatHistoryResult, commitPiChatSnapshot, fetchPiChatHistoryDelta, getPiChatCursor, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
 
 type UsePiBackgroundApprovalStreamsOptions = {
   auth: string;
@@ -132,13 +132,14 @@ export function usePiBackgroundApprovalStreams({
         const protectedAtStart = isPiPromptSubmissionInFlight(trustedUserId, deviceId, sessionId);
         const promptGeneration = piPromptGeneration(trustedUserId, deviceId, sessionId);
         try {
-          const history = await listPiChatHistory(deviceId, sessionId, { signal: controller.signal });
-          if (!isSessionCurrent()) return;
+          const loaded = await fetchPiChatHistoryDelta(trustedUserId, deviceId, sessionId, { signal: controller.signal, request });
+          if (!loaded || !isSessionCurrent()) return;
           if (generation !== chatGeneration) {
               chatQueued = true;
               return;
           }
-          const committed = commitPiChatSnapshot(trustedUserId, deviceId, sessionId, { ...history.cursor, status: history.status, messages: history.messages, contextUsage: history.contextUsage }, { request });
+          const history = loaded.history;
+          const committed = commitPiChatHistoryResult(trustedUserId, deviceId, sessionId, loaded);
           const boundary = getPiChatCursor(trustedUserId, deviceId, sessionId);
           if (!boundary || (!committed && history.cursor.epoch !== boundary.epoch)
               || (chatRequired && (requiredAtStart !== chatRequired || (boundary.epoch === chatRequired.epoch

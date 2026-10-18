@@ -29,6 +29,7 @@ const MAX_MESSAGE_ERROR_BYTES = 2048
 const MAX_TOOL_FILE_BYTES = 4 << 20
 const MAX_TOOL_TRANSCRIPT_BYTES = 128 << 10
 const MAX_CHAT_HISTORY_MESSAGES = 1000
+const MAX_CHAT_HISTORY_DELTA_MESSAGES = 500
 const MAX_CHAT_HISTORY_SOURCE_RECORDS = 4000
 // Context usage bounds mirror the Go protocol package so an out-of-range SDK
 // value is dropped instead of failing relay validation.
@@ -266,6 +267,8 @@ interface ChatSnapshot {
     status: 'busy' | 'idle'
     sequence: number
     contextUsage: PiContextUsageSnapshot | null
+    anchorFound: boolean
+    truncated: boolean
 }
 
 // PiContextUsageSnapshot is the public context-usage shape. tokens is null when
@@ -1362,7 +1365,7 @@ export class SidecarSessionCatalog {
         return this.activeSummary(entry)
     }
 
-    async chatHistory(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<ChatSnapshot> {
+    async chatHistory(params: { sessionId: string; cwd: string; signal?: AbortSignal; afterMessageId?: string }): Promise<ChatSnapshot> {
         const entry = await this.chatEntry(params)
         const state = entry.runtime.session.state
         const source = state?.messages || []
@@ -1374,12 +1377,33 @@ export class SidecarSessionCatalog {
         // so it stays out of the fingerprint.
         const contextUsage = readContextUsage(entry.runtime.session)
         // Capture content and revision synchronously; never reserve a cursor for queued work.
+        // 指纹始终基于完整窗口，sequence 仍表示内容修订号。
         const fingerprint = createHash('sha256').update(JSON.stringify({ messages, status })).digest('hex')
         const key = activeKey(params.cwd, params.sessionId)
         const previous = this.chatRevisions.get(key)
         const sequence = previous?.fingerprint === fingerprint ? previous.sequence : (previous?.sequence ?? 0) + 1
         this.chatRevisions.set(key, { fingerprint, sequence })
-        return { messages, status, sequence, contextUsage }
+        // 可见窗口是否丢弃了更早的记录；无锚点用它表示 truncated。
+        const { sourceOffset } = visibleHistoryWindow(source, partial)
+        let anchorFound = false
+        let truncated = sourceOffset > 0
+        let result = messages
+        if (params.afterMessageId) {
+            const anchorIndex = messages.findIndex((message) => message.id === params.afterMessageId)
+            if (anchorIndex >= 0) {
+                anchorFound = true
+                const delta = messages.slice(anchorIndex + 1)
+                // 增量过大时只返回最新的尾部，并要求客户端整窗替换。
+                if (delta.length > MAX_CHAT_HISTORY_DELTA_MESSAGES) {
+                    result = delta.slice(-MAX_CHAT_HISTORY_DELTA_MESSAGES)
+                    truncated = true
+                } else {
+                    result = delta
+                    truncated = false
+                }
+            }
+        }
+        return { messages: result, status, sequence, contextUsage, anchorFound, truncated }
     }
 
     // attachGenerationSpeed 把输出 token 数与速度附到最新一条助手消息。
@@ -2160,6 +2184,8 @@ export class PiBridge {
         dirty: boolean
         status: 'busy' | 'idle'
     }>()
+    // 事件编号只在真正发送事件时递增；HTTP 读取不推进它，因此不会造成假漏检。
+    private readonly chatEventIDs = new Map<string, number>()
   private readonly eventSubscriptions = new Set<string>()
   private readonly sessionEventGenerations = new Map<string, number>()
   private readonly closedSessions = new Set<string>()
@@ -2261,6 +2287,7 @@ export class PiBridge {
           const key = activeKey(this.catalog.activeEntry(cwd, sessionId)?.cwd || cwd, sessionId)
           this.sessionEventGenerations.set(key, (this.sessionEventGenerations.get(key) || 0) + 1)
           this.closedSessions.add(key)
+            this.chatEventIDs.delete(key)
             clearTimeout(this.pendingChatUpdates.get(key)?.timer)
             this.pendingChatUpdates.delete(key)
           let result: { ok: true; sessionId: string }
@@ -2288,12 +2315,19 @@ export class PiBridge {
         case 'chat.history': {
           const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
           const cwd = typeof params.cwd === 'string' ? params.cwd : ''
+          const afterMessageId = typeof params.afterMessageId === 'string' ? params.afterMessageId : ''
           if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
+          if (afterMessageId && !/^[A-Za-z0-9_-]{1,128}$/.test(afterMessageId)) {
+            return { status: 400, ok: false, body: { error: 'invalid afterMessageId' } }
+          }
           if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
           this.closedSessions.delete(activeKey(cwd, sessionId))
-          const { sequence, ...history } = await this.catalog.chatHistory({ sessionId, cwd, signal })
+          // 先读事件基线再取快照：若期间有新事件，客户端的 prevEventId 会不一致，
+          // 从而触发一次增量修复，而不是静默跳过。
+          const eventId = this.chatEventIDs.get(activeKey(cwd, sessionId)) ?? 0
+          const { sequence, ...history } = await this.catalog.chatHistory({ sessionId, cwd, signal, ...(afterMessageId ? { afterMessageId } : {}) })
             this.queueStatusIndexReplacement()
-          return { status: 200, ok: true, body: { ...history, cursor: { epoch: this.eventEpoch, sequence } } }
+          return { status: 200, ok: true, body: { ...history, cursor: { epoch: this.eventEpoch, sequence }, eventId } }
         }
         case 'chat.prompt': {
           const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
@@ -2442,12 +2476,15 @@ export class PiBridge {
             update.dirty = false
             try {
                 const { messages, status, sequence, contextUsage } = await this.catalog.chatHistory({ sessionId, cwd })
-                let frame: Frame = { kind: 'event', event: 'pi', body: { type: 'chat.replaced', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages, contextUsage } }
-                if (Buffer.byteLength(JSON.stringify(frame), 'utf8') > 256 << 10) {
-                    frame = { kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages: [], contextUsage } }
+                const baseBody = { sessionId, cwd, epoch: this.eventEpoch, sequence, status, contextUsage }
+                let body: Record<string, unknown> = { type: 'chat.replaced', ...baseBody, messages }
+                // 预留 64 字节给 eventId/prevEventId，避免加重后越过 256 KiB 上限。
+                if (Buffer.byteLength(JSON.stringify({ kind: 'event', event: 'pi', body }), 'utf8') > (256 << 10) - 64) {
+                    body = { type: 'chat.resync', ...baseBody, messages: [] }
                 }
                 if (!current()) return
-                await this.writeEvent(frame)
+                // 只有真正写入时才消耗事件编号，避免制造假漏检。
+                await this.writeEvent({ kind: 'event', event: 'pi', body: { ...body, ...this.nextChatEventIDs(key) } })
             } catch {
                 if (!current()) return
                 // The resync invalidates every update observed before this
@@ -2457,7 +2494,7 @@ export class PiBridge {
                 const sequence = this.catalog.invalidateChatSnapshot(cwd, sessionId)
                 const entry = this.catalog.activeEntry(cwd, sessionId)
                 const status = entry?.chatRun ? 'busy' : 'idle'
-                await this.writeEvent({ kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages: [], contextUsage: readContextUsage(entry?.runtime.session) } })
+                await this.writeEvent({ kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages: [], contextUsage: readContextUsage(entry?.runtime.session), ...this.nextChatEventIDs(key) } })
             }
             this.queueStatusIndexReplacement()
         }).catch(() => {
@@ -2468,6 +2505,13 @@ export class PiBridge {
             if (update.dirty) this.queueChatReplacement(sessionId, cwd, update.status, update.status === 'idle')
             else this.pendingChatUpdates.delete(key)
         })
+    }
+
+    private nextChatEventIDs(key: string): { eventId: number; prevEventId: number } {
+        const prevEventId = this.chatEventIDs.get(key) ?? 0
+        const eventId = prevEventId + 1
+        this.chatEventIDs.set(key, eventId)
+        return { eventId, prevEventId }
     }
 
     private queueStatusIndexReplacement(): void {

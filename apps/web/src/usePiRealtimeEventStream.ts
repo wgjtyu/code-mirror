@@ -3,8 +3,8 @@ import { isValidPiSessionId, listPiApprovals, supportsPi, type BackendKind, type
 import { subscribePiSessionEvents } from "./piEventStream";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { isDefinitivePiApprovalError } from "./piApprovalErrors";
-import { parsePiChatReplacement, type PiChatReplacement } from "./piEvent";
-import { capturePiChatRequest, commitPiChatSnapshot, getPiChatCursor, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
+import { parsePiChatReplacement, piChatEventGap, type PiChatReplacement } from "./piEvent";
+import { capturePiChatRequest, commitPiChatSnapshot, getPiChatCursor, getPiChatLastEventId, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
 import { getSessionProjectInfo } from "./pending";
 import { acceptedPiPromptSubmission, isPiCompletionAfterFloor, isPiPromptSubmissionInFlight, piPromptGeneration, settlePiPromptSubmission } from "./piPromptTracking";
 import { type PendingPiApproval, useWebStore } from "./store";
@@ -64,6 +64,8 @@ export function usePiRealtimeEventStream({
 
     let cancelled = false;
     let cursor: EventCursor | undefined;
+    // 与 cursor 并列的事件编号基线；旧版 bridge 两个字段都缺失时为 undefined。
+    let lastEventId: number | undefined;
     let buffered: Array<{ replacement: PiChatReplacement; bytes: number }> = [];
     let bufferedBytes = 0;
     let snapshotInFlight = false;
@@ -81,6 +83,7 @@ export function usePiRealtimeEventStream({
     const trustedDeviceId = selectedDeviceId;
     const trustedSessionId = selectedSessionId;
     const trustedUserId = currentUserId;
+    lastEventId = getPiChatLastEventId(trustedUserId, trustedDeviceId, trustedSessionId);
     const scope = capturePiChatRequest(trustedUserId, trustedDeviceId, trustedSessionId);
     if (!isPiChatScopeCurrent(scope)) return;
     const isCurrent = () => !cancelled
@@ -95,7 +98,15 @@ export function usePiRealtimeEventStream({
       if (projectPath) store.setPiSessionRuntimeStatus(trustedDeviceId, projectPath, trustedSessionId, status);
     };
     const applyReplacement = (replacement: PiChatReplacement) => {
-      if (!isCurrent() || !cursor || replacement.epoch !== cursor.epoch || replacement.sequence !== cursor.sequence + 1) return false;
+      if (!isCurrent() || !cursor) return false;
+      if (replacement.eventId === undefined) {
+        // 旧版 bridge：保持按 sequence 严格连续。
+        if (replacement.epoch !== cursor.epoch || replacement.sequence !== cursor.sequence + 1) return false;
+      } else {
+        // 事件编号连续时，sequence 可能因其他客户端的 HTTP 读取而跳跃。
+        if (replacement.epoch !== cursor.epoch || replacement.sequence < cursor.sequence) return false;
+        if (lastEventId !== undefined && replacement.prevEventId !== lastEventId) return false;
+      }
       if (!commitPiChatSnapshot(trustedUserId, trustedDeviceId, trustedSessionId, replacement, { select: true })) {
           cursor = getPiChatCursor(trustedUserId, trustedDeviceId, trustedSessionId);
           if (cursor?.status) setSessionStatusRef.current(cursor.status);
@@ -103,6 +114,7 @@ export function usePiRealtimeEventStream({
       } else {
           cursor = replacement;
       }
+      if (replacement.eventId !== undefined) lastEventId = replacement.eventId;
       const observedStatus = cursor.status;
       if (!observedStatus) return false;
       // A fresh completion observer can replay the pre-prompt idle snapshot
@@ -232,6 +244,8 @@ export function usePiRealtimeEventStream({
       try {
         const boundary = await refreshSnapshotRef.current();
         if (!isCurrent()) return;
+        // snapshot 提交会把响应里的 eventId 写入缓存；重新读取作为新基线。
+        lastEventId = getPiChatLastEventId(trustedUserId, trustedDeviceId, trustedSessionId);
         if (generation !== connectionGeneration || !boundary || !/^[A-Za-z0-9_-]{16,128}$/.test(boundary.epoch) || !Number.isSafeInteger(boundary.sequence) || boundary.sequence < 0) {
             snapshotQueued = true;
             setEventState("reconnecting");
@@ -317,8 +331,28 @@ export function usePiRealtimeEventStream({
         return;
       }
       const bytes = new TextEncoder().encode(data).byteLength;
-      if (cursor?.epoch === replacement.epoch && (replacement.sequence < cursor.sequence
-          || (replacement.sequence === cursor.sequence && replacement.type === "chat.replaced"))) return;
+      // 事件编号只在同一 epoch 内有意义；bridge 重启后从 1 重新计数。
+      if (cursor?.epoch === replacement.epoch && replacement.eventId !== undefined && lastEventId !== undefined) {
+        // 已经应用过的事件直接忽略，避免重复帧触发无意义的修复。
+        if (replacement.eventId <= lastEventId) return;
+        // 事件编号不连续说明中间有事件没收到。用本地锚点拉增量，不应用这一帧。
+        if (piChatEventGap(lastEventId, replacement)) {
+          snapshotRequired = replacement;
+          invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
+          setRuntimeStatus(replacement.status);
+          cursor = undefined;
+          buffered = [];
+          bufferedBytes = 0;
+          void refreshAuthoritativeSnapshot();
+          return;
+        }
+      }
+      if (cursor?.epoch === replacement.epoch && replacement.sequence < cursor.sequence) return;
+      if (cursor?.epoch === replacement.epoch && replacement.sequence === cursor.sequence && replacement.type === "chat.replaced") {
+        // 内容未变化，但事件编号已前进，记录它以免下一次被误判为漏事件。
+        if (replacement.eventId !== undefined) lastEventId = replacement.eventId;
+        return;
+      }
       if (replacement.type === "chat.resync") {
         if (snapshotRequired?.epoch === replacement.epoch && replacement.sequence <= snapshotRequired.sequence) return;
         snapshotRequired = replacement;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { latestPiTokenSpeed, parsePiChatReplacement, piChatMessagesToBundles, reducePiChatReplacement } from "./piEvent";
+import { latestPiTokenSpeed, parsePiChatReplacement, piChatEventGap, piChatMessagesToBundles, reducePiChatReplacement } from "./piEvent";
 import type { PiChatMessage, PiToolCall } from "./api";
 import { extractToolDetail } from "./messagePartLookup";
 
@@ -168,5 +168,22 @@ describe("Pi chat events", () => {
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "read", input: { path: "../private/file" }, status: "completed" }))).toBeNull();
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "read", input: { path: "\\private\\file" }, status: "completed" }))).toBeNull();
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "read", input: { path: "C:private/file" }, status: "completed" }))).toBeNull();
+  });
+
+  it("parses monotonic event ids and rejects inconsistent pairs", () => {
+    const withIds = (ids: Record<string, unknown>) => JSON.stringify({ body: { type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 2, status: "idle", messages: [], ...ids } });
+    expect(parsePiChatReplacement(withIds({ eventId: 2, prevEventId: 1 }))?.eventId).toBe(2);
+    expect(parsePiChatReplacement(withIds({ eventId: 2 }))).toBeNull();
+    expect(parsePiChatReplacement(withIds({ prevEventId: 1 }))).toBeNull();
+    expect(parsePiChatReplacement(withIds({ eventId: 1, prevEventId: 1 }))).toBeNull();
+    expect(parsePiChatReplacement(withIds({ eventId: 0, prevEventId: 0 }))).toBeNull();
+  });
+
+  it("detects missing chat events only when ids are present", () => {
+    const base = { type: "chat.replaced" as const, sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 3, status: "idle" as const, messages: [], contextUsage: null };
+    expect(piChatEventGap(4, { ...base, eventId: 5, prevEventId: 4 })).toBe(false);
+    expect(piChatEventGap(4, { ...base, eventId: 6, prevEventId: 5 })).toBe(true);
+    expect(piChatEventGap(undefined, { ...base, eventId: 6, prevEventId: 5 })).toBe(false);
+    expect(piChatEventGap(4, base)).toBe(false);
   });
 });

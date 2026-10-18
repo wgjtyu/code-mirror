@@ -3,7 +3,6 @@ import {
   IncompleteCatalogError,
   isPiProjectWorkspaceKey,
   isValidPiSessionId,
-  listPiChatHistory,
   MessageBundle,
   ModelLimits,
   OpencodeProject,
@@ -23,7 +22,7 @@ import {
   supportsPi,
   updateSessionPreference,
 } from "./api";
-import { capturePiChatRequest, commitPiChatSnapshot, getPiChatCursor, isPiChatScopeCurrent } from "./piChatCache";
+import { capturePiChatRequest, commitPiChatHistoryResult, fetchPiChatHistoryDelta, getPiChatCursor, isPiChatScopeCurrent } from "./piChatCache";
 import { getCachedSessionMessages } from "./messageCacheDb";
 import type { RefreshPendingPermissionsOptions } from "./usePendingInteractions";
 import { useWebStore } from "./store";
@@ -2200,10 +2199,14 @@ export function useProjectSessions({
     }
     try {
       if (isValidPiSessionId(sessionId)) {
-        const history = await listPiChatHistory(requestDeviceId, sessionId, { signal });
+        // 有本地锚点时只拉增量；没有缓存或锚点失效时 bridge 返回尾部窗口。
+        // 先完成请求代际校验，再提交，避免过期响应改写缓存。
+        const loaded = await fetchPiChatHistoryDelta(piUserId, requestDeviceId, sessionId, { signal, request: piRequest });
+        if (!loaded) return;
         if (!isCurrentMessageRequest(generation, requestDeviceId, requestDirectory, sessionId, signal)) return;
         if (!piRequest || !isPiChatScopeCurrent(piRequest)) return;
-        const committed = commitPiChatSnapshot(piUserId, requestDeviceId, sessionId, { ...history.cursor, status: history.status, messages: history.messages, contextUsage: history.contextUsage }, { request: piRequest, select: true });
+        const history = loaded.history;
+        const committed = commitPiChatHistoryResult(piUserId, requestDeviceId, sessionId, loaded, { select: true });
         const cursor = getPiChatCursor(piUserId, requestDeviceId, sessionId);
         if (!committed) {
             if (cursor) setSessionStatus(cursor.status);

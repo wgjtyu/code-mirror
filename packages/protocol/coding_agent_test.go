@@ -349,6 +349,19 @@ func TestPiChatCursorAndEventValidate(t *testing.T) {
 	if err := event.Validate(); err != nil {
 		t.Fatalf("valid event rejected: %v", err)
 	}
+	event.EventID, event.PrevEventID = 2, 1
+	if err := event.Validate(); err != nil {
+		t.Fatalf("valid event ids rejected: %v", err)
+	}
+	event.PrevEventID = 2
+	if err := event.Validate(); err == nil {
+		t.Fatal("non-monotonic event ids accepted")
+	}
+	event.EventID, event.PrevEventID = 0, 1
+	if err := event.Validate(); err == nil {
+		t.Fatal("prev event id without event id accepted")
+	}
+	event.EventID, event.PrevEventID = 0, 0
 	event.Status = "unknown"
 	if err := event.Validate(); err == nil {
 		t.Fatal("invalid event status accepted")
@@ -413,6 +426,9 @@ func TestPiChatHistoryResultContextUsageRoundTrip(t *testing.T) {
 		Cursor:       PiChatCursor{Epoch: "abcdefghijklmnop", Sequence: 1},
 		Status:       "idle",
 		ContextUsage: &PiContextUsage{Tokens: &tokens, ContextWindow: 1000},
+		AnchorFound:  true,
+		Truncated:    false,
+		EventID:      7,
 	})
 	if err != nil {
 		t.Fatalf("marshal chat history: %v", err)
@@ -423,6 +439,31 @@ func TestPiChatHistoryResultContextUsageRoundTrip(t *testing.T) {
 	}
 	if decoded.ContextUsage == nil || decoded.ContextUsage.Tokens == nil || *decoded.ContextUsage.Tokens != tokens || decoded.ContextUsage.ContextWindow != 1000 {
 		t.Fatalf("context usage round trip = %#v", decoded.ContextUsage)
+	}
+	if !decoded.AnchorFound || decoded.Truncated || decoded.EventID != 7 {
+		t.Fatalf("incremental fields round trip = %#v", decoded)
+	}
+}
+
+func TestPiAgentCommandChatHistoryIncrementalAnchor(t *testing.T) {
+	cmd := PiAgentCommand{Operation: PiOpChatHistory, Cwd: "/work/project", NativeID: "native_1", AfterMessageID: "pim_abc"}
+	if err := cmd.Validate(); err != nil {
+		t.Fatalf("valid history command rejected: %v", err)
+	}
+	for name, after := range map[string]string{
+		"space":    "bad id",
+		"newline":  "bad\nid",
+		"too long": strings.Repeat("a", MaxPiChatMessageIDBytes+1),
+	} {
+		cmd.AfterMessageID = after
+		if err := cmd.Validate(); err == nil {
+			t.Fatalf("%s: invalid afterMessageId accepted", name)
+		}
+	}
+	cmd.AfterMessageID = "pim_abc"
+	cmd.Operation = PiOpSessionGet
+	if err := cmd.Validate(); err == nil {
+		t.Fatal("afterMessageId accepted for another operation")
 	}
 }
 
