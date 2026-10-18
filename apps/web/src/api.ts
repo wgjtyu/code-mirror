@@ -1664,8 +1664,15 @@ export async function listPiChatHistory(deviceId: string, sessionId: string, opt
   return await piCodingAgentSend<PiChatHistory>(deviceId, { operation: 'chat.history', sessionId, ...(afterMessageId ? { afterMessageId } : {}) }, requestOptions);
 }
 
-export function piEventsURL(deviceId: string, sessionId: string): string {
-  return `/api/devices/${encodeURIComponent(deviceId)}/coding-agent/events?sessionId=${encodeURIComponent(sessionId)}`;
+export type PiRelayEventBaseline = { sessionId: string; messageId: string };
+
+export function piEventsURL(deviceId: string, sessionId: string, baseline?: PiRelayEventBaseline): string {
+  const params = new URLSearchParams({ sessionId });
+  if (baseline) {
+    params.set("baselineSessionId", baseline.sessionId);
+    params.set("baselineMessageId", baseline.messageId);
+  }
+  return `/api/devices/${encodeURIComponent(deviceId)}/coding-agent/events?${params.toString()}`;
 }
 
 // Pi 直连操作集合：Cloud 需要观察或落表的操作留在中继（目录同步、完成通知，

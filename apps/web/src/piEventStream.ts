@@ -86,11 +86,18 @@ export function translatePiDirectEvent(
   };
 }
 
+export type PiSubscriptionBaseline = {
+  relay?: { sessionId: string; messageId: string };
+  direct?: { sessionId: string; cwd: string; messageId: string };
+};
+
 // subscribePiSessionEvents 为一个 Pi 会话建立事件流。返回的函数取消订阅。
+// 基线让 bridge 的首个增量从本地已有消息之后开始；之后按事件增量合并。
 export function subscribePiSessionEvents(
   deviceId: string,
   sessionId: string,
   handlers: PiSessionEventHandlers,
+  baseline?: PiSubscriptionBaseline,
 ): () => void {
   let closed = false;
   let source: "relay" | "direct" = "relay";
@@ -105,7 +112,7 @@ export function subscribePiSessionEvents(
 
   const startRelay = () => {
     if (closed || relay) return;
-    const next = new EventSource(piEventsURL(deviceId, sessionId), { withCredentials: true });
+    const next = new EventSource(piEventsURL(deviceId, sessionId, baseline?.relay), { withCredentials: true });
     relay = next;
     next.addEventListener("connected", () => {
       if (closed || relay !== next) return;
@@ -165,7 +172,13 @@ export function subscribePiSessionEvents(
         startRelay();
       },
       onActivity: () => {},
-    }, "pi");
+    }, "pi", baseline?.direct
+      ? new URLSearchParams({
+          baselineSessionId: baseline.direct.sessionId,
+          baselineCwd: baseline.direct.cwd,
+          baselineMessageId: baseline.direct.messageId,
+        }).toString()
+      : "");
   };
 
   function restartDirect() {

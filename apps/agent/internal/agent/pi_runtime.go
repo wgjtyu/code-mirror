@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
@@ -307,10 +308,12 @@ type piPending struct {
 type piEventSubscriber struct {
 	token     uint64
 	sidecarID string
-	events    chan protocol.Envelope
-	index     chan protocol.Envelope
-	status    chan protocol.Envelope
-	reset     chan struct{}
+	// baseline 是订阅者提供的增量起点，只在订阅生命周期内保存。
+	baseline piEventBaseline
+	events   chan protocol.Envelope
+	index    chan protocol.Envelope
+	status   chan protocol.Envelope
+	reset    chan struct{}
 }
 
 // piGen binds a readLoop to the exact process generation it was launched for.
@@ -2264,11 +2267,16 @@ func (r *PiRuntime) SubscribeEvents(ctx context.Context, request protocol.Envelo
 	index := make(chan protocol.Envelope, 1)
 	status := make(chan protocol.Envelope, 1)
 	reset := make(chan struct{}, 1)
-	subscriber := piEventSubscriber{token: token, sidecarID: sidecarSubscriptionID, events: events, index: index, status: status, reset: reset}
+	baseline, err := piEventBaselineFromQuery(request.Query)
+	if err != nil {
+		r.mu.Unlock()
+		return err
+	}
+	subscriber := piEventSubscriber{token: token, sidecarID: sidecarSubscriptionID, baseline: baseline, events: events, index: index, status: status, reset: reset}
 	r.eventSubscribers[request.SubscriptionID] = subscriber
 	initialIndex := r.approvalIndexSnapshotLocked(false)
 	r.mu.Unlock()
-	if err := r.setSidecarEventSubscription(ctx, sidecarSubscriptionID, true); err != nil {
+	if err := r.setSidecarEventSubscription(ctx, sidecarSubscriptionID, baseline, true); err != nil {
 		r.mu.Lock()
 		if subscriber := r.eventSubscribers[request.SubscriptionID]; subscriber.token == token {
 			delete(r.eventSubscribers, request.SubscriptionID)
@@ -2326,7 +2334,7 @@ func (r *PiRuntime) SubscribeEvents(ctx context.Context, request protocol.Envelo
 		r.mu.Unlock()
 		for attempt := 0; attempt < 3; attempt++ {
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			err := r.setSidecarEventSubscription(cleanupCtx, sidecarSubscriptionID, false)
+			err := r.setSidecarEventSubscription(cleanupCtx, sidecarSubscriptionID, piEventBaseline{}, false)
 			cancel()
 			if err == nil {
 				return
@@ -2349,7 +2357,7 @@ func (r *PiRuntime) restoreSidecarEventSubscription(gen int64, subscriptionID st
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err := r.setSidecarEventSubscription(ctx, subscriber.sidecarID, true)
+		err := r.setSidecarEventSubscription(ctx, subscriber.sidecarID, subscriber.baseline, true)
 		cancel()
 		if err == nil {
 			r.mu.Lock()
@@ -2361,7 +2369,7 @@ func (r *PiRuntime) restoreSidecarEventSubscription(gen int64, subscriptionID st
 			r.mu.Unlock()
 			if !stillCurrent {
 				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
-				_ = r.setSidecarEventSubscription(cleanupCtx, subscriber.sidecarID, false)
+				_ = r.setSidecarEventSubscription(cleanupCtx, subscriber.sidecarID, piEventBaseline{}, false)
 				cleanupCancel()
 			}
 			return
@@ -2382,8 +2390,52 @@ func (r *PiRuntime) restoreSidecarEventSubscription(gen int64, subscriptionID st
 	}
 }
 
-func (r *PiRuntime) setSidecarEventSubscription(ctx context.Context, subscriptionID string, subscribe bool) error {
-	params, err := json.Marshal(map[string]string{"subscriptionId": subscriptionID})
+// piEventBaseline 是订阅者给出的增量起点。SessionID 与 Cwd 使用 native 值。
+type piEventBaseline struct {
+	SessionID string
+	Cwd       string
+	MessageID string
+}
+
+func piEventBaselineFromQuery(query string) (piEventBaseline, error) {
+	if query == "" {
+		return piEventBaseline{}, nil
+	}
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return piEventBaseline{}, errors.New("invalid pi event query")
+	}
+	baseline := piEventBaseline{
+		SessionID: values.Get("baselineSessionId"),
+		Cwd:       values.Get("baselineCwd"),
+		MessageID: values.Get("baselineMessageId"),
+	}
+	if baseline.SessionID == "" && baseline.Cwd == "" && baseline.MessageID == "" {
+		return piEventBaseline{}, nil
+	}
+	if baseline.SessionID == "" || baseline.Cwd == "" || baseline.MessageID == "" {
+		return piEventBaseline{}, errors.New("incomplete pi event baseline")
+	}
+	if len(baseline.SessionID) > protocol.MaxPiNativeIDBytes || strings.ContainsAny(baseline.SessionID, "\x00\n\r\t /\\") {
+		return piEventBaseline{}, errors.New("invalid pi event baseline session")
+	}
+	if len(baseline.Cwd) > 4096 || !strings.HasPrefix(baseline.Cwd, "/") || strings.ContainsRune(baseline.Cwd, '\x00') {
+		return piEventBaseline{}, errors.New("invalid pi event baseline cwd")
+	}
+	if len(baseline.MessageID) > protocol.MaxPiChatMessageIDBytes || strings.ContainsAny(baseline.MessageID, "\x00\n\r\t /\\") {
+		return piEventBaseline{}, errors.New("invalid pi event baseline message")
+	}
+	return baseline, nil
+}
+
+func (r *PiRuntime) setSidecarEventSubscription(ctx context.Context, subscriptionID string, baseline piEventBaseline, subscribe bool) error {
+	params := map[string]string{"subscriptionId": subscriptionID}
+	if subscribe && baseline.MessageID != "" {
+		params["baselineSessionId"] = baseline.SessionID
+		params["baselineCwd"] = baseline.Cwd
+		params["baselineMessageId"] = baseline.MessageID
+	}
+	payload, err := json.Marshal(params)
 	if err != nil {
 		return err
 	}
@@ -2397,7 +2449,7 @@ func (r *PiRuntime) setSidecarEventSubscription(ctx context.Context, subscriptio
 	r.nextEventRequest++
 	requestSequence := r.nextEventRequest
 	r.mu.Unlock()
-	frame, err := r.writeRequest(ctx, fmt.Sprintf("event.%d", requestSequence), operation, params)
+	frame, err := r.writeRequest(ctx, fmt.Sprintf("event.%d", requestSequence), operation, payload)
 	if err != nil {
 		return err
 	}

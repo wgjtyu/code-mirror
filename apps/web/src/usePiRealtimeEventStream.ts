@@ -4,7 +4,7 @@ import { subscribePiSessionEvents } from "./piEventStream";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { isDefinitivePiApprovalError } from "./piApprovalErrors";
 import { parsePiChatReplacement, piChatEventGap, type PiChatReplacement } from "./piEvent";
-import { capturePiChatRequest, commitPiChatSnapshot, getPiChatCursor, getPiChatLastEventId, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
+import { capturePiChatRequest, commitPiChatSnapshot, getPiChatAnchor, getPiChatCursor, getPiChatLastEventId, hasPiChatMessage, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
 import { getSessionProjectInfo } from "./pending";
 import { acceptedPiPromptSubmission, isPiCompletionAfterFloor, isPiPromptSubmissionInFlight, piPromptGeneration, settlePiPromptSubmission } from "./piPromptTracking";
 import { type PendingPiApproval, useWebStore } from "./store";
@@ -99,6 +99,9 @@ export function usePiRealtimeEventStream({
     };
     const applyReplacement = (replacement: PiChatReplacement) => {
       if (!isCurrent() || !cursor) return false;
+      // 重放缓冲帧时同样校验基线；缺失时让调用方重新拉取。
+      if (replacement.type === "chat.delta" && replacement.baseMessageId
+          && !hasPiChatMessage(trustedUserId, trustedDeviceId, trustedSessionId, replacement.baseMessageId)) return false;
       if (replacement.eventId === undefined) {
         // 旧版 bridge：保持按 sequence 严格连续。
         if (replacement.epoch !== cursor.epoch || replacement.sequence !== cursor.sequence + 1) return false;
@@ -107,7 +110,9 @@ export function usePiRealtimeEventStream({
         if (replacement.epoch !== cursor.epoch || replacement.sequence < cursor.sequence) return false;
         if (lastEventId !== undefined && replacement.prevEventId !== lastEventId) return false;
       }
-      if (!commitPiChatSnapshot(trustedUserId, trustedDeviceId, trustedSessionId, replacement, { select: true })) {
+      // 空基线表示一次性追赶窗口，按整窗替换；有基线才按增量合并。
+      const append = replacement.type === "chat.delta" && Boolean(replacement.baseMessageId);
+      if (!commitPiChatSnapshot(trustedUserId, trustedDeviceId, trustedSessionId, replacement, { select: true, append })) {
           cursor = getPiChatCursor(trustedUserId, trustedDeviceId, trustedSessionId);
           if (cursor?.status) setSessionStatusRef.current(cursor.status);
           if (!cursor || cursor.epoch !== replacement.epoch || cursor.sequence < replacement.sequence) return false;
@@ -324,12 +329,14 @@ export function usePiRealtimeEventStream({
     const handleChatEvent = (data: string) => {
       if (!isCurrent()) return;
       const replacement = parsePiChatReplacement(data);
-      if (!replacement || replacement.sessionId !== trustedSessionId) {
+      if (!replacement) {
         cursor = undefined;
         snapshotQueued = true;
         void refreshAuthoritativeSnapshot();
         return;
       }
+      // 设备级订阅会收到其它会话的事件；只处理当前会话，避免无意义的整窗刷新。
+      if (replacement.sessionId !== trustedSessionId) return;
       const bytes = new TextEncoder().encode(data).byteLength;
       // 事件编号只在同一 epoch 内有意义；bridge 重启后从 1 重新计数。
       if (cursor?.epoch === replacement.epoch && replacement.eventId !== undefined && lastEventId !== undefined) {
@@ -346,6 +353,18 @@ export function usePiRealtimeEventStream({
           void refreshAuthoritativeSnapshot();
           return;
         }
+      }
+      // 增量基线不在本地缓存时无法安全合并，改为拉取权威历史。
+      if (replacement.type === "chat.delta" && replacement.baseMessageId
+          && !hasPiChatMessage(trustedUserId, trustedDeviceId, trustedSessionId, replacement.baseMessageId)) {
+        snapshotRequired = replacement;
+        invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
+        setRuntimeStatus(replacement.status);
+        cursor = undefined;
+        buffered = [];
+        bufferedBytes = 0;
+        void refreshAuthoritativeSnapshot();
+        return;
       }
       if (cursor?.epoch === replacement.epoch && replacement.sequence < cursor.sequence) return;
       if (cursor?.epoch === replacement.epoch && replacement.sequence === cursor.sequence && replacement.type === "chat.replaced") {
@@ -422,12 +441,18 @@ export function usePiRealtimeEventStream({
       setEventState("reconnecting");
       void refreshAuthoritativeSnapshot();
     };
+    const anchor = getPiChatAnchor(trustedUserId, trustedDeviceId, trustedSessionId);
+    const routing = useWebStore.getState().piRoutingBySessionKey[`${trustedDeviceId}:${trustedSessionId}`];
+    const baseline = anchor ? {
+      relay: { sessionId: trustedSessionId, messageId: anchor },
+      ...(routing ? { direct: { sessionId: routing.nativeId, cwd: routing.directory, messageId: anchor } } : {}),
+    } : undefined;
     const stream = subscribePiSessionEvents(trustedDeviceId, trustedSessionId, {
       onOpen: handleStreamOpen,
       onChat: handleChatEvent,
       onApproval: handleApprovalEvent,
       onError: handleStreamError,
-    });
+    }, baseline);
     return () => {
       cancelled = true;
       if (retryTimer !== undefined) clearTimeout(retryTimer);

@@ -552,16 +552,22 @@ func (u PiContextUsage) Validate() error {
 	return nil
 }
 
-// PiChatEvent is a bounded, full replacement of one session's text history.
-// Cursor identity is stable only for the lifetime of the sidecar process.
+// PiChatEvent 是某个会话的一次变更。chat.delta 只携带新增或变化的消
+// 息；chat.resync 不携带消息，要求客户端重新拉取。chat.replaced 仅为兼容
+// 旧版 bridge 的整窗替换。Cursor identity 只在 sidecar 进程生命周期内稳定。
 type PiChatEvent struct {
-	Type         string          `json:"type"`
-	SessionID    string          `json:"sessionId"`
-	Cwd          string          `json:"cwd,omitempty"`
-	Epoch        string          `json:"epoch"`
-	Sequence     uint64          `json:"sequence"`
-	Status       string          `json:"status"`
-	Messages     []PiChatMessage `json:"messages"`
+	Type      string          `json:"type"`
+	SessionID string          `json:"sessionId"`
+	Cwd       string          `json:"cwd,omitempty"`
+	Epoch     string          `json:"epoch"`
+	Sequence  uint64          `json:"sequence"`
+	Status    string          `json:"status"`
+	// BaseMessageID 是上一次已发送窗口的最后一条消息 id，仅用于 chat.delta。
+	BaseMessageID string `json:"baseMessageId,omitempty"`
+	// Messages 在 chat.delta 中是新增或内容变化的子集；在 chat.replaced 中是整窗。
+	Messages []PiChatMessage `json:"messages"`
+	// Removals 是本次增量删除的消息 id。
+	Removals     []string        `json:"removals,omitempty"`
 	ContextUsage *PiContextUsage `json:"contextUsage,omitempty"`
 	// EventID 在真正发送事件时递增；HTTP 读取不推进它。旧版 bridge 缺省为 0。
 	EventID uint64 `json:"eventId"`
@@ -569,8 +575,12 @@ type PiChatEvent struct {
 	PrevEventID uint64 `json:"prevEventId"`
 }
 
+func validPiChatMessageID(id string) bool {
+	return id != "" && len(id) <= MaxPiChatMessageIDBytes && !strings.ContainsAny(id, "\x00\n\r\t /\\")
+}
+
 func (e PiChatEvent) Validate() error {
-	if (e.Type != "chat.replaced" && e.Type != "chat.resync") || e.SessionID == "" || len(e.SessionID) > MaxPiNativeIDBytes || e.Sequence == 0 || (e.Status != "busy" && e.Status != "idle") || len(e.Messages) > MaxPiHistoryMessages {
+	if (e.Type != "chat.replaced" && e.Type != "chat.delta" && e.Type != "chat.resync") || e.SessionID == "" || len(e.SessionID) > MaxPiNativeIDBytes || e.Sequence == 0 || (e.Status != "busy" && e.Status != "idle") || len(e.Messages) > MaxPiHistoryMessages || len(e.Removals) > MaxPiHistoryMessages {
 		return fmt.Errorf("invalid pi chat event")
 	}
 	if e.Cwd != "" && (len(e.Cwd) > MaxPiApprovalIndexCWDBytes || !utf8.ValidString(e.Cwd) || strings.ContainsRune(e.Cwd, '\x00') || !isCleanWirePath(e.Cwd)) {
@@ -579,8 +589,18 @@ func (e PiChatEvent) Validate() error {
 	if err := (PiChatCursor{Epoch: e.Epoch, Sequence: e.Sequence}).Validate(); err != nil {
 		return err
 	}
-	if e.Type == "chat.resync" && len(e.Messages) != 0 {
+	if e.Type == "chat.resync" && (len(e.Messages) != 0 || len(e.Removals) != 0) {
 		return fmt.Errorf("invalid pi chat resync event")
+	}
+	if e.BaseMessageID != "" && !validPiChatMessageID(e.BaseMessageID) {
+		return fmt.Errorf("invalid pi chat base message id")
+	}
+	removals := make(map[string]bool, len(e.Removals))
+	for _, id := range e.Removals {
+		if !validPiChatMessageID(id) || removals[id] {
+			return fmt.Errorf("invalid pi chat removal id")
+		}
+		removals[id] = true
 	}
 	// EventID 为 0 表示旧版 bridge 未提供事件编号。新事件必须严格递增。
 	if e.EventID == 0 && e.PrevEventID != 0 {

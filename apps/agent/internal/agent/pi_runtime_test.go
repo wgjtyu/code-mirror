@@ -2924,3 +2924,23 @@ func TestCodingAgentChatHistoryParamsIncludeOptionalAnchor(t *testing.T) {
 		t.Fatalf("anchor history params = %s err=%v", anchor, err)
 	}
 }
+
+func TestPiEventBaselineFromQuery(t *testing.T) {
+	baseline, err := piEventBaselineFromQuery("baselineSessionId=native_1&baselineCwd=%2Fwork%2Fproj&baselineMessageId=pim_abc")
+	if err != nil || baseline.SessionID != "native_1" || baseline.Cwd != "/work/proj" || baseline.MessageID != "pim_abc" {
+		t.Fatalf("baseline = %+v err=%v", baseline, err)
+	}
+	if empty, err := piEventBaselineFromQuery(""); err != nil || empty.MessageID != "" {
+		t.Fatalf("empty baseline = %+v err=%v", empty, err)
+	}
+	for name, query := range map[string]string{
+		"incomplete":   "baselineSessionId=native_1&baselineCwd=%2Fwork",
+		"bad id":       "baselineSessionId=native_1&baselineCwd=%2Fwork&baselineMessageId=bad%20id",
+		"relative cwd": "baselineSessionId=native_1&baselineCwd=work&baselineMessageId=pim_abc",
+		"bad session":  "baselineSessionId=bad%2Fsession&baselineCwd=%2Fwork&baselineMessageId=pim_abc",
+	} {
+		if _, err := piEventBaselineFromQuery(query); err == nil {
+			t.Fatalf("%s: invalid baseline accepted", name)
+		}
+	}
+}

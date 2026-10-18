@@ -271,6 +271,24 @@ interface ChatSnapshot {
     contextUsage: PiContextUsageSnapshot | null
     anchorFound: boolean
     truncated: boolean
+    // 原始可见窗口的起点与源记录数，只供增量事件使用，不上线。
+    sourceOffset: number
+    sourceLength: number
+}
+
+interface ChatDeltaState {
+    ids: string[]
+    hashes: Map<string, string>
+    lastId: string
+    sourceLength: number
+}
+
+interface ChatDelta {
+    resync: boolean
+    baseMessageId?: string
+    messages: PiChatMessage[]
+    removals: string[]
+    nextState: ChatDeltaState
 }
 
 // PiContextUsageSnapshot is the public context-usage shape. tokens is null when
@@ -1423,7 +1441,7 @@ export class SidecarSessionCatalog {
                 }
             }
         }
-        return { messages: result, status, sequence, contextUsage, anchorFound, truncated }
+        return { messages: result, status, sequence, contextUsage, anchorFound, truncated, sourceOffset, sourceLength: source.length }
     }
 
     // attachGenerationSpeed 把输出 token 数与速度附到最新一条助手消息。
@@ -2206,6 +2224,10 @@ export class PiBridge {
     }>()
     // 事件编号只在真正发送事件时递增；HTTP 读取不推进它，因此不会造成假漏检。
     private readonly chatEventIDs = new Map<string, number>()
+    // 每个会话上一次已发送的消息 id、内容哈希和源记录数；用于计算事件增量。
+    private readonly chatDeltaStates = new Map<string, ChatDeltaState>()
+    // 订阅者提供的一次性基线，按会话保存，使用一次后删除。
+    private readonly pendingChatBaselines = new Map<string, string>()
   private readonly eventSubscriptions = new Set<string>()
   private readonly sessionEventGenerations = new Map<string, number>()
   private readonly closedSessions = new Set<string>()
@@ -2307,7 +2329,6 @@ export class PiBridge {
           const key = activeKey(this.catalog.activeEntry(cwd, sessionId)?.cwd || cwd, sessionId)
           this.sessionEventGenerations.set(key, (this.sessionEventGenerations.get(key) || 0) + 1)
           this.closedSessions.add(key)
-            this.chatEventIDs.delete(key)
             clearTimeout(this.pendingChatUpdates.get(key)?.timer)
             this.pendingChatUpdates.delete(key)
           let result: { ok: true; sessionId: string }
@@ -2320,6 +2341,10 @@ export class PiBridge {
             this.queueStatusIndexReplacement()
             throw err
           }
+          // 关闭失败时会话仍存活，增量状态必须保留；只有成功后才清理。
+          this.chatEventIDs.delete(key)
+          this.chatDeltaStates.delete(key)
+          this.pendingChatBaselines.delete(key)
           this.queueStatusIndexReplacement()
           return { status: 200, ok: true, body: result }
         }
@@ -2345,9 +2370,16 @@ export class PiBridge {
           // 先读事件基线再取快照：若期间有新事件，客户端的 prevEventId 会不一致，
           // 从而触发一次增量修复，而不是静默跳过。
           const eventId = this.chatEventIDs.get(activeKey(cwd, sessionId)) ?? 0
-          const { sequence, ...history } = await this.catalog.chatHistory({ sessionId, cwd, signal, ...(afterMessageId ? { afterMessageId } : {}) })
+          const snapshot = await this.catalog.chatHistory({ sessionId, cwd, signal, ...(afterMessageId ? { afterMessageId } : {}) })
             this.queueStatusIndexReplacement()
-          return { status: 200, ok: true, body: { ...history, cursor: { epoch: this.eventEpoch, sequence }, eventId } }
+          return {
+            status: 200, ok: true,
+            body: {
+              messages: snapshot.messages, status: snapshot.status, contextUsage: snapshot.contextUsage,
+              anchorFound: snapshot.anchorFound, truncated: snapshot.truncated,
+              cursor: { epoch: this.eventEpoch, sequence: snapshot.sequence }, eventId,
+            },
+          }
         }
         case 'chat.prompt': {
           const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
@@ -2432,6 +2464,19 @@ export class PiBridge {
           if (!/^[A-Za-z0-9._:-]{1,128}$/.test(subscriptionId)) {
             return { status: 400, ok: false, body: { error: 'valid subscriptionId is required' } }
           }
+          const baselineMessageId = typeof params.baselineMessageId === 'string' ? params.baselineMessageId : ''
+          const baselineSessionId = typeof params.baselineSessionId === 'string' ? params.baselineSessionId : ''
+          const baselineCwd = typeof params.baselineCwd === 'string' ? params.baselineCwd : ''
+          if (baselineMessageId || baselineSessionId || baselineCwd) {
+            if (!baselineMessageId || !baselineSessionId || !baselineCwd
+              || !/^[A-Za-z0-9_-]{1,128}$/.test(baselineMessageId)
+              || !baselineCwd.startsWith('/') || baselineCwd.length > 4096
+              || baselineSessionId.length > 256 || /[\x00\n\r\t /\\]/.test(baselineSessionId)) {
+              return { status: 400, ok: false, body: { error: 'invalid chat baseline' } }
+            }
+            // 订阅者提供的一次性基线；下一次增量使用后丢弃。
+            this.pendingChatBaselines.set(activeKey(baselineCwd, baselineSessionId), baselineMessageId)
+          }
           const startPolling = this.eventSubscriptions.size === 0
           this.eventSubscriptions.add(subscriptionId)
           if (startPolling) this.startExternalSessionPoll()
@@ -2446,6 +2491,7 @@ export class PiBridge {
           this.eventSubscriptions.delete(subscriptionId)
           if (this.eventSubscriptions.size === 0) {
               this.stopExternalSessionPoll()
+              this.pendingChatBaselines.clear()
               for (const pending of this.pendingChatUpdates.values()) clearTimeout(pending.timer)
               this.pendingChatUpdates.clear()
           }
@@ -2495,16 +2541,32 @@ export class PiBridge {
             if (!current()) return
             update.dirty = false
             try {
-                const { messages, status, sequence, contextUsage } = await this.catalog.chatHistory({ sessionId, cwd })
-                const baseBody = { sessionId, cwd, epoch: this.eventEpoch, sequence, status, contextUsage }
-                let body: Record<string, unknown> = { type: 'chat.replaced', ...baseBody, messages }
-                // 预留 64 字节给 eventId/prevEventId，避免加重后越过 256 KiB 上限。
-                if (Buffer.byteLength(JSON.stringify({ kind: 'event', event: 'pi', body }), 'utf8') > (256 << 10) - 64) {
+                const snapshot = await this.catalog.chatHistory({ sessionId, cwd })
+                const delta = this.computeChatDelta(key, snapshot)
+                const baseBody = {
+                    sessionId, cwd, epoch: this.eventEpoch, sequence: snapshot.sequence,
+                    status: snapshot.status, contextUsage: snapshot.contextUsage,
+                }
+                let body: Record<string, unknown>
+                if (delta.resync) {
+                    body = { type: 'chat.resync', ...baseBody, messages: [] }
+                } else {
+                    body = {
+                        type: 'chat.delta', ...baseBody,
+                        ...(delta.baseMessageId ? { baseMessageId: delta.baseMessageId } : {}),
+                        messages: delta.messages, removals: delta.removals,
+                    }
+                }
+                // 安全上限：增量过大时退回 resync，让客户端按本地锚点重取。
+                // 预留 64 字节给 eventId/prevEventId。
+                if (body.type === 'chat.delta' && Buffer.byteLength(JSON.stringify({ kind: 'event', event: 'pi', body }), 'utf8') > (256 << 10) - 64) {
                     body = { type: 'chat.resync', ...baseBody, messages: [] }
                 }
                 if (!current()) return
                 // 只有真正写入时才消耗事件编号，避免制造假漏检。
                 await this.writeEvent({ kind: 'event', event: 'pi', body: { ...body, ...this.nextChatEventIDs(key) } })
+                // 写入成功后才推进已发送状态；失败时下一帧会重发本次变化。
+                this.commitChatDelta(key, delta.nextState)
             } catch {
                 if (!current()) return
                 // The resync invalidates every update observed before this
@@ -2525,6 +2587,60 @@ export class PiBridge {
             if (update.dirty) this.queueChatReplacement(sessionId, cwd, update.status, update.status === 'idle')
             else this.pendingChatUpdates.delete(key)
         })
+    }
+
+    // computeChatDelta 对比上一次成功发送的窗口，产出新增、变化和删除的消息。
+    // 订阅基线只在第一次使用；锚点找不到或窗口大幅变化时退回 resync。
+    private computeChatDelta(key: string, snapshot: ChatSnapshot): ChatDelta {
+        const hashes = new Map<string, string>()
+        for (const message of snapshot.messages) {
+            hashes.set(message.id, createHash('sha256').update(JSON.stringify(message)).digest('base64url'))
+        }
+        const nextState: ChatDeltaState = {
+            ids: snapshot.messages.map((message) => message.id),
+            hashes,
+            lastId: snapshot.messages.at(-1)?.id ?? '',
+            sourceLength: snapshot.sourceLength,
+        }
+        const baseline = this.pendingChatBaselines.get(key)
+        if (baseline) {
+            const index = snapshot.messages.findIndex((message) => message.id === baseline)
+            if (index < 0) return { resync: true, messages: [], removals: [], nextState }
+            const delta = snapshot.messages.slice(index)
+            if (delta.length > MAX_CHAT_HISTORY_DELTA_MESSAGES) {
+                return { resync: true, messages: [], removals: [], nextState }
+            }
+            return { resync: false, baseMessageId: baseline, messages: delta, removals: [], nextState }
+        }
+        const previous = this.chatDeltaStates.get(key)
+        // 没有上次状态时，用空基线发送一次性追赶窗口；客户端按整窗替换处理。
+        if (!previous) {
+            if (snapshot.messages.length === 0 || snapshot.messages.length > MAX_CHAT_HISTORY_DELTA_MESSAGES) {
+                return { resync: true, messages: [], removals: [], nextState }
+            }
+            return { resync: false, baseMessageId: '', messages: snapshot.messages, removals: [], nextState }
+        }
+        // 源记录变少表示会话被压缩或重写，无法安全计算增量。
+        if (previous.sourceLength > snapshot.sourceLength) {
+            return { resync: true, messages: [], removals: [], nextState }
+        }
+        const changed: PiChatMessage[] = []
+        for (const message of snapshot.messages) {
+            if (previous.hashes.get(message.id) !== hashes.get(message.id)) changed.push(message)
+        }
+        // 窗口向前滑动时，旧消息只是移出窗口，不是被删除；只有完整窗口才算 removals。
+        const removals = snapshot.sourceOffset === 0
+            ? previous.ids.filter((id) => !hashes.has(id))
+            : []
+        if (changed.length > MAX_CHAT_HISTORY_DELTA_MESSAGES) {
+            return { resync: true, messages: [], removals: [], nextState }
+        }
+        return { resync: false, baseMessageId: previous.lastId, messages: changed, removals, nextState }
+    }
+
+    private commitChatDelta(key: string, nextState: ChatDeltaState): void {
+        this.pendingChatBaselines.delete(key)
+        this.chatDeltaStates.set(key, nextState)
     }
 
     private nextChatEventIDs(key: string): { eventId: number; prevEventId: number } {

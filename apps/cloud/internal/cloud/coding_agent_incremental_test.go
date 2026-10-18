@@ -132,3 +132,31 @@ func TestBuildAgentCommandChatHistoryAnchor(t *testing.T) {
 		t.Fatal("invalid anchor accepted")
 	}
 }
+
+func TestPiEventBaselineFromRequest(t *testing.T) {
+	meta := &piSessionRow{ID: "pis_1", NativeID: "native_1", Cwd: "/work/proj"}
+	request := httptest.NewRequest(http.MethodGet, "/?sessionId=pis_1&baselineSessionId=pis_1&baselineMessageId=pim_abc", nil)
+	baseline, err := piEventBaselineFromRequest(request, meta)
+	if err != nil || baseline.SessionID != "native_1" || baseline.Cwd != "/work/proj" || baseline.MessageID != "pim_abc" {
+		t.Fatalf("baseline = %+v err=%v", baseline, err)
+	}
+	request = httptest.NewRequest(http.MethodGet, "/?sessionId=pis_1&baselineSessionId=pis_2&baselineMessageId=pim_abc", nil)
+	if _, err := piEventBaselineFromRequest(request, meta); err == nil {
+		t.Fatal("mismatched baseline session accepted")
+	}
+	request = httptest.NewRequest(http.MethodGet, "/?sessionId=pis_1&baselineMessageId=bad%20id", nil)
+	if _, err := piEventBaselineFromRequest(request, meta); err == nil {
+		t.Fatal("invalid baseline message accepted")
+	}
+}
+
+func TestSinglePiEventSessionIDAllowsBaseline(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/?sessionId=pis_1&baselineSessionId=pis_1&baselineMessageId=pim_abc", nil)
+	if sessionID, ok := singlePiEventSessionID(request); !ok || sessionID != "pis_1" {
+		t.Fatalf("baseline query rejected: %q %t", sessionID, ok)
+	}
+	request = httptest.NewRequest(http.MethodGet, "/?sessionId=pis_1&extra=1", nil)
+	if _, ok := singlePiEventSessionID(request); ok {
+		t.Fatal("unexpected query key accepted")
+	}
+}

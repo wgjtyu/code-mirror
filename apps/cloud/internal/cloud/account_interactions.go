@@ -1124,7 +1124,7 @@ func (s *Server) writeAccountPiSessionActivity(w http.ResponseWriter, user User,
 	}
 	for key := range fields {
 		switch key {
-		case "type", "sessionId", "cwd", "epoch", "sequence", "status", "messages", "contextUsage", "eventId", "prevEventId":
+		case "type", "sessionId", "cwd", "epoch", "sequence", "status", "messages", "removals", "baseMessageId", "contextUsage", "eventId", "prevEventId":
 		default:
 			return false
 		}
@@ -1135,7 +1135,7 @@ func (s *Server) writeAccountPiSessionActivity(w http.ResponseWriter, user User,
 	if event.Cwd == "" {
 		event.Cwd = envelope.ProjectPath
 	}
-	if event.Validate() != nil || strings.ContainsAny(event.SessionID, "\x00\n\r\t /\\") || (event.Type == "chat.replaced" && event.Messages == nil) {
+	if event.Validate() != nil || strings.ContainsAny(event.SessionID, "\x00\n\r\t /\\") || ((event.Type == "chat.replaced" || event.Type == "chat.delta") && event.Messages == nil) {
 		return false
 	}
 	messageIDs := make(map[string]bool, len(event.Messages))

@@ -494,7 +494,8 @@ func (p *directPeer) subscribe(control protocol.DirectControlMessage) {
 		return
 	}
 	// The lease-scoped ID is internal. Browser project metadata is never forwarded.
-	if err := p.manager.Backend.SubscribeDirectEvents(eventCtx, protocol.Envelope{ID: "direct:" + p.leaseID, Type: protocol.MessageTypeRequest, Target: control.Target, Method: http.MethodGet, Path: "/event", SubscriptionID: "direct:" + p.leaseID}, p.enqueueEventFor(control.Target)); err != nil {
+	// 订阅者可带一次性增量基线；Query 由 /event 处理器校验。
+	if err := p.manager.Backend.SubscribeDirectEvents(eventCtx, protocol.Envelope{ID: "direct:" + p.leaseID, Type: protocol.MessageTypeRequest, Target: control.Target, Method: http.MethodGet, Path: "/event", Query: control.Query, SubscriptionID: "direct:" + p.leaseID}, p.enqueueEventFor(control.Target)); err != nil {
 		if _, cancel := p.dropSubscription(control.SubscriptionID); cancel != nil {
 			cancel()
 		}

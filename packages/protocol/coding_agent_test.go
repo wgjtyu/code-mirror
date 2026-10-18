@@ -367,6 +367,33 @@ func TestPiChatCursorAndEventValidate(t *testing.T) {
 		t.Fatal("prev event id without event id accepted")
 	}
 	event.EventID, event.PrevEventID = 0, 0
+	event.Type = "chat.delta"
+	event.BaseMessageID = "pim_base"
+	event.Removals = []string{"pim_removed"}
+	if err := event.Validate(); err != nil {
+		t.Fatalf("valid chat delta rejected: %v", err)
+	}
+	event.Removals = []string{"pim_removed", "pim_removed"}
+	if err := event.Validate(); err == nil {
+		t.Fatal("duplicate removal accepted")
+	}
+	event.Removals = []string{"bad id"}
+	if err := event.Validate(); err == nil {
+		t.Fatal("invalid removal id accepted")
+	}
+	event.Removals = nil
+	event.BaseMessageID = "bad id"
+	if err := event.Validate(); err == nil {
+		t.Fatal("invalid base message id accepted")
+	}
+	event.BaseMessageID = ""
+	event.Type = "chat.resync"
+	event.Removals = []string{"pim_removed"}
+	if err := event.Validate(); err == nil {
+		t.Fatal("resync with removals accepted")
+	}
+	event.Removals = nil
+	event.Type = "chat.replaced"
 	event.Status = "unknown"
 	if err := event.Validate(); err == nil {
 		t.Fatal("invalid event status accepted")

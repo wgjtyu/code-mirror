@@ -2,8 +2,10 @@ package cloud
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"code-mirror/packages/protocol"
@@ -34,6 +36,11 @@ func (s *Server) handleDevicePiEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	if !protocol.SupportsPi(s.devices.backendKind(deviceID)) {
 		writeError(w, http.StatusForbidden, "unsupported_backend", "Pi events are not supported by this device")
+		return
+	}
+	baseline, baselineErr := piEventBaselineFromRequest(r, meta)
+	if baselineErr != nil {
+		writeError(w, http.StatusBadRequest, "invalid_params", baselineErr.Error())
 		return
 	}
 	// presence 登记（ADR-0099）：连接打开期间该用户在此设备上算「在看」。
@@ -84,7 +91,7 @@ func (s *Server) handleDevicePiEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		nextEvents, nextRelease, err := s.piEventBridges.subscribe(r.Context(), deviceID, tunnel, s.events)
+		nextEvents, nextRelease, err := s.piEventBridges.subscribeWithBaseline(r.Context(), deviceID, tunnel, s.events, baseline)
 		if err != nil {
 			writePiSSE(w, "event_subscribe_failed", map[string]string{"message": "Pi event subscription failed"})
 			flusher.Flush()
@@ -151,12 +158,36 @@ func (s *Server) handleDevicePiEvents(w http.ResponseWriter, r *http.Request) {
 
 func singlePiEventSessionID(r *http.Request) (string, bool) {
 	query := r.URL.Query()
-	values := query["sessionId"]
-	returnValue := ""
-	if len(values) == 1 {
-		returnValue = values[0]
+	allowed := map[string]bool{
+		"sessionId": true, "baselineSessionId": true, "baselineCwd": true, "baselineMessageId": true,
 	}
-	return returnValue, len(query) == 1 && len(values) == 1 && isPiSessionID(returnValue)
+	for key, values := range query {
+		if !allowed[key] || len(values) != 1 {
+			return "", false
+		}
+	}
+	values := query["sessionId"]
+	if len(values) != 1 || !isPiSessionID(values[0]) {
+		return "", false
+	}
+	return values[0], true
+}
+
+// piEventBaselineFromRequest 把公开会话的增量基线换成 native 会话 id 与 cwd。
+// 会话身份和 cwd 都以服务端查询到的 meta 为准，客户端提供的 cwd 被忽略。
+func piEventBaselineFromRequest(r *http.Request, meta *piSessionRow) (piEventBaseline, error) {
+	query := r.URL.Query()
+	messageID := query.Get("baselineMessageId")
+	if messageID == "" {
+		return piEventBaseline{}, nil
+	}
+	if len(messageID) > protocol.MaxPiChatMessageIDBytes || strings.ContainsAny(messageID, "\x00\n\r\t /\\") {
+		return piEventBaseline{}, errors.New("invalid baseline message id")
+	}
+	if sessionID := query.Get("baselineSessionId"); sessionID != "" && sessionID != meta.ID {
+		return piEventBaseline{}, errors.New("baseline session mismatch")
+	}
+	return piEventBaseline{SessionID: meta.NativeID, Cwd: meta.Cwd, MessageID: messageID}, nil
 }
 
 func (s *Server) canonicalPiEvent(meta *piSessionRow, envelope protocol.Envelope) (protocol.PiChatEvent, bool) {

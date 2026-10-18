@@ -439,7 +439,7 @@ test('real SDK bridge reloads and emits externally appended session messages', a
     const event = await nextMatching((frame) => frame.kind === 'event' && frame.event === 'pi')
     assert.equal(event.kind, 'event')
     assert.equal(event.event, 'pi')
-    assert.equal(event.body.type, 'chat.replaced')
+    assert.equal(event.body.type, 'chat.delta')
     assert.equal(event.body.sessionId, nativeId)
     assert.deepEqual(event.body.messages.map((message: { text: string }) => message.text), [
       'initial message', 'initial reply', 'external message', 'external reply',

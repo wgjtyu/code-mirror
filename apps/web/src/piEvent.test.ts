@@ -179,6 +179,17 @@ describe("Pi chat events", () => {
     expect(parsePiChatReplacement(withIds({ eventId: 0, prevEventId: 0 }))).toBeNull();
   });
 
+  it("parses chat deltas with base ids and removals", () => {
+    const body = { type: "chat.delta", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 2, status: "idle", baseMessageId: "pim_base", messages: [], removals: ["pim_gone"] };
+    const parsed = parsePiChatReplacement(JSON.stringify({ body }));
+    expect(parsed?.type).toBe("chat.delta");
+    expect(parsed?.baseMessageId).toBe("pim_base");
+    expect(parsed?.removals).toEqual(["pim_gone"]);
+    expect(parsePiChatReplacement(JSON.stringify({ body: { ...body, removals: ["pim_gone", "pim_gone"] } }))).toBeNull();
+    expect(parsePiChatReplacement(JSON.stringify({ body: { ...body, type: "chat.resync" } }))).toBeNull();
+    expect(parsePiChatReplacement(JSON.stringify({ body: { ...body, baseMessageId: "bad id" } }))).toBeNull();
+  });
+
   it("detects missing chat events only when ids are present", () => {
     const base = { type: "chat.replaced" as const, sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 3, status: "idle" as const, messages: [], contextUsage: null };
     expect(piChatEventGap(4, { ...base, eventId: 5, prevEventId: 4 })).toBe(false);

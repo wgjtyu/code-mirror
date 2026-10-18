@@ -81,13 +81,15 @@ class FakeSDKSession {
 }
 
 interface ChatEvent {
-    type: 'chat.replaced' | 'chat.resync'
+    type: 'chat.delta' | 'chat.replaced' | 'chat.resync'
     sessionId: string
     cwd: string
     epoch: string
     sequence: number
     status: 'busy' | 'idle'
+    baseMessageId?: string
     messages: PiChatMessage[]
+    removals?: string[]
     contextUsage: { tokens: number | null; contextWindow: number } | null
     eventId: number
     prevEventId: number
@@ -122,12 +124,29 @@ async function liveBridge(t: TestContext, options: { sessionFile?: string; onFra
     await history()
     await bridge.handle('chat.subscribe', { subscriptionId: 'live' })
     const events = () => frames.filter((frame) => frame.kind === 'event' && frame.event === 'pi').map((frame) => (frame as { body: ChatEvent }).body)
+    // 事件是增量；测试用合并视图模拟网页缓存。
+    const view = () => {
+        const merged: PiChatMessage[] = []
+        for (const event of events()) {
+            if (event.type === 'chat.resync') { merged.length = 0; continue }
+            const removals = new Set(event.removals ?? [])
+            for (let index = merged.length - 1; index >= 0; index--) {
+                if (removals.has(merged[index].id)) merged.splice(index, 1)
+            }
+            for (const message of event.messages) {
+                const at = merged.findIndex((item) => item.id === message.id)
+                if (at >= 0) merged[at] = message
+                else merged.push(message)
+            }
+        }
+        return merged
+    }
     const prompt = async () => assert.equal((await bridge.handle('chat.prompt', { ...ref, prompt: 'hello' })).ok, true)
-    return { bridge, catalog, runtimes, frames, history, events, prompt }
+    return { bridge, catalog, runtimes, frames, history, events, view, prompt }
 }
 
 test('SidecarBridge fake SDK publishes coalesced partials before settlement and flushes final content', async (t) => {
-    const { catalog, runtimes, history, events, prompt } = await liveBridge(t)
+    const { catalog, runtimes, history, events, prompt , view} = await liveBridge(t)
     const sdk = runtimes[0]
     await history()
     await history()
@@ -142,7 +161,7 @@ test('SidecarBridge fake SDK publishes coalesced partials before settlement and 
     catalog.chatHistory = async (params) => { snapshots++; return original(params) }
     for (let index = 0; index < 1000; index++) sdk.partial(`partial ${index}`)
     assert.equal(snapshots, 0, 'tokens must not each enqueue a snapshot')
-    await waitFor(() => events().at(-1)?.messages.at(-1)?.text === 'partial 999')
+    await waitFor(() => view().at(-1)?.text === 'partial 999')
     assert.equal(events().at(-1)?.status, 'busy')
     assert.ok(entry.chatRun, 'partial must arrive while prompt is unresolved')
     assert.equal(snapshots, 1)
@@ -153,10 +172,10 @@ test('SidecarBridge fake SDK publishes coalesced partials before settlement and 
     sdk.finish('final answer')
     await waitFor(() => events().at(-1)?.status === 'idle')
     const final = events().at(-1)!
-    assert.equal(final.messages.at(-1)?.text, 'final answer')
-    assert.equal(final.messages.filter((message) => message.role === 'assistant').length, 1)
+    assert.equal(view().at(-1)?.text, 'final answer')
+    assert.equal(view().filter((message) => message.role === 'assistant').length, 1)
     const restored = await history()
-    assert.deepEqual(restored.messages, final.messages)
+    assert.deepEqual(restored.messages, view())
     assert.deepEqual(restored.cursor, { epoch: final.epoch, sequence: final.sequence })
     assert.equal((await catalog.listSessions(ref.cwd))[0].messageCount, 2)
     assert.equal(sdk.subscriptions, 1)
@@ -164,20 +183,20 @@ test('SidecarBridge fake SDK publishes coalesced partials before settlement and 
 })
 
 test('SidecarBridge reports measured output token speed for the latest generation', async (t) => {
-    const { runtimes, history, events, prompt } = await liveBridge(t)
+    const { runtimes, history, events, prompt , view} = await liveBridge(t)
     await history()
     const startedAt = Date.now() - 2000
     await prompt()
     const sdk = runtimes[0]
     sdk.partial('streaming answer', { timestamp: startedAt, usage: { output: 100 } })
-    await waitFor(() => events().at(-1)?.messages.at(-1)?.outputTokens === 100)
-    const live = events().at(-1)!.messages.at(-1)!
+    await waitFor(() => view().at(-1)?.outputTokens === 100)
+    const live = view().at(-1)!
     assert.equal(live.outputTokens, 100)
     assert.ok((live.outputTokensPerSecond ?? 0) > 0, 'streaming speed must be measured')
     sdk.partial('final answer', { timestamp: startedAt, usage: { output: 120 } })
     sdk.finish()
     await waitFor(() => events().at(-1)?.status === 'idle')
-    const final = events().at(-1)!.messages.at(-1)!
+    const final = view().at(-1)!
     assert.equal(final.outputTokens, 120)
     assert.ok((final.outputTokensPerSecond ?? 0) > 0, 'completed speed must be measured')
     // HTTP history reads repair from the same snapshot and keep the metric.
@@ -185,22 +204,22 @@ test('SidecarBridge reports measured output token speed for the latest generatio
 })
 
 test('SidecarBridge surfaces failed assistant responses with bounded error text', async (t) => {
-    const { runtimes, history, events, prompt } = await liveBridge(t)
+    const { runtimes, history, events, prompt , view} = await liveBridge(t)
     await history()
     await prompt()
     const sdk = runtimes[0]
     sdk.emit('message_end', { role: 'assistant', content: [], timestamp: Date.now() - 1000, stopReason: 'error', errorMessage: 'Provider error 500 at /work/proj/router' })
     sdk.finish()
     await waitFor(() => events().at(-1)?.status === 'idle')
-    const failed = events().at(-1)!.messages.at(-1)!
+    const failed = view().at(-1)!
     assert.deepEqual(failed.error, { reason: 'error', message: 'Provider error 500 at ./router' })
-    assert.doesNotMatch(JSON.stringify(events().at(-1)!.messages), /\/work\/proj/)
+    assert.doesNotMatch(JSON.stringify(view()), /\/work\/proj/)
     assert.deepEqual((await history()).messages.at(-1)?.error, failed.error)
 })
 
 for (const phase of ['initial', 'final'] as const) {
     test(`SidecarBridge fake SDK ${phase} snapshot failure emits resync without another SDK event`, async (t) => {
-        const { catalog, runtimes, history, events, prompt } = await liveBridge(t)
+        const { catalog, runtimes, history, events, prompt , view} = await liveBridge(t)
         const original = catalog.chatHistory.bind(catalog)
         let fail = phase === 'initial'
         catalog.chatHistory = async (params) => {
@@ -228,7 +247,7 @@ for (const phase of ['initial', 'final'] as const) {
 }
 
 test('SidecarBridge retains updates that arrive during a failed snapshot', async (t) => {
-    const { catalog, runtimes, events, history, prompt } = await liveBridge(t)
+    const { catalog, runtimes, events, history, prompt , view} = await liveBridge(t)
     await prompt()
     await waitFor(() => events().length > 0)
     const original = catalog.chatHistory.bind(catalog)
@@ -256,7 +275,7 @@ test('SidecarBridge retains updates that arrive during a failed snapshot', async
 })
 
 test('SidecarBridge fake SDK history cursor belongs to captured content, not queued final work', async (t) => {
-    const { catalog, runtimes, history, events, prompt } = await liveBridge(t)
+    const { catalog, runtimes, history, events, prompt , view} = await liveBridge(t)
     await prompt()
     await waitFor(() => events().length > 0)
     const original = catalog.chatHistory.bind(catalog)
@@ -281,13 +300,13 @@ test('SidecarBridge fake SDK history cursor belongs to captured content, not que
     const final = events().at(-1)!
     assert.equal(old.status, 'busy')
     assert.ok(old.cursor.sequence < final.sequence)
-    assert.notDeepEqual(old.messages, final.messages)
+    assert.notDeepEqual(old.messages, view())
     const current = await history()
     assert.equal(current.cursor.sequence, final.sequence)
 })
 
 test('SidecarBridge fake SDK coalesces updates behind a blocked snapshot and retains final flush', async (t) => {
-    const { catalog, runtimes, events, prompt } = await liveBridge(t)
+    const { catalog, runtimes, events, prompt , view} = await liveBridge(t)
     const original = catalog.chatHistory.bind(catalog)
     let release!: () => void
     let calls = 0
@@ -306,14 +325,14 @@ test('SidecarBridge fake SDK coalesces updates behind a blocked snapshot and ret
     assert.equal(blockedCalls, 1)
     await waitFor(() => events().at(-1)?.status === 'idle')
     assert.equal(calls, 2)
-    assert.equal(events().at(-1)?.messages.at(-1)?.text, 'final behind blocked snapshot')
+    assert.equal(view().at(-1)?.text, 'final behind blocked snapshot')
 })
 
 test('SidecarBridge fake SDK cancellation, close, replacement and disposal suppress obsolete listeners', async (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-pi-live-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     const file = join(dir, 'session.jsonl')
-    const { bridge, catalog, runtimes, history, events, prompt, frames } = await liveBridge(t, { sessionFile: file })
+    const { bridge, catalog, runtimes, history, events, prompt, frames , view} = await liveBridge(t, { sessionFile: file })
     await prompt()
     const first = runtimes[0]
     first.partial('cancel me')
@@ -361,12 +380,12 @@ test('SidecarBridge fake SDK cancellation, close, replacement and disposal suppr
 })
 
 test('SidecarBridge fake SDK cancel flushes aborted content and ignores later idle events', async (t) => {
-    const { bridge, runtimes, history, events, prompt } = await liveBridge(t)
+    const { bridge, runtimes, history, events, prompt , view} = await liveBridge(t)
     await prompt()
     runtimes[0].partial('aborted partial')
     await bridge.handle('chat.cancel', ref)
     await waitFor(() => events().at(-1)?.status === 'idle')
-    assert.equal(events().at(-1)?.messages.at(-1)?.text, 'aborted partial')
+    assert.equal(view().at(-1)?.text, 'aborted partial')
     const before = events().length
     runtimes[0].partial('late idle partial')
     await delay(CHAT_UPDATE_THROTTLE_MS * 2)
@@ -375,7 +394,7 @@ test('SidecarBridge fake SDK cancel flushes aborted content and ignores later id
 })
 
 test('SidecarBridge fake SDK unsubscribe cancels pending work without rebinding the runtime', async (t) => {
-    const { bridge, runtimes, history, events, prompt } = await liveBridge(t)
+    const { bridge, runtimes, history, events, prompt , view} = await liveBridge(t)
     await prompt()
     await waitFor(() => events().length > 0)
     runtimes[0].partial('pending unsubscribe')
@@ -391,10 +410,10 @@ test('SidecarBridge fake SDK unsubscribe cancels pending work without rebinding 
 
 test('SidecarBridge fake SDK final write failure attempts a sanitized resync', async (t) => {
     let failed = false
-    const { runtimes, events, prompt, history } = await liveBridge(t, { onFrame: (frame) => {
+    const { runtimes, events, prompt, history , view} = await liveBridge(t, { onFrame: (frame) => {
         if (frame.kind !== 'event' || frame.event !== 'pi') return
         const body = frame.body as ChatEvent
-        if (body.type === 'chat.replaced' && body.status === 'idle' && !failed) {
+        if (body.type === 'chat.delta' && body.status === 'idle' && !failed) {
             failed = true
             throw new Error('PRIVATE WRITE FAILURE')
         }
@@ -408,7 +427,7 @@ test('SidecarBridge fake SDK final write failure attempts a sanitized resync', a
 })
 
 test('SidecarBridge fake SDK partial snapshots retain redaction and message, tool and UTF-8 bounds', async (t) => {
-    const { runtimes, history, events, prompt } = await liveBridge(t)
+    const { runtimes, history, events, prompt , view} = await liveBridge(t)
     await prompt()
     const sdk = runtimes[0]
     const content = [
@@ -422,12 +441,12 @@ test('SidecarBridge fake SDK partial snapshots retain redaction and message, too
         { type: 'text', text: 'PRIVATE BEYOND PART LIMIT' },
     ]
     sdk.emit('message_update', { role: 'assistant', content, timestamp: 2, apiKey: 'PRIVATE KEY' })
-    await waitFor(() => events().at(-1)?.messages.at(-1)?.tools?.length === 32)
-    const partial = events().at(-1)!.messages.at(-1)!
+    await waitFor(() => view().at(-1)?.tools?.length === 32)
+    const partial = view().at(-1)!
     assert.ok(Buffer.byteLength(partial.text!, 'utf8') <= 32 << 10)
     assert.equal(partial.text?.includes('\ufffd'), false)
     assert.deepEqual(partial.tools?.slice(0, 3).map(({ input }) => input), [{ command: 'npm test' }, { path: 'file.ts' }, { external: true }])
-    assert.doesNotMatch(JSON.stringify(events().at(-1)!.messages), /PRIVATE|\/work\/proj|\/outside/)
+    assert.doesNotMatch(JSON.stringify(view()), /PRIVATE|\/work\/proj|\/outside/)
     sdk.state.messages = Array.from({ length: 1100 }, (_, index) => ({ role: 'user', content: 'bounded', timestamp: index + 10 }))
     const bounded = await history()
     assert.equal(bounded.messages.length, 1000)
@@ -469,7 +488,7 @@ for (const blockedFrame of ['chat', 'status', 'reset'] as const) {
         const output = new SlowWritable()
         const write = createFrameWriter(output)
         let writeCalls = 0
-        const { bridge, catalog, runtimes, events, prompt } = await liveBridge(t, { onFrame: (frame) => {
+        const { bridge, catalog, runtimes, events, view, prompt } = await liveBridge(t, { onFrame: (frame) => {
             writeCalls++
             return write(frame)
         } })
@@ -514,7 +533,7 @@ for (const blockedFrame of ['chat', 'status', 'reset'] as const) {
             assert.equal(writeCalls, blockedCalls)
             output.consume()
             await waitFor(() => events().at(-1)?.status === 'idle')
-            assert.equal(events().at(-1)?.messages.at(-1)?.text, 'final after drain')
+            assert.equal(view().at(-1)?.text, 'final after drain')
             await delay(20)
             assert.ok(writeCalls - blockedCalls <= 4, 'only coalesced latest chat/status work should remain')
             assert.equal(output.writableLength, 0)
@@ -582,7 +601,7 @@ for (const failure of ['close', 'error'] as const) {
 
 for (const failure of ['abort', 'dispose', 'both'] as const) {
     test(`SidecarBridge rebinds exactly one SDK listener after close ${failure} failure`, async (t) => {
-        const { bridge, catalog, runtimes, events, prompt } = await liveBridge(t)
+        const { bridge, catalog, runtimes, events, view, prompt } = await liveBridge(t)
         await prompt()
         await waitFor(() => events().length > 0)
         const sdk = runtimes[0]
@@ -602,7 +621,7 @@ for (const failure of ['abort', 'dispose', 'both'] as const) {
             if (failure === 'dispose') await prompt()
             else assert.ok(entry.chatRun, 'failed abort must leave the existing run busy')
             sdk.partial('partial after failed close')
-            await waitFor(() => events().at(-1)?.messages.at(-1)?.text === 'partial after failed close')
+            await waitFor(() => view().at(-1)?.text === 'partial after failed close')
             assert.equal(events().at(-1)?.status, 'busy')
             assert.equal(sdk.subscriptions, 2, 'delivery must not depend on history rebinding')
             await waitFor(() => (bridge as unknown as { pendingChatUpdates: Map<string, unknown> }).pendingChatUpdates.size === 0)
@@ -612,7 +631,7 @@ for (const failure of ['abort', 'dispose', 'both'] as const) {
             assert.equal(events().length, beforeOld)
             sdk.finish('final after failed close')
             await waitFor(() => events().at(-1)?.status === 'idle')
-            assert.equal(events().at(-1)?.messages.at(-1)?.text, 'final after failed close')
+            assert.equal(view().at(-1)?.text, 'final after failed close')
         } finally {
             sdk.abort = abort
             entry.runtime.dispose = dispose
@@ -904,7 +923,7 @@ for (const exit of ['error frame failure', 'input failure', 'EOF', 'queue failur
 }
 
 test('chat events carry monotonic event ids that history reads do not advance', async (t) => {
-    const { history, events, prompt, runtimes } = await liveBridge(t)
+    const { history, events, prompt, runtimes , view} = await liveBridge(t)
     const sdk = runtimes[0]
     assert.equal((await history()).eventId, 0)
     await prompt()
@@ -924,7 +943,7 @@ test('chat events carry monotonic event ids that history reads do not advance', 
 })
 
 test('chat history returns only messages after the anchor', async (t) => {
-    const { bridge, runtimes, history } = await liveBridge(t)
+    const { bridge, runtimes, history , view} = await liveBridge(t)
     const sdk = runtimes[0]
     await history()
     sdk.emit('message_end', { role: 'user', content: 'one', timestamp: 1 })
@@ -945,4 +964,35 @@ test('chat history returns only messages after the anchor', async (t) => {
     assert.equal(missingBody.messages.length, 3)
     const invalid = await bridge.handle('chat.history', { ...ref, afterMessageId: 'bad id' })
     assert.equal(invalid.status, 400)
+})
+
+test('chat events send a one-time baseline catch-up and then deltas', async (t) => {
+    const { bridge, runtimes, events, history, view, prompt } = await liveBridge(t)
+    await prompt()
+    const sdk = runtimes[0]
+    sdk.finish('two')
+    await waitFor(() => view().at(-1)?.text === 'two')
+    const full = await history()
+    assert.equal(full.messages.length, 2)
+    await bridge.handle('chat.unsubscribe', { subscriptionId: 'live' })
+    const before = events().length
+    await bridge.handle('chat.subscribe', {
+        subscriptionId: 'live',
+        baselineSessionId: ref.sessionId,
+        baselineCwd: ref.cwd,
+        baselineMessageId: full.messages[0].id,
+    })
+    await prompt()
+    await delay(150)
+    await waitFor(() => events().length > before)
+    const catchUp = events()[before]!
+    assert.equal(catchUp.type, 'chat.delta')
+    assert.equal(catchUp.baseMessageId, full.messages[0].id)
+    assert.deepEqual(catchUp.messages.map((message) => message.text), ['hello', 'two', 'hello'])
+    sdk.finish('three')
+    await waitFor(() => view().at(-1)?.text === 'three')
+    const delta = events().at(-1)!
+    assert.equal(delta.type, 'chat.delta')
+    assert.equal(delta.baseMessageId, catchUp.messages.at(-1)!.id)
+    assert.deepEqual(delta.messages.map((message) => message.text), ['three'])
 })

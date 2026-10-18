@@ -10,10 +10,15 @@ const MAX_PI_MESSAGE_ERROR_BYTES = 2048;
 export type PiEventCursor = { epoch: string; sequence: number };
 export type PiEventMessage = PiChatMessage & { id: string };
 export type PiChatReplacement = PiEventCursor & {
-  type: "chat.replaced" | "chat.resync";
+  // chat.delta 是增量；chat.replaced 只用于兼容旧版 bridge 的整窗替换。
+  type: "chat.delta" | "chat.replaced" | "chat.resync";
   sessionId: string;
   status: "busy" | "idle";
   messages: PiEventMessage[];
+  // 增量基线：上一次已发送窗口的最后一条消息 id。
+  baseMessageId?: string;
+  // 增量删除的消息 id。
+  removals?: string[];
   // null 表示 bridge 明确报告暂不可知；旧版 bridge 缺省该字段。
   contextUsage: PiContextUsage | null;
   // 事件编号只在 bridge 真正发送事件时递增，用于检测漏事件。
@@ -22,13 +27,17 @@ export type PiChatReplacement = PiEventCursor & {
   prevEventId?: number;
 };
 
-// Pi events are full replacements. Reject malformed or discontinuous frames so
-// callers can repair from chat.history rather than applying a guessed delta.
+// 增量帧可能是部分消息；整窗帧只用于旧版 bridge。拒绝形状非法的帧，
+// 让调用方改走 chat.history 修复。
 export function parsePiChatReplacement(data: string): PiChatReplacement | null {
   try {
     const outer = JSON.parse(data) as { body?: unknown };
     const value = outer.body && typeof outer.body === "object" ? outer.body as Record<string, unknown> : outer as Record<string, unknown>;
-    if ((value.type !== "chat.replaced" && value.type !== "chat.resync") || typeof value.sessionId !== "string" || !value.sessionId.startsWith("pis_") || typeof value.epoch !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(value.epoch) || !Number.isSafeInteger(value.sequence) || Number(value.sequence) < 1 || (value.status !== "busy" && value.status !== "idle") || !Array.isArray(value.messages) || value.messages.length > 1000 || (value.type === "chat.resync" && value.messages.length !== 0)) return null;
+    if ((value.type !== "chat.delta" && value.type !== "chat.replaced" && value.type !== "chat.resync") || typeof value.sessionId !== "string" || !value.sessionId.startsWith("pis_") || typeof value.epoch !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(value.epoch) || !Number.isSafeInteger(value.sequence) || Number(value.sequence) < 1 || (value.status !== "busy" && value.status !== "idle") || !Array.isArray(value.messages) || value.messages.length > 1000 || (value.type === "chat.resync" && value.messages.length !== 0)) return null;
+    const baseMessageId = parsePiMessageID(value.baseMessageId);
+    const removals = parsePiRemovals(value.removals);
+    if (baseMessageId === null || removals === null) return null;
+    if (value.type === "chat.resync" && removals !== undefined && removals.length > 0) return null;
     const messages: PiEventMessage[] = [];
     for (const raw of value.messages) {
       if (!raw || typeof raw !== "object") return null;
@@ -62,9 +71,33 @@ export function parsePiChatReplacement(data: string): PiChatReplacement | null {
     if (eventId !== undefined && (eventId < 1 || prevEventId === undefined || prevEventId >= eventId)) return null;
     return {
       type: value.type, sessionId: value.sessionId, epoch: value.epoch, sequence: Number(value.sequence), status: value.status, messages, contextUsage: usage.usage,
+      ...(baseMessageId !== undefined ? { baseMessageId } : {}),
+      ...(removals !== undefined ? { removals } : {}),
       ...(eventId !== undefined ? { eventId, prevEventId } : {}),
     };
   } catch { return null; }
+}
+
+// 消息 id 与 Go 协议保持同样的字符与长度约束。缺失表示旧版字段。
+function parsePiMessageID(value: unknown): string | undefined | null {
+  if (value === undefined || value === "") return undefined;
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value)) return null;
+  return value;
+}
+
+// removals 必须是不重复的消息 id 数组。
+function parsePiRemovals(value: unknown): string[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 1000) return null;
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of value) {
+    const id = parsePiMessageID(raw);
+    if (id === null || id === undefined || seen.has(id)) return null;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
 }
 
 // 事件编号必须是非负安全整数。缺失表示旧版 bridge。

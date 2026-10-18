@@ -292,6 +292,25 @@ describe("piChatCache", () => {
         expect(getPiChatLastEventId("user-a", "dev_1", "pis_1")).toBe(7);
     });
 
+    it("applies removals before merging a delta", () => {
+        const at = (second: number) => `2026-09-09T00:00:0${second}Z`;
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", {
+            epoch, sequence: 5, status: "idle",
+            messages: [
+                { id: "m1", role: "user", text: "one", createdAt: at(1) },
+                { id: "m2", role: "assistant", text: "two", createdAt: at(2) },
+                { id: "m3", role: "user", text: "three", createdAt: at(3) },
+            ],
+        })).toBe(true);
+        const request = capturePiChatRequest("user-a", "dev_1", "pis_1");
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", {
+            epoch, sequence: 6, status: "idle",
+            messages: [{ id: "m4", role: "assistant", text: "four", createdAt: at(4) }],
+            removals: ["m2"],
+        }, { request, append: true })).toBe(true);
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_1"].map((message) => message.info.id)).toEqual(["m1", "m3", "m4"]);
+    });
+
     it("resets the event baseline when the cursor epoch changes", () => {
         const at = (second: number) => `2026-09-09T00:00:0${second}Z`;
         const message = { id: "m1", role: "user" as const, text: "hello", createdAt: at(1) };

@@ -602,8 +602,8 @@ class Transport {
       if (generation === this.generation) this.close("message_error");
     }
   }
-  async subscribe(subscriptionId: string, target: DirectTarget = "opencode"): Promise<DirectEnvelope> {
-    return this.control({ type: "subscribe", subscriptionId, target });
+  async subscribe(subscriptionId: string, target: DirectTarget = "opencode", query = ""): Promise<DirectEnvelope> {
+    return this.control({ type: "subscribe", subscriptionId, target, ...(query ? { query } : {}) });
   }
   unsubscribe(subscriptionId: string) {
     try {
@@ -869,7 +869,7 @@ export function subscribeDirectEvents(listener: (deviceId: string, envelope: Dir
   return () => eventListeners.delete(listener);
 }
 type DirectEventOptions = { onOpen: () => void; onEvent: (data: string) => void; onUnavailable: () => void; onActivity: () => void };
-type DirectEventSubscription = { listeners: Set<DirectEventOptions>; subscriptionId?: string; /** 事件流所属的后端。 */ target: DirectTarget; retry?: ReturnType<typeof setTimeout>; ping?: ReturnType<typeof setInterval>; retryDelay: number; stopped: boolean; cleanup: Array<() => void> };
+type DirectEventSubscription = { listeners: Set<DirectEventOptions>; subscriptionId?: string; /** 事件流所属的后端。 */ target: DirectTarget; /** 首次订阅时携带的增量基线查询串。 */ query: string; retry?: ReturnType<typeof setTimeout>; ping?: ReturnType<typeof setInterval>; retryDelay: number; stopped: boolean; cleanup: Array<() => void> };
 // 事件订阅按（设备, target）索引：同一设备上 Pi 与 OpenCode 的事件流
 // 互相独立，共享一个订阅会导致帧投递到错误的后端消费者（ADR-0098）。
 const eventSubscriptions = new Map<string, DirectEventSubscription>();
@@ -880,7 +880,7 @@ function startDirectEventSubscription(deviceId: string, subscription: DirectEven
   const transport = get(deviceId);
   if (transport.state !== "ready") { void transport.warm(); return; }
   const subscriptionId = `event_${nextSubscriptionID++}`;
-  void transport.subscribe(subscriptionId, subscription.target).then((ack) => {
+  void transport.subscribe(subscriptionId, subscription.target, subscription.query).then((ack) => {
     if (subscription.stopped) { transport.unsubscribe(subscriptionId); return; }
     if (ack.type !== "subscribe" || !ack.ok || ack.subscriptionId !== subscriptionId) throw new DirectTransportUnavailableError("direct event subscription failed");
     subscription.subscriptionId = subscriptionId;
@@ -904,11 +904,11 @@ function scheduleDirectEventRetry(deviceId: string, subscription: DirectEventSub
 }
 // 每个（设备, target）只有一个事件订阅，因此首次订阅确定该订阅的后端。
 // 不同 target 各自维护订阅与重试，互不影响。
-export function subscribeDirectEventStream(deviceId: string, options: DirectEventOptions, target: DirectTarget = "opencode") {
+export function subscribeDirectEventStream(deviceId: string, options: DirectEventOptions, target: DirectTarget = "opencode", query = "") {
   const subscriptionKey = `${deviceId}\u0000${target}`;
   let subscription = eventSubscriptions.get(subscriptionKey);
   if (!subscription) {
-    subscription = { listeners: new Set(), target, retryDelay: 1_000, stopped: false, cleanup: [] };
+    subscription = { listeners: new Set(), target, query, retryDelay: 1_000, stopped: false, cleanup: [] };
     eventSubscriptions.set(subscriptionKey, subscription);
     subscription.cleanup.push(subscribeDirectTransport((id, state) => {
       if (id !== deviceId || subscription!.stopped) return;

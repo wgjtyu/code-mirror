@@ -81,6 +81,12 @@ export function getPiChatLastEventId(userId: string, deviceId: string, sessionId
     return scopes.get(sessionKey(deviceId, sessionId))?.lastEventId;
 }
 
+// 本地缓存是否仍持有某条消息；用于判断增量基线是否连续。
+export function hasPiChatMessage(userId: string, deviceId: string, sessionId: string, messageId: string): boolean {
+    if (!authorized(userId, deviceId, sessionId)) return false;
+    return messageBundles(sessionKey(deviceId, sessionId)).some((message) => message.info.id === messageId);
+}
+
 function messageBundles(key: string): MessageBundle[] {
     return useWebStore.getState().messagesBySessionKey[key] ?? [];
 }
@@ -114,7 +120,7 @@ export function commitPiChatSnapshot(
     userId: string,
     deviceId: string,
     sessionId: string,
-    snapshot: { epoch: string; sequence: number; status: "busy" | "idle"; messages: PiChatMessage[]; contextUsage?: PiContextUsage | null; eventId?: number },
+    snapshot: { epoch: string; sequence: number; status: "busy" | "idle"; messages: PiChatMessage[]; removals?: string[]; contextUsage?: PiContextUsage | null; eventId?: number },
     options: { request?: ReturnType<typeof capturePiChatRequest>; select?: boolean; append?: boolean } = {},
 ): boolean {
     const scope = scopeFor(userId, deviceId, sessionId);
@@ -138,8 +144,12 @@ export function commitPiChatSnapshot(
         select();
         return false;
     }
+    // 增量先删除 removals，再按 id 合并；整窗替换忽略 removals。
+    const retained = options.append && snapshot.removals?.length
+        ? messageBundles(key).filter((message) => !snapshot.removals!.includes(message.info.id))
+        : messageBundles(key);
     const messages = options.append
-        ? mergeMessageBundles(messageBundles(key), piChatMessagesToBundles(snapshot.messages, lastUserId(messageBundles(key))))
+        ? mergeMessageBundles(retained, piChatMessagesToBundles(snapshot.messages, lastUserId(retained)))
         : piChatMessagesToBundles(snapshot.messages);
     if (previous?.epoch !== snapshot.epoch) scope.revision++;
     // Same-cursor HTTP reads can repair resyncs or observe unsubscribed changes.
@@ -156,7 +166,7 @@ export function commitPiChatSnapshot(
     }
     // Publish the cursor before Zustand notifies cache subscribers, in the same synchronous commit.
     // null 或缺失都表示用量未知，删除旧值，避免展示过期数字。
-    if (options.append && snapshot.messages.length === 0) {
+    if (options.append && snapshot.messages.length === 0 && !snapshot.removals?.length) {
         // 没有新消息时只推进 cursor 与锚点，避免无意义的整段写入。
         scope.anchor = syncAnchor(messageBundles(key), snapshot.status);
         if (options.select) select();

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -149,6 +150,14 @@ type deviceEventSubscriber struct {
 	ch chan protocol.Envelope
 }
 
+// piEventBaseline 是网页订阅者提供的增量起点，使用 native 会话 id 与 cwd。
+// 只用于建立设备级 Agent 订阅时的一次追赶。
+type piEventBaseline struct {
+	SessionID string
+	Cwd       string
+	MessageID string
+}
+
 func (b *deviceEventBridge) closeSubscribersLocked() {
 	for id, subscriber := range b.subscribers {
 		delete(b.subscribers, id)
@@ -222,6 +231,11 @@ func (b *deviceEventBridges) lockDevice(deviceID string) func() {
 }
 
 func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tunnel *agentTunnel, events *eventHub) (chan protocol.Envelope, func(), error) {
+	return b.subscribeWithBaseline(ctx, deviceID, tunnel, events, piEventBaseline{})
+}
+
+// subscribeWithBaseline 只给 Pi 事件使用：把订阅者的增量起点随设备订阅下发。
+func (b *deviceEventBridges) subscribeWithBaseline(ctx context.Context, deviceID string, tunnel *agentTunnel, events *eventHub, baseline piEventBaseline) (chan protocol.Envelope, func(), error) {
 	subscriberToken, err := randomToken()
 	if err != nil {
 		return nil, nil, err
@@ -268,7 +282,14 @@ func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tun
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		b.mu.Unlock()
-		response, err := tunnel.request(requestCtx, protocol.Envelope{Method: http.MethodGet, Path: "/event", SubscriptionID: subscriptionID, Target: b.target})
+		// 只有第一个订阅者的基线会随设备订阅下发；后续网页依靠 chat.history 对齐。
+		query := url.Values{}
+		if baseline.MessageID != "" {
+			query.Set("baselineSessionId", baseline.SessionID)
+			query.Set("baselineCwd", baseline.Cwd)
+			query.Set("baselineMessageId", baseline.MessageID)
+		}
+		response, err := tunnel.request(requestCtx, protocol.Envelope{Method: http.MethodGet, Path: "/event", SubscriptionID: subscriptionID, Target: b.target, Query: query.Encode()})
 		cancel()
 		if err != nil {
 			events.unsubscribe(subscriptionID)
