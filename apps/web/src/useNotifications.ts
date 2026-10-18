@@ -1,8 +1,9 @@
 import { type MouseEvent, type RefObject, useEffect, useRef, useState } from "react";
 import { notifications } from "@mantine/notifications";
-import { type CreateCloudNotification, logFrontend, Session } from "./api";
+import { type CreateCloudNotification, isValidPiSessionId, logFrontend, Session } from "./api";
 import { NotificationTarget, PendingPermission, PendingPiApproval, PendingQuestion, useWebStore } from "./store";
 import { interactionCompositeKeyForItem } from "./interactionIdentity";
+import { getPiChatCursor } from "./piChatCache";
 
 export type BrowserNotificationPermission = NotificationPermission | "unsupported";
 
@@ -36,6 +37,9 @@ export function useNotifications({
   ));
   const notificationPermissionRef = useRef<BrowserNotificationPermission>(notificationPermission);
   const audioContextRef = useRef<AudioContext | null>(null);
+  // Pi 完成通知可能同时从直连事件与 Cloud 历史到达。按来源键在页面内去重，
+  // 保证同一完成只提示一次（ADR-0109）。
+  const presentedPiCompletionKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     notificationPermissionRef.current = notificationPermission;
@@ -76,6 +80,28 @@ export function useNotifications({
     const title = pendingTask?.title || resolveSessionTitle(sessionID) || sessionsRef.current.find((session) => session.id === sessionID)?.title || `Session ${shortSessionID(sessionID)}`;
     const context = resolveNotificationContext(sessionID, pendingTask?.projectPath);
     store.markSessionIdleNotified(sessionID, { title, projectPath: pendingTask?.projectPath });
+    // Pi 完成由 Web 直连事件驱动提示，并写入 Cloud 通知历史；Cloud 在用户
+    // 在场时只存历史、不推送（ADR-0109）。OpenCode 仍由 Cloud 观察路径负责。
+    if (isValidPiSessionId(sessionID)) {
+      const deviceId = pendingTask?.deviceId || "";
+      const cursor = deviceId && store.currentUserId
+        ? getPiChatCursor(store.currentUserId, deviceId, sessionID)
+        : undefined;
+      // 有游标时使用与 Cloud Agent 上报完全相同的来源键，避免同一完成重复建行。
+      const sourceKey = cursor
+        ? notificationSourceKey("task:pi-notify", deviceId, sessionID, cursor.epoch, String(cursor.sequence))
+        : notificationSourceKey("task:pi-notify", deviceId, sessionID, String(pendingTask?.createdAt || Date.now()));
+      const payload: CreateCloudNotification = {
+        sourceKey,
+        kind: "success",
+        title: piCompletionNotificationTitle(notificationSubject(context.projectName, context.sessionName || title)),
+        message: "",
+        color: "green",
+        target: notificationTarget({ deviceId, projectPath: pendingTask?.projectPath, sessionID }),
+      };
+      void presentNotification({ ...payload, directDelivery: true });
+      void createCloudNotification?.(payload, { suppressPresent: true });
+    }
     void logFrontend("info", "task completion notification resolved", {
       desktopNotificationsEnabled,
       hasPendingTask,
@@ -101,6 +127,24 @@ function shortSessionID(sessionID: string) {
 function notificationSubject(projectName?: string, sessionName?: string) {
   const parts = [projectName, sessionName].map((part) => part?.trim()).filter(Boolean);
   return parts.length > 0 ? parts.join(" / ") : "Session";
+}
+
+// piCompletionNotificationTitle 生成与 Cloud 完成通知一致的标题。Cloud 历史
+// 条目稍后仍会使用最新会话名重新拼装展示文本。
+function piCompletionNotificationTitle(subject: string) {
+  const suffix = " is idle";
+  const normalized = subject.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim() || "Session";
+  const encoder = new TextEncoder();
+  const subjectBudget = 200 - encoder.encode(suffix).byteLength;
+  let bounded = "";
+  let boundedBytes = 0;
+  for (const character of normalized) {
+    const characterBytes = encoder.encode(character).byteLength;
+    if (boundedBytes + characterBytes > subjectBudget) break;
+    bounded += character;
+    boundedBytes += characterBytes;
+  }
+  return `${bounded.trimEnd() || "Session"}${suffix}`;
 }
 
   function notifyPermissionRequested(permission: PendingPermission) {
@@ -223,7 +267,8 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     notification.onclick = () => { window.focus(); if (item.target && openNotificationTarget) openNotificationTarget(item.target); else scrollMessagesToEnd(); notification.close(); };
   }
 
-  async function presentNotification(item: { title: string; message: string; color?: string; target?: NotificationTarget; kind?: string; sourceKey?: string; suppressNative?: boolean }) {
+  async function presentNotification(item: { title: string; message: string; color?: string; target?: NotificationTarget; kind?: string; sourceKey?: string; suppressNative?: boolean; directDelivery?: boolean }) {
+    if (!rememberPiCompletionPresentation(item.sourceKey, presentedPiCompletionKeysRef.current)) return;
     const target = item.target;
     if (toastNotificationsEnabled) showToast({ title: item.title, message: item.message, color: item.color || "blue", target });
     if (item.sourceKey?.startsWith("share:") || item.sourceKey?.startsWith("restart:")) return;
@@ -235,7 +280,11 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     // notifications. Query the actual PushManager state (not the async hook
     // status) so the page does not also surface the same event during startup
     // reconciliation.
-    const cloudPushHandled = !!item.sourceKey && (item.sourceKey.startsWith("task:") || item.sourceKey.startsWith("opencode:") || item.sourceKey.startsWith("pi:"));
+    // Pi 完成通知在用户在场时不会入队 Web Push（ADR-0109），因此无论提示
+    // 来自直连事件还是 Cloud 历史，都允许页面自己显示原生通知。
+    const directPiCompletion = item.sourceKey?.startsWith("task:pi-notify:") ?? false;
+    const cloudPushHandled = !item.directDelivery && !directPiCompletion && !!item.sourceKey
+      && (item.sourceKey.startsWith("task:") || item.sourceKey.startsWith("opencode:") || item.sourceKey.startsWith("pi:"));
     if (cloudPushHandled) {
       const pushActive = isPushSubscriptionActive ? await isPushSubscriptionActive() : false;
       if (pushActive) return;
@@ -255,6 +304,20 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     presentNotification,
     requestNotifications,
   };
+}
+
+// Pi 完成提示按来源键在页面内去重，限制集合大小，避免长时间运行无限增长。
+const PI_COMPLETION_PRESENTATION_LIMIT = 256;
+
+function rememberPiCompletionPresentation(sourceKey: string | undefined, presented: Set<string>): boolean {
+  if (!sourceKey?.startsWith("task:pi-notify:")) return true;
+  if (presented.has(sourceKey)) return false;
+  presented.add(sourceKey);
+  if (presented.size > PI_COMPLETION_PRESENTATION_LIMIT) {
+    const oldest = presented.values().next().value;
+    if (oldest) presented.delete(oldest);
+  }
+  return true;
 }
 
 export function notificationSourceKey(...parts: Array<string | undefined>) {

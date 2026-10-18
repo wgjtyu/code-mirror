@@ -522,6 +522,21 @@ func openNotificationEvents(t *testing.T, baseURL string, cookie *http.Cookie) (
 	return response, bufio.NewReader(response.Body)
 }
 
+func TestBrowserCreateNotificationOptionsSuppressPiCompletionPush(t *testing.T) {
+	piCompletion := browserCreateNotificationOptions(createNotificationRequest{SourceKey: "task:pi-notify:dev_1:pis_1:epoch_1:7"}, true)
+	if !piCompletion.suppressPush || piCompletion.interactionWebPush || piCompletion.lastDeviceWebPush {
+		t.Fatalf("pi completion options = %#v, want suppressPush", piCompletion)
+	}
+	interaction := browserCreateNotificationOptions(createNotificationRequest{SourceKey: "pi:dev_1:proj:pis_1:pi-approval:pia_1"}, true)
+	if !interaction.suppressPush {
+		t.Fatalf("interaction options = %#v, want suppressPush", interaction)
+	}
+	share := browserCreateNotificationOptions(createNotificationRequest{SourceKey: "share:grant_1"}, true)
+	if share.suppressPush || !share.interactionWebPush {
+		t.Fatalf("share options = %#v, want normal push behavior", share)
+	}
+}
+
 func readNotificationEvent(t *testing.T, reader *bufio.Reader) int64 {
 	t.Helper()
 	line, err := reader.ReadString('\n')

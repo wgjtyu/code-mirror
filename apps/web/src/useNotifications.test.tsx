@@ -66,12 +66,14 @@ describe("useNotifications", () => {
     expect(useWebStore.getState().notificationUnreadCount).toBe(0);
   });
 
-  it("leaves Pi completion history to the Cloud-owned durable watch", () => {
+  it("presents Pi completion locally and records it without Cloud push", () => {
+    useWebStore.setState({ toastNotificationsEnabled: true, desktopNotificationsEnabled: false, soundAlertsEnabled: false });
     useWebStore.getState().addPendingTaskSession("pis_1", {
       title: "Build checkout flow",
       projectPath: "pi-project:proj_1",
       deviceId: "dev_1",
     });
+    const createCloudNotification = vi.fn().mockResolvedValue(undefined);
     const { result } = renderHook(() => useNotifications({
       notifiedPermissionIdsRef: { current: new Set() },
       notifiedQuestionIdsRef: { current: new Set() },
@@ -79,6 +81,7 @@ describe("useNotifications", () => {
       resolveSessionTitle: () => "Fallback title",
       scrollMessagesToEnd: vi.fn(),
       sessionsRef: { current: [] },
+      createCloudNotification,
     }));
 
     result.current.notifyTaskCompleted("pis_1");
@@ -89,8 +92,46 @@ describe("useNotifications", () => {
       title: "Build checkout flow",
       projectPath: "pi-project:proj_1",
     });
+    expect(showNotification).toHaveBeenCalledTimes(1);
+    expect(showNotification.mock.calls[0]?.[0]).toMatchObject({
+      title: "app / Build checkout flow is idle",
+      color: "green",
+    });
+    expect(createCloudNotification).toHaveBeenCalledTimes(1);
+    expect(createCloudNotification.mock.calls[0]?.[0]).toMatchObject({
+      sourceKey: expect.stringMatching(/^task:pi-notify:dev_1:pis_1:/),
+      kind: "success",
+      target: { deviceId: "dev_1", projectPath: "pi-project:proj_1", sessionID: "pis_1" },
+    });
+    expect(createCloudNotification.mock.calls[0]?.[1]).toEqual({ suppressPresent: true });
+    // 本地只做提示，持久历史由 Cloud 行承担。
     expect(useWebStore.getState().notificationHistory).toEqual([]);
     expect(useWebStore.getState().notificationUnreadCount).toBe(0);
+  });
+
+  it("dedupes the same Pi completion across direct and Cloud notification paths", async () => {
+    useWebStore.setState({ toastNotificationsEnabled: true, desktopNotificationsEnabled: false, soundAlertsEnabled: false });
+    const { result } = renderHook(() => useNotifications({
+      notifiedPermissionIdsRef: { current: new Set() },
+      notifiedQuestionIdsRef: { current: new Set() },
+      resolveNotificationContext: () => ({ projectName: "app" }),
+      resolveSessionTitle: () => "Fallback title",
+      scrollMessagesToEnd: vi.fn(),
+      sessionsRef: { current: [] },
+    }));
+    const payload = {
+      sourceKey: "task:pi-notify:dev_1:pis_1:epoch_1:7",
+      kind: "success",
+      title: "app / Build checkout flow is idle",
+      message: "",
+      color: "green",
+      target: { deviceId: "dev_1", projectPath: "pi-project:proj_1", sessionID: "pis_1" },
+    };
+
+    await result.current.presentNotification({ ...payload, directDelivery: true });
+    await result.current.presentNotification(payload);
+
+    expect(showNotification).toHaveBeenCalledTimes(1);
   });
 
   it("uses a specific session id for the recent-idle marker", () => {
@@ -155,6 +196,37 @@ describe("useNotifications", () => {
 
       expect(NotificationMock.instances).toEqual([]);
       expect(showNotification).toHaveBeenCalled();
+    } finally {
+      NotificationMock.permission = originalPermission;
+    }
+  });
+
+  it("shows a Pi completion natively even when a push subscription is active", async () => {
+    useWebStore.setState({ desktopNotificationsEnabled: true, soundAlertsEnabled: false });
+    const NotificationMock = window.Notification as unknown as { instances: Array<{ title: string; options?: NotificationOptions }>; permission: NotificationPermission };
+    const originalPermission = NotificationMock.permission;
+    NotificationMock.instances = [];
+    NotificationMock.permission = "granted";
+    try {
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      const { result } = renderHook(() => useNotifications({
+        notifiedPermissionIdsRef: { current: new Set() },
+        notifiedQuestionIdsRef: { current: new Set() },
+        resolveNotificationContext: () => ({ projectName: "app" }),
+        resolveSessionTitle: () => "Fallback title",
+        scrollMessagesToEnd: vi.fn(),
+        sessionsRef: { current: [] },
+        isPushSubscriptionActive: async () => true,
+      }));
+
+      await result.current.presentNotification({
+        sourceKey: "task:pi-notify:dev_1:pis_1:epoch_1:7",
+        kind: "success",
+        title: "app / Build checkout flow is idle",
+        message: "",
+      });
+
+      expect(NotificationMock.instances).toHaveLength(1);
     } finally {
       NotificationMock.permission = originalPermission;
     }

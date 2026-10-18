@@ -73,14 +73,19 @@ type notificationRevisionRequest struct {
 	ThroughRevision *int64 `json:"throughRevision"`
 }
 
-// browserCreateNotificationOptions 计算浏览器建行时的推送选项（ADR-0099）：
-// 交互通知（审批、提问）只建行不推送，推送由 Agent 上报路径在用户不在场时
-// 补发；其他类型（分享等）保持原有行为。
+// browserCreateNotificationOptions 计算浏览器建行时的推送选项（ADR-0099、
+// ADR-0109）：交互通知（审批、提问）与 Pi 完成通知只建行不推送，推送由 Agent
+// 上报路径在用户不在场时补发；其他类型（分享等）保持原有行为。
 func browserCreateNotificationOptions(request createNotificationRequest, webPushEnabled bool) createNotificationOptions {
-	if isInteractionNotificationSourceKey(request.SourceKey) {
+	if isInteractionNotificationSourceKey(request.SourceKey) || isPiNotifyTaskSourceKey(request.SourceKey) {
 		return createNotificationOptions{suppressPush: true}
 	}
 	return createNotificationOptions{interactionWebPush: webPushEnabled}
+}
+
+// isPiNotifyTaskSourceKey 识别 Web 直连路径写入的 Pi 完成通知行。
+func isPiNotifyTaskSourceKey(sourceKey string) bool {
+	return strings.HasPrefix(sourceKey, "task:pi-notify:")
 }
 
 var errNotificationNotFound = errors.New("notification not found")

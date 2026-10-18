@@ -229,38 +229,44 @@ func (s *Server) handlePiNotifyCompleted(deviceID string, event protocol.PiNotif
 		// 终端发起的运行没有发起者，不产生完成通知。
 		return
 	}
-	if s.piClientPresent(userID, deviceID, event.LiveLeaseIDs) {
-		return
-	}
 	user, ok := s.userByID(userID)
 	if !ok || user.Disabled {
 		return
 	}
+	// 在场只抑制推送，不抑制历史（ADR-0109）。Web 端通过直连事件自行提示，
+	// 这里仍写行，保证其他客户端与稍后打开的通知中心能看到记录。
+	present := s.piClientPresent(userID, deviceID, event.LiveLeaseIDs)
 	meta, _ := s.piSessionByID(canonicalID)
 	projectPath := ""
 	if meta != nil && meta.ProjectID != "" {
 		projectPath = "pi-project:" + meta.ProjectID
 	}
 	sourceKey := fmt.Sprintf("task:pi-notify:%s:%s:%s:%d", deviceID, canonicalID, event.Epoch, event.Sequence)
-	notification, created, _, err := s.notifications.create(userID, createNotificationRequest{
+	options := createNotificationOptions{lastDeviceWebPush: true}
+	if present {
+		options = createNotificationOptions{suppressPush: true}
+	}
+	_, created, _, err := s.notifications.create(userID, createNotificationRequest{
 		SourceKey: sourceKey,
 		Kind:      "success",
 		Title:     piNotifyCompletedTitle(meta, event.Cwd, canonicalID),
 		Color:     "green",
 		Target:    &notificationTarget{DeviceID: deviceID, ProjectPath: projectPath, SessionID: canonicalID},
-	}, createNotificationOptions{lastDeviceWebPush: true})
+	}, options)
 	if err != nil {
 		zap.L().Warn("pi notify completion failed", zap.String("userID", userID), zap.Error(err))
 		return
 	}
-	if created {
-		s.notificationEvents.publish(userID)
-		s.wakeServerChanDispatcher()
-		s.wakeDispatcher()
+	if !created {
+		// 完成事件不补推：事件发生时在场，Web 直连已经处理；不在场时创建行
+		// 已同时入队推送。避免重发事件把用户已经看过的完成再次推到手机。
 		return
 	}
-	// 行已存在（例如重发）但从未推送过时补推。
-	s.ensureNotificationPushEnqueued(userID, notification, true)
+	s.notificationEvents.publish(userID)
+	if !present {
+		s.wakeServerChanDispatcher()
+		s.wakeDispatcher()
+	}
 }
 
 // handlePiNotifyApproval 处理待审批事件：推给有访问权且开了推送、又不在场的用户。

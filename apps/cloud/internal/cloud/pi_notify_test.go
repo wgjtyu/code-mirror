@@ -60,25 +60,28 @@ func TestPiNotifyCompletedResolvesActorFromLease(t *testing.T) {
 	if err := server.directLeases.reserve(lease, func(*directLease) {}); err != nil {
 		t.Fatal(err)
 	}
-	// 租约出现在事件的活跃列表里 → 在场，不推。
+	// 租约出现在事件的活跃列表里 → 在场：只记录历史，不推送。
 	server.handlePiNotifyCompleted(device.ID, piNotifyCompletedEvent(session.Cwd, session.NativeID, "lease_1", []string{"lease_1"}))
-	if notifications := serverChanNotifications(t, server, admin.ID); len(notifications) != 0 {
+	notifications := serverChanNotifications(t, server, admin.ID)
+	if len(notifications) != 1 || !strings.HasPrefix(notifications[0].SourceKey, "task:pi-notify:") {
 		t.Fatalf("notifications while present = %#v", notifications)
 	}
+	if count := serverChanOutboxCount(t, server, admin.ID); count != 0 {
+		t.Fatalf("outbox rows while present = %d, want 0", count)
+	}
 
-	// 租约死亡（Agent 上报 client_left）后同一事件推送，重复事件不重复建行。
+	// 租约死亡后重发同一事件：行已存在，完成事件不补推。
 	server.handlePiNotifyClientLeft(device.ID, "lease_1")
 	server.handlePiNotifyCompleted(device.ID, piNotifyCompletedEvent(session.Cwd, session.NativeID, "lease_1", nil))
-	notifications := serverChanNotifications(t, server, admin.ID)
-	if len(notifications) != 1 {
-		t.Fatalf("notifications = %#v", notifications)
+	if notifications := serverChanNotifications(t, server, admin.ID); len(notifications) != 1 {
+		t.Fatalf("notifications after resend = %#v", notifications)
 	}
 	server.handlePiNotifyCompleted(device.ID, piNotifyCompletedEvent(session.Cwd, session.NativeID, "lease_1", nil))
 	if notifications := serverChanNotifications(t, server, admin.ID); len(notifications) != 1 {
 		t.Fatalf("duplicate notifications = %#v", notifications)
 	}
-	if count := serverChanOutboxCount(t, server, admin.ID); count != 1 {
-		t.Fatalf("outbox rows after resend = %d, want 1", count)
+	if count := serverChanOutboxCount(t, server, admin.ID); count != 0 {
+		t.Fatalf("outbox rows after resend = %d, want 0", count)
 	}
 }
 
