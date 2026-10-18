@@ -504,7 +504,8 @@ var piOperationKeys = map[string]struct {
 	},
 	protocol.PiOpChatHistory: {
 		mandatory: map[string]bool{"operation": true, "sessionId": true},
-		optional:  map[string]bool{}, noNull: map[string]bool{},
+		optional:  map[string]bool{"afterMessageId": true},
+		noNull:    map[string]bool{"afterMessageId": true},
 	},
 	protocol.PiOpChatPrompt: {
 		mandatory: map[string]bool{"operation": true, "sessionId": true, "prompt": true},
@@ -577,8 +578,10 @@ func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
 		dst = &piSessionListRequest{}
 	case protocol.PiOpSessionCreate:
 		dst = &piSessionCreateRequest{}
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
 		dst = &piSessionActionRequest{}
+	case protocol.PiOpChatHistory:
+		dst = &piChatHistoryRequest{}
 	case protocol.PiOpApprovalHistory:
 		dst = &piApprovalHistoryRequest{}
 	case protocol.PiOpChatPrompt:
