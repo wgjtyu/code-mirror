@@ -904,6 +904,14 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 				return ctx, err
 			}
 			req.SessionID = history.SessionID
+		} else if operation == protocol.PiOpChatHistory {
+			// chat.history 可携带增量锚点，必须用 piChatHistoryRequest 解码，
+			// 否则严格解码会把 afterMessageId 当作未知字段。
+			var history piChatHistoryRequest
+			if err := decodeJSONStrict(&history, body); err != nil {
+				return ctx, err
+			}
+			req.SessionID = history.SessionID
 		} else if err := decodeJSONStrict(&req, body); err != nil {
 			return ctx, err
 		}

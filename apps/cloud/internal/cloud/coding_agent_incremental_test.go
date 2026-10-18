@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"code-mirror/packages/protocol"
 )
@@ -63,6 +65,38 @@ func TestDecodePiPublicRequestRejectsChatHistoryAnchorViolations(t *testing.T) {
 				t.Fatal("violating request accepted")
 			}
 		})
+	}
+}
+
+func TestAuthorizeAndResolveAcceptsChatHistoryAnchor(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	dev := createTestPiDevice(t, server)
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+
+	const (
+		projectDir = "/opt/cm-root/history-anchor"
+		nativeID   = "native_history_anchor"
+	)
+	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), projectDir)
+	now := time.Now().UTC()
+	sessionID := PiSessionID(dev.ID, projectDir, nativeID, server.resources.hmacSecret)
+	row := &piSessionRow{
+		ID: sessionID, DeviceID: dev.ID, ProjectID: projectID,
+		OwnerUserID: server.devices.ownerUserID(dev.ID), NativeID: nativeID,
+		Cwd: projectDir, Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now,
+	}
+	if err := server.upsertPiSession(row); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+
+	body := json.RawMessage(`{"operation":"chat.history","sessionId":"` + sessionID + `","afterMessageId":"pim_abc"}`)
+	authCtx, err := server.authorizeAndResolve(admin, dev.ID, protocol.PiOpChatHistory, body)
+	if err != nil {
+		t.Fatalf("authorize anchored chat.history: %v", err)
+	}
+	if authCtx.nativeID != nativeID || authCtx.projectPath != projectDir {
+		t.Fatalf("unexpected auth context %#v", authCtx)
 	}
 }
 
