@@ -185,6 +185,8 @@ export function normalizeSession(value: Record<string, unknown>): Session {
     title: typeof value.title === "string" ? value.title : undefined,
     directory: stringPartValue(value.directory),
     projectID: stringPartValue(value.projectID) || stringPartValue(value.projectId),
+    messageCount: optionalNumberValue(value.messageCount),
+    sizeBytes: optionalNumberValue(value.sizeBytes),
     updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : undefined,
     seenAt: typeof value.seenAt === "string" ? value.seenAt : undefined,
     createdAt: typeof value.createdAt === "string" ? value.createdAt : undefined,

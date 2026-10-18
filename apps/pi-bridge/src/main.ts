@@ -118,6 +118,8 @@ export interface PiSessionResult {
   cwd: string
   title: string
   messageCount: number
+  // Pi 端持久化会话文件的大小；文件尚未落盘时为 0。
+  sizeBytes: number
   createdAt: string
   modifiedAt: string
   persisted: boolean
@@ -599,6 +601,19 @@ function sessionFileSnapshot(path: string): SessionFileSnapshot | null {
   }
 }
 
+// sessionFileSize 返回 Pi 会话文件的字节数。文件不存在或不可读时返回 0，
+// 这样新建但还未落盘的会话也能返回稳定结果。
+function sessionFileSize(path: string | undefined): number {
+  if (!path) return 0
+  try {
+    const stats = statSync(path)
+    if (!stats.isFile() || !Number.isSafeInteger(stats.size) || stats.size < 0) return 0
+    return stats.size
+  } catch {
+    return 0
+  }
+}
+
 export class SidecarSessionCatalog {
     private chatUpdateListener?: (sessionId: string, cwd: string) => void
     private readonly chatRevisions = new Map<string, { fingerprint: string; sequence: number }>()
@@ -654,6 +669,7 @@ export class SidecarSessionCatalog {
             cwd: entry.cwd,
             title: entry.title,
             messageCount: entry.messageCount,
+            sizeBytes: sessionFileSize(entry.sessionFile),
             createdAt: entry.createdAt,
             modifiedAt: entry.modifiedAt,
             persisted: entry.persisted,
@@ -981,6 +997,7 @@ export class SidecarSessionCatalog {
         cwd: existing.cwd,
         title: existing.title,
         messageCount: 0,
+        sizeBytes: sessionFileSize(existing.sessionFile),
         createdAt: existing.createdAt,
         modifiedAt: existing.createdAt,
         persisted: false,
@@ -1038,6 +1055,7 @@ export class SidecarSessionCatalog {
       cwd: entry.cwd,
       title: entry.title,
       messageCount: 0,
+      sizeBytes: sessionFileSize(entry.sessionFile),
       createdAt: entry.createdAt,
       modifiedAt: entry.createdAt,
       persisted: false,
@@ -1132,6 +1150,7 @@ export class SidecarSessionCatalog {
       cwd: params.cwd,
       title: stored.title,
       messageCount: match.messageCount,
+      sizeBytes: sessionFileSize(stored.sessionFile),
       createdAt: match.created.toISOString(),
       modifiedAt: match.modified.toISOString(),
       persisted: true,
@@ -1315,6 +1334,7 @@ export class SidecarSessionCatalog {
       cwd: info.cwd || '',
       title: sessionDisplayTitle(info),
       messageCount: info.messageCount,
+      sizeBytes: sessionFileSize(info.path),
       createdAt: info.created.toISOString(),
       modifiedAt: info.modified.toISOString(),
       persisted: true,

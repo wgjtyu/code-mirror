@@ -461,4 +461,17 @@ describe("ChatPanel delete action", () => {
     expect(screen.queryByRole("button", { name: "Send prompt" })).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Message prompt" })).toHaveAttribute("enterKeyHint", "send");
   });
+
+  it("shows the session storage info button only for Pi sessions", () => {
+    const view = renderPanel({ piTextOnly: true });
+    expect(
+      screen.getByRole("button", { name: "Session storage information" }),
+    ).toBeInTheDocument();
+    view.unmount();
+
+    renderPanel({ piTextOnly: false });
+    expect(
+      screen.queryByRole("button", { name: "Session storage information" }),
+    ).not.toBeInTheDocument();
+  });
 });

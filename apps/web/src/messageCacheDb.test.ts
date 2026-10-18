@@ -15,6 +15,7 @@ import {
   deleteCachedSessionMessages,
   deleteCachedDeviceSessionMessages,
   flushPendingMessageCacheWrites,
+  getCachedSessionMessageStats,
   getCachedSessionMessages,
   getSessionMessageCacheStats,
   pruneCachedSessionMessages,
@@ -66,6 +67,23 @@ describe("messageCacheDb", () => {
         (item) => item.info.id,
       ),
     ).toEqual(["msg_1", "msg_2"]);
+  });
+
+  it("reports per-session cached message count and byte size", async () => {
+    await persist(
+      setCachedSessionMessages("dev_stats:ses_1", [
+        message("msg_1"),
+        message("msg_2"),
+      ]),
+    );
+
+    const stats = await getCachedSessionMessageStats("dev_stats:ses_1");
+    expect(stats.available).toBe(true);
+    expect(stats.messageCount).toBe(2);
+    expect(stats.sizeBytes).toBeGreaterThan(0);
+    await expect(
+      getCachedSessionMessageStats("dev_stats:missing"),
+    ).resolves.toMatchObject({ available: true, messageCount: 0, sizeBytes: 2 });
   });
 
   it("does not recreate a deleted device's records while preserving other devices", async () => {

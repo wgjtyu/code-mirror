@@ -377,6 +377,32 @@ function invalidateKey(key: string): void {
   invalidationGeneration.set(key, (invalidationGeneration.get(key) || 0) + 1);
 }
 
+export type CachedSessionMessageStats = {
+  available: boolean;
+  messageCount: number;
+  sizeBytes: number;
+};
+
+// getCachedSessionMessageStats 返回一个会话在 Web IndexedDB 缓存中的消息条数和
+// 序列化后的近似字节数。大小按缓存恢复出的 JSON 计，不含 IndexedDB 自身开销。
+export async function getCachedSessionMessageStats(
+  key: string,
+): Promise<CachedSessionMessageStats> {
+  if (!key || !canUseIndexedDB()) {
+    return { available: false, messageCount: 0, sizeBytes: 0 };
+  }
+  try {
+    const messages = await getCachedSessionMessages(key);
+    return {
+      available: true,
+      messageCount: messages.length,
+      sizeBytes: new TextEncoder().encode(JSON.stringify(messages)).byteLength,
+    };
+  } catch {
+    return { available: false, messageCount: 0, sizeBytes: 0 };
+  }
+}
+
 export async function getSessionMessageCacheStats() {
   if (!canUseIndexedDB())
     return { available: false, sessionCount: 0, messageCount: 0, updatedAt: 0 };

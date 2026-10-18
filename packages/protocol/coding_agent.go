@@ -67,6 +67,11 @@ const MaxPiEventBytes = 256 << 10
 
 const MaxPiMessageCount = 1 << 30
 
+// MaxPiSessionSizeBytes bounds the reported Pi session file size. The value
+// stays inside the JavaScript safe-integer range so Web clients can compare and
+// format it without precision loss.
+const MaxPiSessionSizeBytes int64 = (1 << 53) - 1
+
 // Context usage figures are token counts. The bounds are generous so a valid
 // value never fails validation while absurd values still get rejected.
 const (
@@ -1549,10 +1554,13 @@ type PiSession struct {
 	Cwd          string `json:"cwd"`
 	Title        string `json:"title"`
 	MessageCount int    `json:"messageCount"`
-	CreatedAt    string `json:"createdAt"`
-	ModifiedAt   string `json:"modifiedAt"`
-	Persisted    bool   `json:"persisted"`
-	Active       bool   `json:"active"`
+	// SizeBytes 是 Pi 端会话文件的字节数。可选字段：旧 sidecar 不返回，
+	// 旧 Agent/Cloud 在升级前会拒绝新字段，因此发布顺序为 Cloud → Agent → bridge。
+	SizeBytes  *int64 `json:"sizeBytes,omitempty"`
+	CreatedAt  string `json:"createdAt"`
+	ModifiedAt string `json:"modifiedAt"`
+	Persisted  bool   `json:"persisted"`
+	Active     bool   `json:"active"`
 }
 
 type PiAgentCommand struct {
@@ -1723,6 +1731,9 @@ func (s PiSession) Validate() error {
 	if s.MessageCount < 0 || s.MessageCount > MaxPiMessageCount {
 		return fmt.Errorf("messageCount out of range")
 	}
+	if s.SizeBytes != nil && (*s.SizeBytes < 0 || *s.SizeBytes > MaxPiSessionSizeBytes) {
+		return fmt.Errorf("sizeBytes out of range")
+	}
 	if s.CreatedAt == "" {
 		return fmt.Errorf("createdAt required")
 	}
@@ -1756,6 +1767,7 @@ type piSessionRaw struct {
 	Cwd          *string `json:"cwd"`
 	Title        *string `json:"title"`
 	MessageCount *int    `json:"messageCount"`
+	SizeBytes    *int64  `json:"sizeBytes"`
 	CreatedAt    *string `json:"createdAt"`
 	ModifiedAt   *string `json:"modifiedAt"`
 	Persisted    *bool   `json:"persisted"`
@@ -1794,6 +1806,7 @@ var piSessionFieldNames = map[string]bool{
 	"cwd":          true,
 	"title":        true,
 	"messageCount": true,
+	"sizeBytes":    true,
 	"createdAt":    true,
 	"modifiedAt":   true,
 	"persisted":    true,
@@ -1868,6 +1881,7 @@ func (s *PiSession) assignFromRaw(raw *piSessionRaw) error {
 	s.Cwd = *raw.Cwd
 	s.Title = *raw.Title
 	s.MessageCount = *raw.MessageCount
+	s.SizeBytes = raw.SizeBytes
 	s.CreatedAt = *raw.CreatedAt
 	s.ModifiedAt = *raw.ModifiedAt
 	s.Persisted = *raw.Persisted

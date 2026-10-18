@@ -179,6 +179,9 @@ type piSessionRow struct {
 	ModifiedAt             time.Time
 	SeenAt                 time.Time
 	OwnerUserID            string
+	// SizeBytes 是 Pi 会话文件的实时大小，来自 sidecar。它是响应元数据，
+	// 不进入 pi_sessions 持久化表；缺失时保持 nil。
+	SizeBytes *int64
 }
 
 type publicPiSession struct {
@@ -188,6 +191,7 @@ type publicPiSession struct {
 	AccessRole   string `json:"accessRole"`
 	Title        string `json:"title,omitempty"`
 	MessageCount int    `json:"messageCount"`
+	SizeBytes    *int64 `json:"sizeBytes,omitempty"`
 	CreatedAt    string `json:"createdAt,omitempty"`
 	ModifiedAt   string `json:"modifiedAt,omitempty"`
 	Persisted    bool   `json:"persisted"`
@@ -1606,6 +1610,7 @@ func (s *Server) canonicalizePiSessionFromSidecar(deviceID string, authCtx piAut
 		Cwd:                    cwd,
 		Title:                  title,
 		MessageCount:           sc.MessageCount,
+		SizeBytes:              sc.SizeBytes,
 		Persisted:              sc.Persisted,
 		Active:                 sc.Active,
 		CreatedAt:              createdAt,
@@ -1808,6 +1813,7 @@ func toPublicSession(meta *piSessionRow) publicPiSession {
 		ProjectID:    meta.ProjectID,
 		Title:        title,
 		MessageCount: meta.MessageCount,
+		SizeBytes:    meta.SizeBytes,
 		CreatedAt:    meta.CreatedAt.Format(time.RFC3339Nano),
 		ModifiedAt:   meta.ModifiedAt.Format(time.RFC3339Nano),
 		Persisted:    meta.Persisted,

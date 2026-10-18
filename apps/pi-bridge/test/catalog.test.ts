@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PiBridge, SidecarSessionCatalog, activeKey } from '../dist/main.js'
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -151,6 +151,23 @@ test('active sessions merge durable metadata without regressing live activity', 
   assert.equal(sessions[0].title, 'Metadata-only rename')
   assert.equal(sessions[0].messageCount, 9)
   assert.equal((await catalog.getSession({ cwd: '/work/proj', sessionId: 'nat_shared' })).modifiedAt, '2027-01-02T00:00:00.000Z')
+})
+
+test('listSessions reports the persisted Pi session file size', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cm-pi-size-'))
+  const sessionFile = join(root, 'native_size.jsonl')
+  const contents = 'x'.repeat(12345)
+  writeFileSync(sessionFile, contents)
+  try {
+    const catalog = new SidecarSessionCatalog()
+    catalog.setSessionManager(makeSessionManager([{ id: 'native_size', cwd: root, path: sessionFile }]) as unknown as never)
+    const sessions = await catalog.listSessions(root)
+    assert.equal(sessions.length, 1)
+    assert.equal(sessions[0].messageCount, 3)
+    assert.equal(sessions[0].sizeBytes, Buffer.byteLength(contents))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('createSession fallback title does not expose the workspace name', async () => {

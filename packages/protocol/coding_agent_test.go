@@ -94,16 +94,17 @@ func TestIsNativeFilesystemRoot(t *testing.T) {
 }
 
 func TestPiSessionUnmarshalStrict(t *testing.T) {
+	sizeBytes := int64(4096)
 	valid := func() PiSession {
 		return PiSession{
-			NativeID: "nat_1", Cwd: "/work/proj", Title: "t", MessageCount: 3,
+			NativeID: "nat_1", Cwd: "/work/proj", Title: "t", MessageCount: 3, SizeBytes: &sizeBytes,
 			CreatedAt: testNow, ModifiedAt: testNow, Persisted: true, Active: false,
 		}
 	}
 	validJSON := func() []byte {
 		s := valid()
-		return []byte(fmt.Sprintf(`{"nativeId":%q,"cwd":%q,"title":%q,"messageCount":%d,"createdAt":%q,"modifiedAt":%q,"persisted":%t,"active":%t}`,
-			s.NativeID, s.Cwd, s.Title, s.MessageCount, s.CreatedAt, s.ModifiedAt, s.Persisted, s.Active))
+		return []byte(fmt.Sprintf(`{"nativeId":%q,"cwd":%q,"title":%q,"messageCount":%d,"sizeBytes":%d,"createdAt":%q,"modifiedAt":%q,"persisted":%t,"active":%t}`,
+			s.NativeID, s.Cwd, s.Title, s.MessageCount, *s.SizeBytes, s.CreatedAt, s.ModifiedAt, s.Persisted, s.Active))
 	}
 
 	// Valid decodes and preserves all fields.
@@ -112,7 +113,7 @@ func TestPiSessionUnmarshalStrict(t *testing.T) {
 		if err := json.Unmarshal(validJSON(), &s); err != nil {
 			t.Fatalf("valid unmarshal: %v", err)
 		}
-		if s.NativeID != "nat_1" || s.Cwd != "/work/proj" || s.Title != "t" || s.MessageCount != 3 || !s.Persisted || s.Active {
+		if s.NativeID != "nat_1" || s.Cwd != "/work/proj" || s.Title != "t" || s.MessageCount != 3 || s.SizeBytes == nil || *s.SizeBytes != 4096 || !s.Persisted || s.Active {
 			t.Fatalf("valid unmarshal mutated fields: %+v", s)
 		}
 	}
@@ -167,6 +168,10 @@ func TestPiSessionValidate(t *testing.T) {
 		{"title too long", func(s *PiSession) { s.Title = strings.Repeat("a", MaxPiTitleBytes+1) }, true},
 		{"negative count", func(s *PiSession) { s.MessageCount = -1 }, true},
 		{"count too large", func(s *PiSession) { s.MessageCount = MaxPiMessageCount + 1 }, true},
+		{"negative size", func(s *PiSession) { size := int64(-1); s.SizeBytes = &size }, true},
+		{"size too large", func(s *PiSession) { size := MaxPiSessionSizeBytes + 1; s.SizeBytes = &size }, true},
+		{"zero size ok", func(s *PiSession) { size := int64(0); s.SizeBytes = &size }, false},
+		{"max size ok", func(s *PiSession) { size := MaxPiSessionSizeBytes; s.SizeBytes = &size }, false},
 		{"empty created", func(s *PiSession) { s.CreatedAt = "" }, true},
 		{"bad created", func(s *PiSession) { s.CreatedAt = "not-a-date" }, true},
 		{"empty modified", func(s *PiSession) { s.ModifiedAt = "" }, true},

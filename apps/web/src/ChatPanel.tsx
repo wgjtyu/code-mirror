@@ -7,6 +7,7 @@ import { Composer } from "./Composer";
 import { MessageBlockSegment, MessageList } from "./MessageList";
 import { ModelPickerModal } from "./ModelPickerModal";
 import { SessionApprovalHistoryModal } from "./SessionApprovalHistoryModal";
+import { SessionStorageInfoPopover } from "./SessionStorageInfoPopover";
 import { ContextUsage, ContextUsageBadge, formatTokenCount } from "./contextUsage";
 import { latestPiTokenSpeed } from "./piEvent";
 import { InboxHistoryItem, PromptAgent, SendShortcut } from "./store";
@@ -197,6 +198,13 @@ export function ChatPanel({
       <Group justify="space-between" mb={8} className="session-header" wrap="nowrap">
         <Group className="chat-title-group" gap="xs" wrap="nowrap">
           <Title className="chat-session-title" order={2} size="h4">{selectedSession?.title || "Session"}</Title>
+          {piTextOnly && (
+            <SessionStorageInfoPopover
+              deviceId={deviceId}
+              piTextOnly
+              sessionId={selectedSession?.id}
+            />
+          )}
           {!isMobileConsole && (
             <Group className="chat-title-status" gap={6} wrap="nowrap">
               {loadedRecordsBadge}

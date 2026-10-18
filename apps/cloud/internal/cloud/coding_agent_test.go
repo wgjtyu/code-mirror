@@ -46,6 +46,14 @@ func TestPublicPiSessionTitleRedactsPaths(t *testing.T) {
 	}
 }
 
+func TestPublicPiSessionPreservesSizeBytes(t *testing.T) {
+	sizeBytes := int64(8192)
+	public := toPublicSession(&piSessionRow{Title: "Sized", Cwd: "/work/repo", SizeBytes: &sizeBytes})
+	if public.SizeBytes == nil || *public.SizeBytes != sizeBytes {
+		t.Fatalf("sizeBytes = %v, want %d", public.SizeBytes, sizeBytes)
+	}
+}
+
 func newTestServerWithDB(t *testing.T) *Server {
 	t.Helper()
 	return NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})

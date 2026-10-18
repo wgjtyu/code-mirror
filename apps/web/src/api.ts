@@ -36,6 +36,9 @@ export type Session = {
   title?: string;
   directory?: string;
   projectID?: string;
+  // Pi 会话目录返回的实时元数据，OpenCode 会话不设置。
+  messageCount?: number;
+  sizeBytes?: number;
   updatedAt?: string;
   seenAt?: string;
   createdAt?: string;
@@ -1383,6 +1386,8 @@ export type PiSession = {
   accessRole: ResourceAccessRole;
   title?: string;
   messageCount: number;
+  // Pi 端会话文件大小，旧 Agent/sidecar 不返回。
+  sizeBytes?: number;
   createdAt?: string;
   modifiedAt?: string;
   persisted: boolean;
