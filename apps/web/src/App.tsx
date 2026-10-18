@@ -1659,18 +1659,28 @@ export function App() {
           )
         : null;
     if (currentKey === inboxPresentation.activeKey) return;
-    const stateReturnTo = (location.state as { returnTo?: unknown } | null)
-      ?.returnTo;
+    const state = location.state as
+      | { returnTo?: unknown; returnToState?: unknown }
+      | null;
+    const stateReturnTo = state?.returnTo;
     const stateRoute = isTrustedReturnTo(stateReturnTo)
       ? parseRoute(
           new URL(stateReturnTo as string, window.location.origin).pathname,
         )
       : null;
-    const returnTo =
+    // 已在交互页时保留原来的返回目标（队列推进）；在其他页面时把当前页面
+    // 当作返回目标。不能沿用当前页面自己的 returnTo 状态，否则审批结束后会
+    // 跳过用户正在看的页面（例如从 Recent 进入聊天后被审批打断）。
+    const reuseReturnTo =
+      Boolean(currentKey) &&
       stateRoute?.name !== "inboxInteraction" &&
-      isTrustedReturnTo(stateReturnTo)
-        ? stateReturnTo
-        : location.pathname + location.search;
+      isTrustedReturnTo(stateReturnTo);
+    const returnTo = reuseReturnTo
+      ? (stateReturnTo as string)
+      : location.pathname + location.search;
+    const returnToState = reuseReturnTo
+      ? state?.returnToState
+      : state ?? undefined;
     const active = inboxPresentation.active;
     navigate(
       inboxInteractionPath(
@@ -1680,7 +1690,15 @@ export function App() {
         active.item.projectPath,
         active.kind === "pi-approval" ? active.item.sessionId : active.item.sessionID,
       ),
-      { state: { returnTo }, replace: Boolean(currentKey) },
+      {
+        state: {
+          returnTo,
+          ...(returnToState !== undefined && returnToState !== null
+            ? { returnToState }
+            : {}),
+        },
+        replace: Boolean(currentKey),
+      },
     );
   }, [
     isMobileConsole,
@@ -2028,8 +2046,9 @@ export function App() {
       new URLSearchParams(location.search).get("projectPath") || "",
       new URLSearchParams(location.search).get("sessionId") || "",
     );
-    const returnToState = (location.state as { returnTo?: unknown } | null)
-      ?.returnTo;
+    const routeState = location.state as
+      | { returnTo?: unknown; returnToState?: unknown }
+      | null;
     onMobileBackHandler = () => {
       if (
         (kind === "question" && (answeringQuestionId === routeInteractionKey || answeringQuestionId === interactionId)) ||
@@ -2050,8 +2069,14 @@ export function App() {
             new URLSearchParams(location.search).get("sessionId") || "",
           ),
         );
-      if (isTrustedReturnTo(returnToState)) {
-        navigate(returnToState as string);
+      if (isTrustedReturnTo(routeState?.returnTo)) {
+        navigate(
+          routeState.returnTo as string,
+          routeState?.returnToState !== undefined &&
+            routeState.returnToState !== null
+            ? { state: routeState.returnToState }
+            : undefined,
+        );
       } else {
         navigate("/");
       }

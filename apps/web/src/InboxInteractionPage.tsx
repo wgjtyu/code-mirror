@@ -19,14 +19,26 @@ function readReturnTo(location: ReturnType<typeof useLocation>): string | null {
   return state!.returnTo as string;
 }
 
-function gotoNextOrReturn(navigate: ReturnType<typeof useNavigate>, next: InboxInteraction | null, returnTo: string | null) {
+// readReturnToState 取出中断页面的 history state，返回时原样带回，恢复该页
+// 自己的返回链（例如从 Recent 进入聊天后被打断）。
+function readReturnToState(location: ReturnType<typeof useLocation>): unknown {
+  const state = (location.state as { returnToState?: unknown } | null);
+  return state?.returnToState ?? undefined;
+}
+
+function gotoNextOrReturn(navigate: ReturnType<typeof useNavigate>, next: InboxInteraction | null, returnTo: string | null, returnToState: unknown) {
   if (next) {
     const path = inboxInteractionPath(next.item.deviceId, next.kind, next.item.id, next.item.projectPath, interactionSessionId(next));
-    navigate(path, { state: returnTo ? { returnTo } : undefined, replace: true });
+    const state = {
+      ...(returnTo ? { returnTo } : {}),
+      ...(returnToState !== undefined && returnToState !== null ? { returnToState } : {}),
+    };
+    navigate(path, { state: Object.keys(state).length > 0 ? state : undefined, replace: true });
     return;
   }
   if (returnTo) {
-    navigate(returnTo, { replace: true });
+    // 回到中断页面时恢复它自己的 state，而不是嵌套的 returnTo。
+    navigate(returnTo, { state: returnToState, replace: true });
     return;
   }
   const route = parseRoute(window.location.pathname);
@@ -63,6 +75,7 @@ export function InboxInteractionPage() {
   const [targetedRefreshStatus, setTargetedRefreshStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
 
   const returnTo = useMemo(() => readReturnTo(location), [location]);
+  const returnToState = useMemo(() => readReturnToState(location), [location]);
 
   const permission = useWebStore((state) => (kind === "permission" ? state.pendingPermissions.find((entry) => entry.id === interactionId && entry.deviceId === deviceId && (!projectPath || entry.projectPath === projectPath) && (!interactionSessionID || entry.sessionID === interactionSessionID)) || null : null));
   const question = useWebStore((state) => (kind === "question" ? state.pendingQuestions.find((entry) => entry.id === interactionId && entry.deviceId === deviceId && (!projectPath || entry.projectPath === projectPath) && (!interactionSessionID || entry.sessionID === interactionSessionID)) || null : null));
@@ -138,18 +151,22 @@ export function InboxInteractionPage() {
     const next = inboxPresentation.next[0] || null;
     if (activeKey) later(activeKey);
     if (next) {
-      navigate(inboxInteractionPath(next.item.deviceId, next.kind, next.item.id, next.item.projectPath, interactionSessionId(next)), { state: returnTo ? { returnTo } : undefined, replace: true });
+      const state = {
+        ...(returnTo ? { returnTo } : {}),
+        ...(returnToState !== undefined && returnToState !== null ? { returnToState } : {}),
+      };
+      navigate(inboxInteractionPath(next.item.deviceId, next.kind, next.item.id, next.item.projectPath, interactionSessionId(next)), { state: Object.keys(state).length > 0 ? state : undefined, replace: true });
       return;
     }
-    navigate(returnTo || inboxPath);
+    navigate(returnTo || inboxPath, { state: returnToState });
   }
 
   useEffect(() => {
     if (!inboxPresentation.hydrated || isDeferred || !lastActiveKeyRef.current) return;
     const stillPending = (kind === "permission" && permission) || (kind === "pi-approval" && piApproval) || (kind === "question" && question);
     if (stillPending || !hadInteractionRef.current) return;
-    gotoNextOrReturn(navigate, inboxPresentation.active, returnTo);
-  }, [inboxPresentation.hydrated, isDeferred, kind, permission, piApproval, question, inboxPresentation.active, returnTo, navigate]);
+    gotoNextOrReturn(navigate, inboxPresentation.active, returnTo, returnToState);
+  }, [inboxPresentation.hydrated, isDeferred, kind, permission, piApproval, question, inboxPresentation.active, returnTo, returnToState, navigate]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -195,7 +212,7 @@ export function InboxInteractionPage() {
           <Group gap="xs">
             <Button color="blue" onClick={() => navigate(inboxPath)}>Open Inbox</Button>
             {returnTo && (
-              <Button variant="light" color="blue" onClick={() => navigate(returnTo)}>
+              <Button variant="light" color="blue" onClick={() => navigate(returnTo, { state: returnToState })}>
                 Back to previous page
               </Button>
             )}
