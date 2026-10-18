@@ -713,11 +713,17 @@ func (s *Server) canAccessOpencodeResource(user User, deviceID string, request p
 
 func (s *Server) filterOpencodeResponse(user User, deviceID string, request protocol.Envelope, response protocol.Envelope) protocol.Envelope {
 	hasDeviceAccess := s.canAccessDevice(user, deviceID, resourceRoleViewer)
-	if hasDeviceAccess || len(response.Body) == 0 {
+	if len(response.Body) == 0 {
 		return response
 	}
+	// 项目删除墓碑必须对设备所有者同样生效：否则 Agent 的 /project 列表会
+	// 让已经删除的项目立即回到 Web 列表。无设备访问权时，额外按资源授权
+	// 过滤，保持原有的共享可见性边界。
 	if request.Method == http.MethodGet && request.Path == "/project" {
-		response.Body = s.filterProjectResponse(user, deviceID, response.Body)
+		response.Body = s.filterProjectResponse(user, deviceID, response.Body, !hasDeviceAccess)
+		return response
+	}
+	if hasDeviceAccess {
 		return response
 	}
 	if request.Method == http.MethodGet && request.Path == "/session" {
@@ -756,32 +762,48 @@ func (s *Server) filterOpencodeResponse(user User, deviceID string, request prot
 	return response
 }
 
-func (s *Server) filterProjectResponse(user User, deviceID string, body json.RawMessage) json.RawMessage {
+func (s *Server) filterProjectResponse(user User, deviceID string, body json.RawMessage, restrictVisibility bool) json.RawMessage {
 	var projects []map[string]any
 	if err := json.Unmarshal(body, &projects); err != nil {
 		return body
 	}
-	visible := map[string]bool{}
-	resources, err := s.resources.listProjects()
+	deleted, err := s.resources.deletedProjectDirectories(deviceID)
 	if err != nil {
-		return body
+		zap.L().Warn("could not load deleted project directories",
+			zap.String("deviceID", deviceID),
+			zap.Error(err),
+		)
+		deleted = map[string]struct{}{}
 	}
-	for _, project := range resources {
-		// Pi backend projects are owned by the dedicated Pi project API; never
-		// authorize or reveal OpenCode project metadata via a same-cwd Pi
-		// project grant. Only OpenCode-backed projects contribute visibility.
-		if project.BackendKind != string(protocol.BackendKindOpencode) {
-			continue
+	visible := map[string]bool{}
+	if restrictVisibility {
+		resources, err := s.resources.listProjects()
+		if err != nil {
+			return body
 		}
-		if project.DeviceID == deviceID && s.projectAccessRole(user, project) != "" {
-			visible[project.Directory] = true
+		for _, project := range resources {
+			// Pi backend projects are owned by the dedicated Pi project API; never
+			// authorize or reveal OpenCode project metadata via a same-cwd Pi
+			// project grant. Only OpenCode-backed projects contribute visibility.
+			if project.BackendKind != string(protocol.BackendKindOpencode) {
+				continue
+			}
+			if project.DeviceID == deviceID && s.projectAccessRole(user, project) != "" {
+				visible[project.Directory] = true
+			}
 		}
 	}
 	filtered := make([]map[string]any, 0, len(projects))
 	for _, project := range projects {
-		if worktree, _ := project["worktree"].(string); visible[cleanDirectory(worktree)] {
-			filtered = append(filtered, project)
+		worktree, _ := project["worktree"].(string)
+		directory := cleanDirectory(worktree)
+		if _, removed := deleted[directory]; removed {
+			continue
 		}
+		if restrictVisibility && !visible[directory] {
+			continue
+		}
+		filtered = append(filtered, project)
 	}
 	filteredBody, err := json.Marshal(filtered)
 	if err != nil {

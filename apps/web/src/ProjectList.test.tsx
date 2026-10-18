@@ -118,6 +118,56 @@ describe("RecentProjectsList", () => {
     });
   });
 
+  it("triggers onDeleteProject for an owned project without selecting it", async () => {
+    const onSelect = vi.fn();
+    const onDeleteProject = vi.fn();
+    render(
+      <MantineProvider>
+        <RecentProjectsList
+          currentPath=""
+          onSelect={onSelect}
+          onShareProject={vi.fn()}
+          onDeleteProject={onDeleteProject}
+          projectStatusByPath={{}}
+          projectResourcesByDirectory={{
+            "/workspace/app": { id: "res_1", deviceId: "dev_1", ownerUserId: "usr_1", directory: "/workspace/app", accessRole: "owner", backendKind: "opencode", createdAt: "", updatedAt: "" },
+          }}
+          projects={[{ id: "proj_1", worktree: "/workspace/app" }]}
+        />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Delete project app" }));
+    expect(onDeleteProject).toHaveBeenCalledWith({
+      id: "res_1",
+      name: "app",
+      directory: "/workspace/app",
+      accessRole: "owner",
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("does not offer project deletion for Pi or shared projects", () => {
+    render(
+      <MantineProvider>
+        <RecentProjectsList
+          currentPath=""
+          onSelect={vi.fn()}
+          onShareProject={vi.fn()}
+          onDeleteProject={vi.fn()}
+          projectStatusByPath={{}}
+          projectResourcesByDirectory={{}}
+          projects={[
+            { id: "pip_1", worktree: "pi-project:pip_1", title: "Pi project", accessRole: "owner" },
+            { id: "proj_shared", worktree: "/workspace/shared", accessRole: "operator" },
+          ]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.queryByRole("button", { name: /Delete project/ })).not.toBeInTheDocument();
+  });
+
   it("triggers onSelect on Enter key press on main button", async () => {
     const onSelect = vi.fn();
     render(

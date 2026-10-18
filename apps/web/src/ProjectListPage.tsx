@@ -13,6 +13,7 @@ export function ProjectListPage() {
     onRestartServe,
     onSelectProject,
     onShareProject,
+    onDeleteProject,
     projectStatusByPath,
     projectResourcesByDirectory,
     projects,
@@ -30,6 +31,7 @@ export function ProjectListPage() {
       onRestartServe={onRestartServe}
       onSelectProject={onSelectProject}
       onShareProject={onShareProject}
+      onDeleteProject={onDeleteProject}
       projectStatusByPath={projectStatusByPath}
       projectResourcesByDirectory={projectResourcesByDirectory}
       projects={projects}

@@ -313,6 +313,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/resources/projects/{id}/session-preferences", s.requireAuth(s.handleListSessionPreferences))
 	s.mux.HandleFunc("GET /api/resources/projects/{id}/sessions", s.requireAuth(s.handleListProjectSessions))
 	s.mux.HandleFunc("GET /api/resources/projects/{id}", s.requireAuth(s.handleResolveProject))
+	s.mux.HandleFunc("DELETE /api/resources/projects/{id}", s.requireAuth(s.handleDeleteResourceProject))
 	s.mux.HandleFunc("PUT /api/resources/sessions/{id}/preference", s.requireAuth(s.handleUpdateSessionPreference))
 	s.mux.HandleFunc("DELETE /api/resources/sessions/{id}", s.requireAuth(s.handleDeleteResourceSession))
 	s.mux.HandleFunc("GET /api/resources/sessions/{id}", s.requireAuth(s.handleResolveSession))
@@ -817,6 +818,64 @@ func (s *Server) handleResolveSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, session)
+}
+
+func (s *Server) handleDeleteResourceProject(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	projectID := r.PathValue("id")
+	if projectID == "" {
+		writeError(w, http.StatusNotFound, "project_not_found", "project not found")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), projectDeleteTimeout)
+	defer cancel()
+
+	result, err := s.deleteProject(ctx, user, projectID)
+	if err != nil {
+		zap.L().Error("project deletion failed",
+			zap.String("projectID", projectID),
+			zap.Error(err),
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "project_not_found", "project not found")
+			return
+		}
+		if errors.Is(err, errSessionBusy) {
+			writeError(w, http.StatusConflict, "session_busy", "a session in this project is busy or in retry state")
+			return
+		}
+		if errors.Is(err, errSessionRetryTooMany) {
+			writeError(w, http.StatusTooManyRequests, "session_retry", "session retry-after limit reached")
+			return
+		}
+		if err.Error() == "agent is offline" {
+			writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
+			return
+		}
+		if err.Error() == "device is no longer active" {
+			writeError(w, http.StatusNotFound, "project_not_found", "project not found")
+			return
+		}
+		var upErr *upstreamSessionDeleteError
+		if errors.As(err, &upErr) {
+			writeError(w, http.StatusBadGateway, "upstream_delete_failed", upErr.message)
+			return
+		}
+		status, code := tunnelHTTPError(err)
+		writeError(w, status, code, "project deletion failed")
+		return
+	}
+	s.publishProjectDeletionEvents(result)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                true,
+		"projectId":         result.ProjectID,
+		"deletedSessionIds": result.SessionIDs,
+	})
 }
 
 func (s *Server) handleDeleteResourceSession(w http.ResponseWriter, r *http.Request) {

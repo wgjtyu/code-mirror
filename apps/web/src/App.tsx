@@ -131,6 +131,8 @@ import { DeviceLifecycleModal } from "./DeviceLifecycleModal";
 import { useDeviceLifecycleActions } from "./useDeviceLifecycleActions";
 import { useSessionDeletion } from "./useSessionDeletion";
 import { SessionDeletionModal } from "./SessionDeletionModal";
+import { useProjectDeletion } from "./useProjectDeletion";
+import { ProjectDeletionModal } from "./ProjectDeletionModal";
 import { useAccountInteractionEvents } from "./useAccountInteractionEvents";
 import { usePiRecentSessions } from "./usePiRecentSessions";
 import { usePiProjectSessionActivity } from "./usePiProjectSessionActivity";
@@ -1320,6 +1322,44 @@ export function App() {
     selectedSessionId,
     setError,
   });
+  const projectDeletion = useProjectDeletion({
+    currentUserId: currentUser?.id,
+    currentDeviceId: selectedDeviceId,
+    addNotificationHistory,
+    onDeleted: async ({ deviceId, projectId, directory, sessionIds }) => {
+      // 先删除本地会话缓存和附件草稿，再刷新资源列表，防止失效项目或会话
+      // 在刷新完成前被旧缓存重新显示。
+      await purgeProjectSessions(deviceId, sessionIds, directory, currentUser?.id);
+      const store = useWebStore.getState();
+      store.setDeviceProjects(
+        deviceId,
+        (store.projectsByDeviceId[deviceId] || []).filter(
+          (project) => project.worktree !== directory,
+        ),
+      );
+      setProjectResources(
+        projectResourcesRef.current.filter(
+          (project) => !(project.deviceId === deviceId && project.id === projectId),
+        ),
+      );
+      const route = parseRoute(pathnameRef.current);
+      const routedSessionDeleted = matchesRoutedRoute(route, deviceId, sessionIds);
+      const routedProject =
+        route && "deviceId" in route && route.deviceId === deviceId
+          ? ("projectId" in route && route.projectId === projectId) ||
+            activeDirectoryRef.current === directory
+          : false;
+      if (routedSessionDeleted || routedProject) {
+        navigate(routeToPath({ name: "projects", deviceId }), { replace: true });
+      }
+      await Promise.allSettled([
+        refreshProjectResources(),
+        refreshSessionResources(),
+        refreshMyShares(),
+      ]);
+    },
+  });
+
   const {
     refreshPendingSessionStatuses,
     refreshSelectedSessionStatus,
@@ -1886,6 +1926,7 @@ export function App() {
     openDeviceReassociation: deviceLifecycle.openRotate,
     openDeviceDeletion: deviceLifecycle.openDelete,
     openProjectShare,
+    openProjectDeletion: projectDeletion.open,
     openSessionShare,
     printMessage,
     projectPathInput,
@@ -2263,6 +2304,11 @@ export function App() {
             state={sessionDeletion}
             onClose={sessionDeletion.close}
             onConfirm={sessionDeletion.remove}
+          />
+          <ProjectDeletionModal
+            state={projectDeletion}
+            onClose={projectDeletion.close}
+            onConfirm={projectDeletion.remove}
           />
           <ConsoleHeader {...consoleHeaderProps} />
           {!isMobileConsole &&

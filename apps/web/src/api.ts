@@ -899,6 +899,22 @@ export async function deleteSessionResource(
   );
 }
 
+export type DeleteProjectResponse = {
+  ok: true;
+  projectId: string;
+  deletedSessionIds: string[];
+};
+
+export async function deleteProjectResource(
+  projectId: string,
+  options: RequestSignalOptions = {},
+) {
+  return request<DeleteProjectResponse>(
+    `/api/resources/projects/${encodeURIComponent(projectId)}`,
+    { method: "DELETE", signal: options.signal },
+  );
+}
+
 export async function listMyShares() {
   return request<{ projects: ProjectResource[]; sessions: SessionResource[] }>(
     "/api/shares/mine",

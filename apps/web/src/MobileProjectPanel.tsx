@@ -1,9 +1,9 @@
 import { ComponentProps, useEffect, useRef } from "react";
 import { ActionIcon, Box, Card, Group, Progress, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
-import { IconRefresh, IconRefreshDot, IconShare3 } from "@tabler/icons-react";
+import { IconRefresh, IconRefreshDot, IconShare3, IconTrash } from "@tabler/icons-react";
 import { isPiProjectWorkspaceKey, OpencodeProject, ProjectResource } from "./api";
-import { canShare } from "./accessRoles";
-import type { ProjectListMetrics, ShareableProject } from "./ProjectList";
+import { canDeleteProject, canShare } from "./accessRoles";
+import type { DeletableProject, ProjectListMetrics, ShareableProject } from "./ProjectList";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { ProjectStatusBadge } from "./ProjectStatusBadge";
 
@@ -16,6 +16,7 @@ type MobileProjectPanelProps = {
   onRestartServe: () => void;
   onSelectProject: (path: string) => void;
   onShareProject: (project: ShareableProject) => void;
+  onDeleteProject?: (project: DeletableProject) => void;
   projectStatusByPath: Record<string, ProjectCardStatus>;
   projectResourcesByDirectory: Record<string, ProjectResource>;
   projects: OpencodeProject[];
@@ -33,6 +34,7 @@ export function MobileProjectPanel({
   onRestartServe,
   onSelectProject,
   onShareProject,
+  onDeleteProject,
   projectStatusByPath,
   projectResourcesByDirectory,
   projects,
@@ -155,6 +157,23 @@ export function MobileProjectPanel({
                             }}
                           >
                             <IconShare3 size={16} stroke={2} />
+                          </ActionIcon>
+                        </Tooltip>
+                      )}
+                      {onDeleteProject && resource && canDeleteProject(role) && !piProject && resource.backendKind !== "pi" && (
+                        <Tooltip label="Delete project" openDelay={300} withArrow>
+                          <ActionIcon
+                            size="sm"
+                            variant="subtle"
+                            color="red"
+                            className="resource-delete-button"
+                            aria-label={`Delete project ${name}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onDeleteProject({ id: resource.id, name, directory: resource.directory || project.worktree, accessRole: role });
+                            }}
+                          >
+                            <IconTrash size={16} stroke={2} />
                           </ActionIcon>
                         </Tooltip>
                       )}

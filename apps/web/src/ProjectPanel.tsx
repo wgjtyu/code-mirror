@@ -3,7 +3,7 @@ import { IconArrowLeft } from "@tabler/icons-react";
 import { OpencodeProject, ProjectResource } from "./api";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { RecentProjectsList } from "./ProjectList";
-import type { ProjectListMetrics, ShareableProject } from "./ProjectList";
+import type { DeletableProject, ProjectListMetrics, ShareableProject } from "./ProjectList";
 
 export function ProjectPanel({
   busy,
@@ -17,6 +17,7 @@ export function ProjectPanel({
   onRestartServe,
   onSelectProject,
   onShareProject,
+  onDeleteProject,
   idleProjectPaths,
   onProjectListMetricsChange,
   projectStatusByPath,
@@ -38,6 +39,7 @@ export function ProjectPanel({
   onRestartServe: () => void;
   onSelectProject: (path: string) => void;
   onShareProject: (project: ShareableProject) => void;
+  onDeleteProject?: (project: DeletableProject) => void;
   idleProjectPaths?: Set<string>;
   onProjectListMetricsChange?: (metrics: ProjectListMetrics) => void;
   projectStatusByPath: Record<string, ProjectCardStatus>;
@@ -80,7 +82,7 @@ export function ProjectPanel({
         value={100}
       />
       <Stack className="project-content" gap="sm">
-        <RecentProjectsList projects={projects} currentPath={currentPath} idleProjectPaths={idleProjectPaths} projectStatusByPath={projectStatusByPath} onSelect={onSelectProject} onShareProject={onShareProject} onProjectListMetricsChange={onProjectListMetricsChange} projectResourcesByDirectory={projectResourcesByDirectory} />
+        <RecentProjectsList projects={projects} currentPath={currentPath} idleProjectPaths={idleProjectPaths} projectStatusByPath={projectStatusByPath} onSelect={onSelectProject} onShareProject={onShareProject} onDeleteProject={onDeleteProject} onProjectListMetricsChange={onProjectListMetricsChange} projectResourcesByDirectory={projectResourcesByDirectory} />
         {canOpenPath && (
           <Group className="project-open-row" gap="xs" align="flex-end" wrap="nowrap">
             <TextInput className="project-path-input" label="Project path" value={currentPath} onChange={(event) => onPathChange(event.currentTarget.value)} placeholder="/Users/you/project" />

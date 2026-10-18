@@ -159,6 +159,39 @@ describe("MobileProjectPanel", () => {
     expect(onShareProject.mock.calls[0][0].directory).toBe("/workspace/app");
   });
 
+  it("renders delete action for an owned project and stops card navigation", async () => {
+    const onSelectProject = vi.fn();
+    const onDeleteProject = vi.fn();
+    render(
+      <MantineProvider>
+        <MobileProjectPanel
+          {...baseProps}
+          onSelectProject={onSelectProject}
+          onDeleteProject={onDeleteProject}
+        />
+      </MantineProvider>,
+    );
+
+    const deleteButton = screen.getByRole("button", { name: "Delete project app" });
+    await userEvent.click(deleteButton);
+    expect(onDeleteProject).toHaveBeenCalledWith(expect.objectContaining({
+      id: "res_1",
+      directory: "/workspace/app",
+      accessRole: "owner",
+    }));
+    expect(onSelectProject).not.toHaveBeenCalled();
+  });
+
+  it("does not render delete action without an owner project", () => {
+    render(
+      <MantineProvider>
+        <MobileProjectPanel {...baseProps} onDeleteProject={vi.fn()} projectResourcesByDirectory={{}} />
+      </MantineProvider>,
+    );
+
+    expect(screen.queryByRole("button", { name: /Delete project/ })).not.toBeInTheDocument();
+  });
+
   it("does not render share button for projects without share access", () => {
     render(
       <MantineProvider>

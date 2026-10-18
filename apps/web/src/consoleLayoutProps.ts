@@ -27,7 +27,7 @@ import {
   PromptAgent,
   SendShortcut,
 } from "./store";
-import { ProjectListMetrics, ShareableProject } from "./ProjectList";
+import { DeletableProject, ProjectListMetrics, ShareableProject } from "./ProjectList";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
 import { sendShortcutLabel } from "./modelUtils";
@@ -103,6 +103,7 @@ type UseConsoleLayoutPropsOptions = {
   onModelPickerOpen?: () => void;
   olderSessionsLoading: boolean;
   openProjectShare: (project: ShareableProject) => void;
+  openProjectDeletion: (project: DeletableProject) => void;
   openDeviceShare: () => void;
   openDeviceReassociation: (device: Device) => void;
   openDeviceDeletion: (device: Device) => void;
@@ -216,6 +217,7 @@ export function buildConsoleLayoutProps({
   onModelPickerOpen,
   olderSessionsLoading,
   openProjectShare,
+  openProjectDeletion,
   openDeviceShare,
   openDeviceReassociation,
   openDeviceDeletion,
@@ -291,6 +293,7 @@ export function buildConsoleLayoutProps({
     onRestartServe: () => void restartCurrentServe(),
     onSelectProject: handleOpenProject,
     onShareProject: openProjectShare,
+    onDeleteProject: openProjectDeletion,
     onProjectListMetricsChange: handleProjectListMetricsChange,
     idleProjectPaths: recentIdleProjectPaths,
     projectStatusByPath,

@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
 import { ActionIcon, Box, Stack, Text, Tooltip } from "@mantine/core";
-import { IconGitBranch, IconShare3 } from "@tabler/icons-react";
+import { IconGitBranch, IconShare3, IconTrash } from "@tabler/icons-react";
 import { isPiProjectWorkspaceKey, OpencodeProject, ProjectResource, ResourceAccessRole } from "./api";
-import { canShare } from "./accessRoles";
+import { canDeleteProject, canShare } from "./accessRoles";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { ProjectStatusBadge } from "./ProjectStatusBadge";
 
@@ -13,6 +13,7 @@ export function RecentProjectsList({
   projectStatusByPath,
   onSelect,
   onShareProject,
+  onDeleteProject,
   onProjectListMetricsChange,
   projectResourcesByDirectory,
 }: {
@@ -22,6 +23,7 @@ export function RecentProjectsList({
   projectStatusByPath: Record<string, ProjectCardStatus>;
   onSelect: (path: string) => void;
   onShareProject: (project: ShareableProject) => void;
+  onDeleteProject?: (project: DeletableProject) => void;
   onProjectListMetricsChange?: (metrics: ProjectListMetrics) => void;
   projectResourcesByDirectory: Record<string, ProjectResource>;
 }) {
@@ -90,6 +92,16 @@ export function RecentProjectsList({
                         </ActionIcon>
                       </Tooltip>
                     )}
+                    {onDeleteProject && resource && canDeleteProject(role) && !piProject && resource.backendKind !== "pi" && (
+                      <Tooltip label="Delete project" openDelay={300} withArrow>
+                        <ActionIcon size="sm" variant="subtle" color="red" className="resource-delete-button" aria-label={`Delete project ${name}`} onClick={(event) => {
+                          event.stopPropagation();
+                          onDeleteProject({ id: resource.id, name, directory: resource.directory || project.worktree, accessRole: role });
+                        }}>
+                          <IconTrash size={16} stroke={2} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
                   </span>
                 </div>
               </div>
@@ -105,6 +117,13 @@ export type ShareableProject = {
   id: string;
   title?: string;
   directory?: string;
+  accessRole?: ResourceAccessRole;
+};
+
+export type DeletableProject = {
+  id: string;
+  name: string;
+  directory: string;
   accessRole?: ResourceAccessRole;
 };
 

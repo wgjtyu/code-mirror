@@ -7,6 +7,7 @@ import {
   RequestError,
   decodeMessageBlobUtf8,
   deleteDevice,
+  deleteProjectResource,
   deletePushSubscription,
   deleteSessionResource,
   fetchCurrentProject,
@@ -1012,6 +1013,31 @@ describe("opencode api abort handling", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo | URL, RequestInit?];
     expect(String(call[0])).toBe("/api/resources/sessions/ses_1");
+    expect(call[1]?.method).toBe("DELETE");
+    expect(call[1]?.credentials).toBe("include");
+  });
+
+  it("issues DELETE for deleteProjectResource and returns the deleted session IDs", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          projectId: "proj 1",
+          deletedSessionIds: ["ses_1", "ses_child"],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await deleteProjectResource("proj 1");
+    expect(result).toEqual({
+      ok: true,
+      projectId: "proj 1",
+      deletedSessionIds: ["ses_1", "ses_child"],
+    });
+    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo | URL, RequestInit?];
+    expect(String(call[0])).toBe("/api/resources/projects/proj%201");
     expect(call[1]?.method).toBe("DELETE");
     expect(call[1]?.credentials).toBe("include");
   });

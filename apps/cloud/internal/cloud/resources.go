@@ -1117,7 +1117,9 @@ func (s *resourceStore) upsertCurrentProject(ctx context.Context, ownerUserID st
 	if strings.TrimSpace(project.Worktree) == "" {
 		return errors.New("current project is missing canonical worktree")
 	}
-	return s.upsertProjectBatch(ctx, ownerUserID, deviceID, deviceBackendKind, string(protocol.BackendKindOpencode), []projectMetadata{project})
+	// /project/current 是用户显式打开工作区的动作：清除该目录的项目删除墓碑，
+	// 让已删除的项目可以按用户意图重新登记；catalog 的 /project 列表不会清除。
+	return s.upsertProjectBatch(ctx, ownerUserID, deviceID, deviceBackendKind, string(protocol.BackendKindOpencode), []projectMetadata{project}, true)
 }
 
 // projectMetadata is the minimal typed view of OpenCode project records used
@@ -1136,7 +1138,7 @@ type projectMetadata struct {
 // the canonical SQL. Callers pass the project list they have already decoded
 // and validated. backendKind is the atomic backend all these projects belong
 // to (opencode or pi); deviceBackendKind is the device's persisted backendKind.
-func (s *resourceStore) upsertProjectBatch(ctx context.Context, ownerUserID string, deviceID string, deviceBackendKind string, backendKind string, projects []projectMetadata) error {
+func (s *resourceStore) upsertProjectBatch(ctx context.Context, ownerUserID string, deviceID string, deviceBackendKind string, backendKind string, projects []projectMetadata, reviveDeleted ...bool) error {
 	if s == nil || s.db == nil || len(projects) == 0 {
 		return nil
 	}
@@ -1144,6 +1146,7 @@ func (s *resourceStore) upsertProjectBatch(ctx context.Context, ownerUserID stri
 	if err != nil {
 		return err
 	}
+	allowRevive := len(reviveDeleted) > 0 && reviveDeleted[0]
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1155,7 +1158,7 @@ func (s *resourceStore) upsertProjectBatch(ctx context.Context, ownerUserID stri
 		if directory == "" {
 			continue
 		}
-		if err := s.execProjectUpsert(ctx, tx, ownerUserID, deviceID, deviceBackendKind, atomicBackend, project, now); err != nil {
+		if err := s.execProjectUpsert(ctx, tx, ownerUserID, deviceID, deviceBackendKind, atomicBackend, project, now, allowRevive); err != nil {
 			return err
 		}
 	}
@@ -1165,10 +1168,23 @@ func (s *resourceStore) upsertProjectBatch(ctx context.Context, ownerUserID stri
 // execProjectUpsert writes one project row inside an existing transaction so
 // the array and single-object persistence paths share the canonical SQL.
 // backendKind is the atomic backend the project belongs to (opencode or pi).
-func (s *resourceStore) execProjectUpsert(ctx context.Context, tx *sql.Tx, ownerUserID string, deviceID string, deviceBackendKind string, backendKind string, project projectMetadata, now string) error {
+func (s *resourceStore) execProjectUpsert(ctx context.Context, tx *sql.Tx, ownerUserID string, deviceID string, deviceBackendKind string, backendKind string, project projectMetadata, now string, reviveDeleted bool) error {
 	directory := cleanDirectory(project.Worktree)
 	if directory == "" {
 		return errors.New("project is missing canonical worktree")
+	}
+	if reviveDeleted {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM project_deletion_tombstones WHERE device_id = ? AND backend_kind = ? AND directory = ?`, deviceID, backendKind, directory); err != nil {
+			return err
+		}
+	} else {
+		deleted, err := projectDeletionTombstoned(ctx, tx, deviceID, backendKind, directory)
+		if err != nil {
+			return err
+		}
+		if deleted {
+			return nil
+		}
 	}
 	id := s.projectMetadataID(deviceID, deviceBackendKind, backendKind, directory)
 	title := filepath.Base(directory)
@@ -1331,6 +1347,27 @@ func (s *resourceStore) upsertSessionBatchAt(ctx context.Context, ownerUserID st
 		return err
 	}
 	defer tx.Rollback()
+	// 项目删除墓碑优先于会话 tombstone：删除整个项目后，Agent 的旧会话
+	// 清单同样不得把项目下的会话写回 Cloud。墓碑只在显式 /project/current
+	// 重新打开同一目录时清除。
+	deletedProjectDirectories, err := s.projectDeletionTombstonedDirectoriesTx(ctx, tx, deviceID, string(protocol.BackendKindOpencode))
+	if err != nil {
+		return err
+	}
+	if len(deletedProjectDirectories) > 0 {
+		filtered := make([]sessionUpsertRow, 0, len(rows))
+		for _, row := range rows {
+			if row.directory == "" {
+				filtered = append(filtered, row)
+				continue
+			}
+			if _, deleted := deletedProjectDirectories[row.directory]; deleted {
+				continue
+			}
+			filtered = append(filtered, row)
+		}
+		rows = filtered
+	}
 	// Durable tombstones (migration 022) prevent stale metadata upserts from
 	// recreating a deleted Session. The filter runs inside the transaction so
 	// the upsert and tombstone check are atomic: a deletion that commits
