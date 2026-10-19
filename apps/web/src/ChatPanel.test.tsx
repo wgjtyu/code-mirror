@@ -317,6 +317,15 @@ describe("ChatPanel delete action", () => {
     expect(headerActions).toContainElement(screen.getByLabelText("Context unavailable"));
   });
 
+  it("keeps the session storage info button in the header actions on the mobile console", () => {
+    const { container } = renderPanel({ isMobileConsole: true, piTextOnly: true });
+    const headerActions = container.querySelector(".chat-header-actions");
+    const titleGroup = container.querySelector(".chat-title-group");
+    const button = screen.getByRole("button", { name: "Session storage information" });
+    expect(headerActions).toContainElement(button);
+    expect(titleGroup).not.toContainElement(button);
+  });
+
   it("hides the delete button when no onDeleteSession handler is provided", () => {
     renderPanel({ onDeleteSession: undefined });
     expect(

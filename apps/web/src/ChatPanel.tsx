@@ -198,7 +198,7 @@ export function ChatPanel({
       <Group justify="space-between" mb={8} className="session-header" wrap="nowrap">
         <Group className="chat-title-group" gap="xs" wrap="nowrap">
           <Title className="chat-session-title" order={2} size="h4">{selectedSession?.title || "Session"}</Title>
-          {piTextOnly && (
+          {piTextOnly && !isMobileConsole && (
             <SessionStorageInfoPopover
               deviceId={deviceId}
               piTextOnly
@@ -233,6 +233,13 @@ export function ChatPanel({
               </span>
             </Button>
           </Tooltip>
+          {isMobileConsole && piTextOnly && (
+            <SessionStorageInfoPopover
+              deviceId={deviceId}
+              piTextOnly
+              sessionId={selectedSession?.id}
+            />
+          )}
           {isMobileConsole && loadedRecordsBadge}
           <Group className="chat-status-icons" gap={6} wrap="nowrap">
             <TodoProgressPopover deviceId={deviceId} interrupted={Boolean(sessionTerminalError)} isMobileConsole={isMobileConsole} projectId={projectId} sessionId={selectedSession?.id || ""} todos={todos} />
