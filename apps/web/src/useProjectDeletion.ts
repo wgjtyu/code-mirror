@@ -118,9 +118,13 @@ export function useProjectDeletion({
                         : `${current.name} was permanently deleted.`,
                 color: "red",
             });
-            // 服务端已经提交删除。先把弹窗收起来，再执行本地缓存清理。
-            // 本地清理失败不能伪装成“删除失败”，否则用户会重复提交并得到 404。
+            // 服务端已经提交删除。立即释放 busy，让用户马上可以删除下一个
+            // 项目；本地缓存清理在后台继续执行。
             setTarget(null);
+            if (captureRef.current?.requestToken === requestToken) {
+                captureRef.current = null;
+                setBusy(false);
+            }
             try {
                 await onDeleted({
                     deviceId,

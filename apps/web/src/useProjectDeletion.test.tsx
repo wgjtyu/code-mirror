@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deleteProjectResource } from "./api";
 import { useProjectDeletion } from "./useProjectDeletion";
@@ -66,6 +66,50 @@ describe("useProjectDeletion", () => {
         );
         expect(result.current.target).toBeNull();
         expect(result.current.busy).toBe(false);
+    });
+
+    it("allows deleting the next project before local cleanup finishes", async () => {
+        mockedDeleteProjectResource.mockResolvedValue({
+            ok: true,
+            projectId: "proj_1",
+            deletedSessionIds: ["ses_1"],
+        });
+        let finishCleanup!: () => void;
+        const onDeleted = vi.fn(
+            () =>
+                new Promise<void>((resolve) => {
+                    finishCleanup = resolve;
+                }),
+        );
+        const { result } = renderHook(() =>
+            useProjectDeletion({
+                currentUserId: "usr_1",
+                currentDeviceId: "dev_1",
+                addNotificationHistory: vi.fn(),
+                onDeleted,
+            }),
+        );
+        act(() => result.current.open(target));
+        let firstRemove!: Promise<void>;
+        act(() => {
+            firstRemove = result.current.remove();
+        });
+        await waitFor(() => expect(result.current.busy).toBe(false));
+        expect(result.current.target).toBeNull();
+        expect(onDeleted).toHaveBeenCalledTimes(1);
+
+        act(() =>
+            result.current.open({
+                ...target,
+                id: "proj_2",
+                name: "next",
+                directory: "/workspace/next",
+            }),
+        );
+        expect(result.current.target?.id).toBe("proj_2");
+
+        finishCleanup();
+        await act(async () => await firstRemove);
     });
 
     it("reports commit success even when local cleanup fails", async () => {
