@@ -1,7 +1,7 @@
 import { RefObject, useState } from "react";
 import { Link } from "react-router";
 import { ActionIcon, Badge, Box, Button, Card, Group, Popover, Progress, Stack, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
-import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconLoader2, IconPlugConnected, IconPlugConnectedX, IconRefresh, IconPlayerStopFilled, IconTrash } from "@tabler/icons-react";
+import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconPlugConnected, IconPlugConnectedX, IconProgress, IconRefresh, IconPlayerStopFilled, IconTrash } from "@tabler/icons-react";
 import { MessageBundle, ModelInfo, PiThinkingLevel, Session, Todo } from "./api";
 import { Composer } from "./Composer";
 import { MessageBlockSegment, MessageList } from "./MessageList";
@@ -456,14 +456,15 @@ function SessionStatusControl({ detail, disabled, loading, onStop, status, termi
 function eventStatusIcon(eventState: "offline" | "connecting" | "live" | "reconnecting") {
   if (eventState === "live") return { color: "green", icon: <IconPlugConnected size={15} stroke={2} />, label: "Live" };
   if (eventState === "reconnecting") return { color: "yellow", icon: <IconRefresh size={15} stroke={2} />, label: "Reconnecting" };
-  if (eventState === "connecting") return { color: "blue", icon: <IconLoader2 size={15} stroke={2} />, label: "Connecting" };
+  if (eventState === "connecting") return { color: "yellow", icon: <IconPlugConnected size={15} stroke={2} />, label: "Connecting" };
   return { color: "gray", icon: <IconPlugConnectedX size={15} stroke={2} />, label: "Offline" };
 }
 
 function sessionStatusIcon(sessionStatus: string, detail: SessionStatusDetail, terminalError: boolean) {
   if (terminalError) return { color: "red", icon: <IconAlertTriangle size={15} stroke={2} />, label: "Error" };
   if (sessionStatus === "idle") return { color: "green", icon: <IconCircleCheck size={15} stroke={2} />, label: "Idle" };
-  if (sessionStatus === "busy") return { color: "yellow", icon: <IconLoader2 size={15} stroke={2} />, label: "Busy" };
+  // 忙碌用静态进度图标。旋转动画会让主线程持续重算样式（ADR-0111）。
+  if (sessionStatus === "busy") return { color: "yellow", icon: <IconProgress size={15} stroke={2} />, label: "Busy" };
   if (sessionStatus === "attention") return { color: "orange", icon: <IconAlertTriangle size={15} stroke={2} />, label: "Needs input" };
   if (sessionStatus === "retry") return { color: "orange", icon: <IconRefresh size={15} stroke={2} />, label: retryStatusLabel(detail) };
   return { color: "gray", icon: <IconCircleDashed size={15} stroke={2} />, label: "Unknown" };

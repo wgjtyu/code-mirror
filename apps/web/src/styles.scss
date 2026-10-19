@@ -1709,30 +1709,6 @@ body {
   letter-spacing: 0;
 }
 
-.project-status-badge.animate-pulse-unless-reduced,
-.mobile-project-status-badge.animate-pulse-unless-reduced,
-.session-status-badge.animate-pulse-unless-reduced {
-  animation: project-status-pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes project-status-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.65;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .project-status-badge.animate-pulse-unless-reduced,
-  .mobile-project-status-badge.animate-pulse-unless-reduced,
-  .session-status-badge.animate-pulse-unless-reduced {
-    animation: none;
-  }
-}
-
 .project-role-watermark {
   position: absolute;
   right: 6px;
@@ -2018,27 +1994,6 @@ body {
 
 .session-status-control.stoppable {
   min-width: 28px;
-}
-
-@keyframes session-status-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.session-status-control.status-busy .chat-status-icon svg {
-  animation: session-status-spin 900ms linear infinite;
-}
-
-.session-status-control.status-retry .chat-status-icon svg {
-  animation: session-status-spin 1.4s linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .session-status-control.status-busy .chat-status-icon svg,
-  .session-status-control.status-retry .chat-status-icon svg {
-    animation: none;
-  }
 }
 
 .session-stop-button {
