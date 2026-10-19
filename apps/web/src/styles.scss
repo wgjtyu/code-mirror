@@ -3700,16 +3700,37 @@ button.tool-card-summary:hover {
     min-height: calc(100dvh - var(--app-shell-header-height) - 32px);
   }
 
+  /* 手机端聊天页让输入框更贴近屏幕底部，减少多余的底部留白。 */
+  .mobile-console-pane:has(.chat-panel) {
+    min-height: calc(
+      100dvh - var(--app-shell-header-height) - 16px -
+        max(4px, var(--cm-safe-bottom))
+    );
+  }
+
   .mobile-console-pane > .console-panel {
     min-height: calc(100dvh - var(--app-shell-header-height) - 32px);
+  }
+
+  .mobile-console-pane:has(.chat-panel) > .console-panel {
+    min-height: calc(
+      100dvh - var(--app-shell-header-height) - 16px -
+        max(4px, var(--cm-safe-bottom))
+    );
   }
 
   .mobile-console-pane .project-panel,
   .mobile-console-pane .session-list-panel,
   .mobile-console-pane .mobile-project-panel,
-  .mobile-console-pane .mobile-session-panel,
-  .mobile-console-pane .chat-panel {
+  .mobile-console-pane .mobile-session-panel {
     height: calc(100dvh - var(--app-shell-header-height) - 32px);
+  }
+
+  .mobile-console-pane .chat-panel {
+    height: calc(
+      100dvh - var(--app-shell-header-height) - 16px -
+        max(4px, var(--cm-safe-bottom))
+    );
   }
 
   .mobile-project-panel,
@@ -3947,6 +3968,15 @@ button.tool-card-summary:hover {
      nested panel/card borders. */
   .app-main > .mantine-Container-root:has(.chat-panel) {
     padding-inline: 0 !important;
+    padding-bottom: max(4px, var(--cm-safe-bottom)) !important;
+  }
+
+  /* 键盘弹出时保持同样的底部间距，避免输入框跳动。 */
+  .app-main
+    > .mantine-Container-root:has(.chat-panel):has(
+      .composer:focus-within
+    ) {
+    padding-bottom: max(4px, var(--cm-safe-bottom)) !important;
   }
 
   .mobile-console-pane .message-feed {
