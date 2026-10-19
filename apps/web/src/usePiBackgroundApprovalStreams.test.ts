@@ -82,6 +82,45 @@ describe("usePiBackgroundApprovalStreams", () => {
         expect(listPiChatHistory).toHaveBeenCalledTimes(2);
     });
 
+    it("merges a background chat.delta into the cached window", async () => {
+        const at = (second: number) => `2026-09-09T00:00:0${second}Z`;
+        const first = [
+            { id: "m1", role: "user" as const, text: "hello", createdAt: at(1) },
+            { id: "m2", role: "assistant" as const, text: "hi", createdAt: at(2) },
+        ];
+        commitPiChatSnapshot("user-a", "dev_1", "pis_background", { epoch, sequence: 1, status: "busy", messages: first });
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        vi.mocked(listPiChatHistory).mockResolvedValue({ messages: first, cursor: { epoch, sequence: 1 }, status: "busy" });
+        renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+            type: "chat.delta", sessionId: "pis_background", epoch, sequence: 2, status: "busy",
+            baseMessageId: "m2", messages: [{ id: "m3", role: "assistant", text: "more", createdAt: at(3) }],
+        } }) })));
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_background"].map((message) => message.info.id)).toEqual(["m1", "m2", "m3"]);
+    });
+
+    it("refetches history when a background chat.delta has an unknown base", async () => {
+        const at = (second: number) => `2026-09-09T00:00:0${second}Z`;
+        const first = [
+            { id: "m1", role: "user" as const, text: "hello", createdAt: at(1) },
+            { id: "m2", role: "assistant" as const, text: "hi", createdAt: at(2) },
+        ];
+        const complete = [...first, { id: "m3", role: "assistant" as const, text: "more", createdAt: at(3) }];
+        commitPiChatSnapshot("user-a", "dev_1", "pis_background", { epoch, sequence: 1, status: "busy", messages: first });
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        vi.mocked(listPiChatHistory).mockResolvedValueOnce({ messages: first, cursor: { epoch, sequence: 1 }, status: "busy" })
+            .mockResolvedValue({ messages: complete, cursor: { epoch, sequence: 2 }, status: "busy" });
+        renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+            type: "chat.delta", sessionId: "pis_background", epoch, sequence: 2, status: "busy",
+            baseMessageId: "m_unknown", messages: [complete[2]],
+        } }) })));
+        await waitFor(() => expect(listPiChatHistory).toHaveBeenCalledTimes(2));
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_background"].map((message) => message.info.id)).toEqual(["m1", "m2", "m3"]);
+    });
+
     it("waits for final resync content instead of closing on an idle hint", async () => {
         vi.useFakeTimers();
         vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });

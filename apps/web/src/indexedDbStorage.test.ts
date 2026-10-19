@@ -431,6 +431,19 @@ describe("IndexedDB schema v4", () => {
     ).toEqual([]);
   });
 
+  it("clears Pi message caches when upgrading a v9 database", async () => {
+    await createV9Database();
+
+    const db = await openCodeMirrorDB();
+    db.close();
+
+    expect(
+      await withCodeMirrorStore(SESSION_MESSAGES_STORE, "readonly", (store) =>
+        store.getAllKeys(),
+      ),
+    ).toEqual(["dev_1:ses_1"]);
+  });
+
   it("creates the stores and updatedAt index for a fresh v4 database", async () => {
     const db = await openCodeMirrorDB();
     expect(Array.from(db.objectStoreNames)).toEqual(
@@ -445,6 +458,31 @@ describe("IndexedDB schema v4", () => {
     db.close();
   });
 });
+
+async function createV9Database() {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 9);
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      database.createObjectStore("kv");
+      const messages = database.createObjectStore(SESSION_MESSAGES_STORE, {
+        keyPath: "key",
+      });
+      messages.createIndex(SESSION_MESSAGES_UPDATED_AT_INDEX, "updatedAt");
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction(SESSION_MESSAGES_STORE, "readwrite");
+    const store = transaction.objectStore(SESSION_MESSAGES_STORE);
+    store.put({ key: "dev_1:pis_1", messages: [], updatedAt: 1 });
+    store.put({ key: "dev_1:ses_1", messages: [], updatedAt: 1 });
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+  });
+  db.close();
+}
 
 async function createV3Database() {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {

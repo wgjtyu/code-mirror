@@ -3,13 +3,13 @@ import { isValidPiSessionId, listPiApprovals, type PiApprovalEvent } from "./api
 import { subscribePiSessionEvents } from "./piEventStream";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { isDefinitivePiApprovalError } from "./piApprovalErrors";
-import { parsePiChatReplacement } from "./piEvent";
+import { parsePiChatReplacement, piChatEventGap, type PiChatReplacement } from "./piEvent";
 import { getSessionProjectInfo } from "./pending";
 import { acceptedPiPromptSubmission, isPiCompletionAfterFloor, isPiPromptSubmissionInFlight, piPromptGeneration, settlePiPromptSubmission } from "./piPromptTracking";
 import { type PendingPiApproval, useWebStore } from "./store";
 import { interactionCompositeKeyForItem } from "./interactionIdentity";
 import { accountInteractionCovers } from "./accountInteractionCoverage";
-import { capturePiChatRequest, commitPiChatHistoryResult, commitPiChatSnapshot, fetchPiChatHistoryDelta, getPiChatCursor, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
+import { capturePiChatRequest, commitPiChatHistoryResult, commitPiChatSnapshot, fetchPiChatHistoryDelta, getPiChatCursor, getPiChatLastEventId, hasPiChatMessage, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
 
 type UsePiBackgroundApprovalStreamsOptions = {
   auth: string;
@@ -175,6 +175,13 @@ export function usePiBackgroundApprovalStreams({
           }
         }
       };
+      // 增量事件只有在基线仍存在时才能安全合并；否则必须重新拉取历史。
+      const requireChatCompletion = (replacement: PiChatReplacement) => {
+        if (chatRequired?.epoch === replacement.epoch && replacement.sequence <= chatRequired.sequence) return;
+        invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
+        chatRequired = replacement;
+        void refreshCompletion();
+      };
       cleanups.push(() => {
           controller.abort();
           if (retryTimer !== undefined) clearTimeout(retryTimer);
@@ -215,6 +222,17 @@ export function usePiBackgroundApprovalStreams({
         const changedEpoch = knownCursor && knownCursor.epoch !== replacement.epoch;
         if (!changedEpoch && chatCursor?.epoch === replacement.epoch && (chatCursor.sequence > replacement.sequence
             || (chatCursor.sequence === replacement.sequence && replacement.type === "chat.replaced"))) return;
+        // 事件编号不连续说明中间有事件丢失；增量无法安全合并，改为拉取历史。
+        if (!changedEpoch && knownCursor?.epoch === replacement.epoch && replacement.eventId !== undefined) {
+            const lastEventId = getPiChatLastEventId(trustedUserId, deviceId, sessionId);
+            if (lastEventId !== undefined) {
+                if (replacement.eventId <= lastEventId) return;
+                if (piChatEventGap(lastEventId, replacement)) {
+                    requireChatCompletion(replacement);
+                    return;
+                }
+            }
+        }
         if (replacement.type === "chat.resync" || changedEpoch) {
             if (chatRequired?.epoch === replacement.epoch && replacement.sequence <= chatRequired.sequence) return;
             invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
@@ -224,7 +242,14 @@ export function usePiBackgroundApprovalStreams({
             void refreshCompletion();
             return;
         }
-        const committed = commitPiChatSnapshot(trustedUserId, deviceId, sessionId, replacement);
+        // 增量基线不在本地缓存时无法合并，改为拉取权威历史。
+        if (replacement.type === "chat.delta" && replacement.baseMessageId
+            && !hasPiChatMessage(trustedUserId, deviceId, sessionId, replacement.baseMessageId)) {
+            requireChatCompletion(replacement);
+            return;
+        }
+        const append = replacement.type === "chat.delta" && Boolean(replacement.baseMessageId);
+        const committed = commitPiChatSnapshot(trustedUserId, deviceId, sessionId, replacement, { append });
         const boundary = committed ? replacement : getPiChatCursor(trustedUserId, deviceId, sessionId);
         if (!boundary || boundary.epoch !== replacement.epoch) {
             chatCursor = boundary;

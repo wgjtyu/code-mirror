@@ -12,7 +12,7 @@ const DELETED_GLOBAL_STORE_NAME = "deletedGlobal";
 const ATTACHMENT_PURGE_BARRIERS_STORE_NAME = "attachmentPurgeBarriers";
 export const SESSION_MESSAGES_UPDATED_AT_INDEX = "updatedAt";
 export const PROMPT_ATTACHMENT_DRAFTS_UPDATED_AT_INDEX = "updatedAt";
-const DB_VERSION = 9;
+const DB_VERSION = 10;
 let pendingStateWrites: Promise<void> = Promise.resolve();
 const deviceStateGenerations = new Map<string, number>();
 const sessionStateGenerations = new Map<string, number>();
@@ -635,6 +635,24 @@ export function openCodeMirrorDB() {
         (event.target as IDBOpenDBRequest).transaction
           ?.objectStore(SESSION_MESSAGES_STORE_NAME)
           .clear();
+      } else if (oldVersion > 0 && oldVersion < 10) {
+        // 旧版后台 Pi 增量事件会把会话缓存截断为最后一帧。升级时清除 Pi
+        // 会话缓存，让下次打开会话重新拉取完整窗口；OpenCode 缓存不受影响。
+        const cursorRequest = (event.target as IDBOpenDBRequest).transaction
+          ?.objectStore(SESSION_MESSAGES_STORE_NAME)
+          .openCursor();
+        if (cursorRequest) {
+          cursorRequest.onsuccess = () => {
+            const cursor = cursorRequest.result;
+            if (!cursor) return;
+            const key = String(cursor.key);
+            const separator = key.indexOf(":");
+            if (separator >= 0 && key.slice(separator + 1).startsWith("pis_")) {
+              cursor.delete();
+            }
+            cursor.continue();
+          };
+        }
       }
     };
     let settled = false;
@@ -667,7 +685,7 @@ export function openCodeMirrorDB() {
       settleResolve(db);
     };
     request.onerror = () => settleReject(request.error ?? new Error("IndexedDB open failed"));
-    // A blocked upgrade means another tab holds a v9 (or earlier) DB open
+    // A blocked upgrade means another tab holds an older DB open
     // while we try to migrate. Resolve with an error so callers (attachment
     // hydration in particular) can surface a visible "close other tabs"
     // message instead of pending forever; we deliberately do not force-close
