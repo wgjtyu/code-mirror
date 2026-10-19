@@ -1091,6 +1091,100 @@ func (s *resourceStore) upsertProjects(ownerUserID string, deviceID string, devi
 	_ = s.upsertProjectBatch(context.Background(), ownerUserID, deviceID, deviceBackendKind, string(protocol.BackendKindOpencode), projects)
 }
 
+// pruneProjects 删除设备上不再出现在完整项目目录中的 OpenCode 项目行。
+//
+// 只删除项目行，不删除会话与授权：项目 id 由设备和目录派生，目录重新出现时
+// upsert 会写回同一个 id，会话与项目授权随之恢复关联。
+// 调用方必须保证传入的是完整、未截断的全量目录；部分列表会误删有效项目。
+func (s *resourceStore) pruneProjects(ctx context.Context, deviceID string, backendKind string, directories []string) (int, error) {
+	if s == nil || s.db == nil || deviceID == "" || len(directories) == 0 {
+		return 0, nil
+	}
+	atomicBackend, err := validateAtomicProjectBackend(backendKind)
+	if err != nil {
+		return 0, err
+	}
+	keep := make(map[string]struct{}, len(directories))
+	for _, directory := range directories {
+		cleaned := cleanDirectory(directory)
+		if cleaned == "" {
+			continue
+		}
+		keep[cleaned] = struct{}{}
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, directory FROM opencode_projects
+WHERE device_id = ? AND backend_kind = ?`, deviceID, atomicBackend)
+	if err != nil {
+		return 0, err
+	}
+	stale := make([]string, 0)
+	for rows.Next() {
+		var id, directory string
+		if err := rows.Scan(&id, &directory); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if _, ok := keep[cleanDirectory(directory)]; !ok {
+			stale = append(stale, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if len(stale) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, chunk := range chunkStrings(stale, maxSQLInPlaceholders) {
+		args := make([]any, 0, len(chunk)+2)
+		args = append(args, deviceID, atomicBackend)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		if _, err := tx.ExecContext(ctx, `
+DELETE FROM opencode_projects
+WHERE device_id = ? AND backend_kind = ? AND id IN (`+sqlPlaceholders(len(chunk))+`)`, args...); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(stale), nil
+}
+
+// pruneProjectsFromCatalog 以全量项目目录响应为准清理项目行。
+// 空目录和无法解析的响应不触发删除：OpenCode 启动中的临时空列表不能被
+// 当成「所有项目都已删除」。
+func (s *resourceStore) pruneProjectsFromCatalog(ctx context.Context, deviceID string, body json.RawMessage) {
+	if s == nil || s.db == nil || deviceID == "" || len(body) == 0 {
+		return
+	}
+	var projects []projectMetadata
+	if err := json.Unmarshal(body, &projects); err != nil || len(projects) == 0 {
+		return
+	}
+	directories := make([]string, 0, len(projects))
+	for _, project := range projects {
+		directories = append(directories, project.Worktree)
+	}
+	if _, err := s.pruneProjects(ctx, deviceID, string(protocol.BackendKindOpencode), directories); err != nil {
+		zap.L().Warn("could not prune stale opencode projects",
+			zap.String("deviceID", deviceID),
+			zap.Error(err),
+		)
+	}
+}
+
 // upsertCurrentProject persists the single OpenCode /project/current object as
 // one durable project resource, deriving its resource ID from the canonical
 // returned worktree. It returns explicit errors for malformed or empty bodies,

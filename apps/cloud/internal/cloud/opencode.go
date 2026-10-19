@@ -1017,6 +1017,12 @@ func (s *Server) cacheOpencodeMetadataForTunnelAt(ctx context.Context, ownerUser
 	}
 	if request.Method == http.MethodGet && request.Path == "/project" {
 		s.resources.upsertProjects(ownerUserID, deviceID, string(s.devices.backendKind(deviceID)), response.Body)
+		// 全量项目目录是权威列表。目录里不再出现的项目行必须删除，否则账号
+		// 交互快照会一直轮询必然失败的路径，每 2 秒重连一次（ADR-0112）。
+		// 项目级请求携带 ProjectPath，不能当作全量目录。
+		if response.OK && request.ProjectPath == "" {
+			s.resources.pruneProjectsFromCatalog(context.WithoutCancel(ctx), deviceID, response.Body)
+		}
 		return nil
 	}
 	if request.Method == http.MethodPost && request.Path == "/session" {
