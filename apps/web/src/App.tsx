@@ -1327,21 +1327,35 @@ export function App() {
     currentDeviceId: selectedDeviceId,
     addNotificationHistory,
     onDeleted: async ({ deviceId, projectId, directory, sessionIds }) => {
-      // 先删除本地会话缓存和附件草稿，再刷新资源列表，防止失效项目或会话
-      // 在刷新完成前被旧缓存重新显示。
-      await purgeProjectSessions(deviceId, sessionIds, directory, currentUser?.id);
-      const store = useWebStore.getState();
-      store.setDeviceProjects(
-        deviceId,
-        (store.projectsByDeviceId[deviceId] || []).filter(
-          (project) => project.worktree !== directory,
-        ),
-      );
-      setProjectResources(
-        projectResourcesRef.current.filter(
-          (project) => !(project.deviceId === deviceId && project.id === projectId),
-        ),
-      );
+      // 每一步都独立降级：服务端已经删除成功，本地缓存清理不能反过来
+      // 把删除结果报告为失败。
+      try {
+        await purgeProjectSessions(deviceId, sessionIds, directory, currentUser?.id);
+      } catch {
+        // purgeProjectSessions 自己会记录可恢复的失败；这里继续刷新资源。
+      }
+      try {
+        const store = useWebStore.getState();
+        store.setDeviceProjects(
+          deviceId,
+          (store.projectsByDeviceId[deviceId] || []).filter(
+            (project) => project?.worktree !== directory,
+          ),
+        );
+      } catch {
+        // 资源刷新会在稍后移除该项目卡片。
+      }
+      try {
+        setProjectResources(
+          projectResourcesRef.current.filter(
+            (project) =>
+              project &&
+              !(project.deviceId === deviceId && project.id === projectId),
+          ),
+        );
+      } catch {
+        // 保留旧列表，等待 refreshProjectResources 覆盖。
+      }
       const route = parseRoute(pathnameRef.current);
       const routedSessionDeleted = matchesRoutedRoute(route, deviceId, sessionIds);
       const routedProject =
@@ -1353,6 +1367,7 @@ export function App() {
         navigate(routeToPath({ name: "projects", deviceId }), { replace: true });
       }
       await Promise.allSettled([
+        refreshProjects(deviceId, { force: true }),
         refreshProjectResources(),
         refreshSessionResources(),
         refreshMyShares(),

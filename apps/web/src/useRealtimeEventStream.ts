@@ -411,6 +411,11 @@ export function useRealtimeEventStream({
         if (affectedDeviceId === selectedDeviceIdRef.current) {
           void refreshProjectResourcesRef.current();
           void refreshSessionResourcesRef.current();
+          if (opencodeEvent.resourceType === "project" && opencodeEvent.action === "delete") {
+            // 项目删除事件需要同时刷新原始项目列表；单独刷新资源列表不会
+            // 移除 projectsByDeviceId 里已经缓存的卡片。
+            void refreshProjectsRef.current();
+          }
         }
         return;
       }

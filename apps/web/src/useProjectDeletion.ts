@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ResourceAccessRole, deleteProjectResource } from "./api";
+import { ResourceAccessRole, deleteProjectResource, logFrontend } from "./api";
 import { canDeleteProject } from "./accessRoles";
 import { errorMessage } from "./appHelpers";
 
@@ -84,6 +84,11 @@ export function useProjectDeletion({
         };
         setBusy(true);
         setError("");
+        void logFrontend("info", "project deletion requested", {
+            deviceID: deviceId,
+            projectID: current.id,
+            projectDirectory: current.directory,
+        });
         const isCurrentRequest = () => {
             const capture = captureRef.current;
             const currentDevice = currentDeviceIdRef.current;
@@ -100,6 +105,11 @@ export function useProjectDeletion({
             const sessionIds = Array.isArray(result.deletedSessionIds)
                 ? result.deletedSessionIds.filter(Boolean)
                 : [];
+            void logFrontend("info", "project deletion committed", {
+                deviceID: deviceId,
+                projectID: result.projectId || current.id,
+                deletedSessionCount: sessionIds.length,
+            });
             addNotificationHistory({
                 title: "Project deleted",
                 message:
@@ -108,17 +118,36 @@ export function useProjectDeletion({
                         : `${current.name} was permanently deleted.`,
                 color: "red",
             });
-            await onDeleted({
-                deviceId,
-                projectId: result.projectId || current.id,
-                directory: current.directory,
-                sessionIds,
-                requestToken,
-            });
-            if (!isCurrentRequest()) return;
+            // 服务端已经提交删除。先把弹窗收起来，再执行本地缓存清理。
+            // 本地清理失败不能伪装成“删除失败”，否则用户会重复提交并得到 404。
             setTarget(null);
+            try {
+                await onDeleted({
+                    deviceId,
+                    projectId: result.projectId || current.id,
+                    directory: current.directory,
+                    sessionIds,
+                    requestToken,
+                });
+            } catch (cleanupError) {
+                void logFrontend("warn", "project deletion local cleanup failed", {
+                    deviceID: deviceId,
+                    projectID: result.projectId || current.id,
+                    error: errorMessage(cleanupError),
+                });
+                addNotificationHistory({
+                    title: "Project deleted, local cleanup incomplete",
+                    message: `${current.name} was deleted from Cloud. Cached data will be retried on the next refresh.`,
+                    color: "yellow",
+                });
+            }
         } catch (err) {
             if (!isCurrentRequest()) return;
+            void logFrontend("warn", "project deletion failed", {
+                deviceID: deviceId,
+                projectID: current.id,
+                error: errorMessage(err),
+            });
             setError(errorMessage(err));
         } finally {
             if (captureRef.current?.requestToken === requestToken) {

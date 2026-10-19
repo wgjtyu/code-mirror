@@ -22,6 +22,7 @@ export type OpencodeEvent = {
 	cloudOrigin?: boolean;
 	deviceId?: string;
 	action?: string;
+	resourceType?: string;
 	projectID?: string;
   projectPath?: string;
   preferenceRevision?: string;

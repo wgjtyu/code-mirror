@@ -871,6 +871,12 @@ func (s *Server) handleDeleteResourceProject(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.publishProjectDeletionEvents(result)
+	zap.L().Info("project deleted",
+		zap.String("projectID", result.ProjectID),
+		zap.String("deviceID", result.DeviceID),
+		zap.String("directory", result.Directory),
+		zap.Int("deletedSessionCount", len(result.SessionIDs)),
+	)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                true,
 		"projectId":         result.ProjectID,

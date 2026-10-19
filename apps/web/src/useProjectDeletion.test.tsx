@@ -68,6 +68,40 @@ describe("useProjectDeletion", () => {
         expect(result.current.busy).toBe(false);
     });
 
+    it("reports commit success even when local cleanup fails", async () => {
+        mockedDeleteProjectResource.mockResolvedValue({
+            ok: true,
+            projectId: "proj_1",
+            deletedSessionIds: ["ses_1"],
+        });
+        const addNotificationHistory = vi.fn();
+        const onDeleted = vi.fn(async () => {
+            throw new Error("IndexedDB unavailable");
+        });
+        const { result } = renderHook(() =>
+            useProjectDeletion({
+                currentUserId: "usr_1",
+                currentDeviceId: "dev_1",
+                addNotificationHistory,
+                onDeleted,
+            }),
+        );
+        act(() => result.current.open(target));
+        await act(async () => await result.current.remove());
+        expect(onDeleted).toHaveBeenCalledTimes(1);
+        expect(result.current.error).toBe("");
+        expect(result.current.target).toBeNull();
+        expect(addNotificationHistory).toHaveBeenCalledWith(
+            expect.objectContaining({ title: "Project deleted" }),
+        );
+        expect(addNotificationHistory).toHaveBeenCalledWith(
+            expect.objectContaining({
+                title: "Project deleted, local cleanup incomplete",
+                color: "yellow",
+            }),
+        );
+    });
+
     it("keeps the modal retryable when the server rejects the deletion", async () => {
         mockedDeleteProjectResource.mockRejectedValue(
             new Error("a session in this project is busy or in retry state"),
