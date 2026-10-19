@@ -187,6 +187,37 @@ describe("MobileSessionList", () => {
     expect(onLoadMoreSessions).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the sentinel observer when the load-more callback identity changes", () => {
+    const firstLoadMore = vi.fn();
+    const secondLoadMore = vi.fn();
+    const { rerender } = render(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          hasOlderSessions
+          onLoadMoreSessions={firstLoadMore}
+        />
+      </MantineProvider>,
+    );
+    expect(intersectionObservers).toHaveLength(1);
+
+    rerender(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          hasOlderSessions
+          onLoadMoreSessions={secondLoadMore}
+        />
+      </MantineProvider>,
+    );
+
+    // 回调换新引用不重建观察器，但触发时使用最新回调。
+    expect(intersectionObservers).toHaveLength(1);
+    intersectionObservers[0].trigger(true);
+    expect(firstLoadMore).not.toHaveBeenCalled();
+    expect(secondLoadMore).toHaveBeenCalledTimes(1);
+  });
+
   it("does not request more than once while a load is pending", () => {
     const onLoadMoreSessions = vi.fn();
     render(

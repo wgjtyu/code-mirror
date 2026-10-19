@@ -122,6 +122,10 @@ export function SessionList({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const loadMoreRequestedRef = useRef(false);
+  // 父组件每次渲染都会重建 onLoadMoreSessions。用 ref 保存最新引用，
+  // 让下面的 effect 不必因回调标识变化而重建 IntersectionObserver。
+  const onLoadMoreSessionsRef = useRef(onLoadMoreSessions);
+  onLoadMoreSessionsRef.current = onLoadMoreSessions;
   const previousListStateRef = useRef({
     olderSessionsLoading,
     sessionCount: sessions.length,
@@ -129,7 +133,7 @@ export function SessionList({
   useEffect(() => {
     const viewport = viewportRef.current;
     const sentinel = loadMoreSentinelRef.current;
-    if (!viewport || !onLoadMoreSessions) return;
+    if (!viewport || !onLoadMoreSessionsRef.current) return;
     const canLoadMore = () =>
       !loadMoreRequestedRef.current &&
       !loading &&
@@ -139,7 +143,7 @@ export function SessionList({
       sessions.length > 0;
     const requestLoadMore = () => {
       loadMoreRequestedRef.current = true;
-      onLoadMoreSessions();
+      onLoadMoreSessionsRef.current?.();
     };
     if (sentinel && "IntersectionObserver" in window) {
       const observer = new IntersectionObserver(
@@ -199,7 +203,6 @@ export function SessionList({
     incompleteActive,
     loading,
     olderSessionsLoading,
-    onLoadMoreSessions,
     sessions.length,
   ]);
 

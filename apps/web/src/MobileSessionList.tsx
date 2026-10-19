@@ -113,6 +113,9 @@ export function MobileSessionList({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const loadMoreRequestedRef = useRef(false);
+  // 与 SessionList 相同：用 ref 固定回调标识，避免观察器随父组件渲染重建。
+  const onLoadMoreSessionsRef = useRef(onLoadMoreSessions);
+  onLoadMoreSessionsRef.current = onLoadMoreSessions;
   const previousListStateRef = useRef({
     olderSessionsLoading,
     sessionCount: sessions.length,
@@ -121,7 +124,7 @@ export function MobileSessionList({
   useEffect(() => {
     const viewport = viewportRef.current;
     const sentinel = loadMoreSentinelRef.current;
-    if (!viewport || !onLoadMoreSessions) return;
+    if (!viewport || !onLoadMoreSessionsRef.current) return;
     const canLoadMore = () =>
       !loadMoreRequestedRef.current &&
       !loading &&
@@ -131,7 +134,7 @@ export function MobileSessionList({
       sessions.length > 0;
     const requestLoadMore = () => {
       loadMoreRequestedRef.current = true;
-      onLoadMoreSessions();
+      onLoadMoreSessionsRef.current?.();
     };
     if (sentinel && "IntersectionObserver" in window) {
       const observer = new IntersectionObserver(
@@ -191,7 +194,6 @@ export function MobileSessionList({
     incompleteActive,
     loading,
     olderSessionsLoading,
-    onLoadMoreSessions,
     sessions.length,
   ]);
 
