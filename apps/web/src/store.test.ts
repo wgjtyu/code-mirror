@@ -4,6 +4,7 @@ import {
   deleteCachedSessionMessages,
   flushPendingMessageCacheWrites,
   getCachedSessionMessages,
+  SESSION_MESSAGE_CACHE_LIMIT,
   setCachedSessionMessages,
 } from "./messageCacheDb";
 import { publishIndexedDbPurgeSignal } from "./indexedDbStorage";
@@ -1436,16 +1437,16 @@ describe("web store", () => {
   });
 
   it("keeps sync anchors runtime-only and prunes them to the session cache limit", () => {
-    for (let index = 0; index <= 200; index += 1) {
+    for (let index = 0; index <= SESSION_MESSAGE_CACHE_LIMIT; index += 1) {
       useWebStore
         .getState()
         .setMessageSyncAnchor(`dev_1:ses_${index}`, `msg_${index}`);
     }
 
     const anchors = useWebStore.getState().messageSyncAnchorBySessionKey;
-    expect(Object.keys(anchors)).toHaveLength(200);
+    expect(Object.keys(anchors)).toHaveLength(SESSION_MESSAGE_CACHE_LIMIT);
     expect(anchors["dev_1:ses_0"]).toBeUndefined();
-    expect(anchors["dev_1:ses_200"]).toBe("msg_200");
+    expect(anchors[`dev_1:ses_${SESSION_MESSAGE_CACHE_LIMIT}`]).toBe(`msg_${SESSION_MESSAGE_CACHE_LIMIT}`);
 
     const partialize = useWebStore.persist.getOptions().partialize!;
     const persisted = partialize(useWebStore.getState()) as Record<

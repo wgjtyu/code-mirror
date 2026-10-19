@@ -20,7 +20,10 @@ import { canonicalMessageOrder } from "./messageReducers";
 import { createdTimeValue } from "./messageUtils";
 
 export const PERSISTED_SESSION_MESSAGE_LIMIT = 500;
-export const SESSION_MESSAGE_CACHE_LIMIT = 200;
+// 内存里保留的会话数必须同时受 store 和 readableSnapshots 限制。后者只在
+// 显式删除或 purge 时释放，长期浏览大量会话会保留它们的历史负载。
+export const SESSION_MESSAGE_CACHE_LIMIT = 40;
+export const READABLE_SESSION_MESSAGE_CACHE_LIMIT = 12;
 export const SESSION_MESSAGE_PERSIST_DEBOUNCE_MS = 500;
 export const SESSION_MESSAGE_AUTO_PRUNE_INTERVAL_MS = 60_000;
 
@@ -116,6 +119,18 @@ export async function getCachedSessionMessages(
   }
 }
 
+// 按最近写入时间淘汰 readableSnapshots。被淘汰的会话仍可从 IndexedDB 异步读取。
+function pruneReadableSnapshots(limit: number): void {
+  if (readableSnapshots.size <= limit) return;
+  const keys = Array.from(readableSnapshots.keys()).sort(
+    (left, right) => (readableOpTimestamps.get(left) ?? 0) - (readableOpTimestamps.get(right) ?? 0),
+  );
+  for (const key of keys.slice(0, readableSnapshots.size - limit)) {
+    readableSnapshots.delete(key);
+    readableOpTimestamps.delete(key);
+  }
+}
+
 export function setCachedSessionMessages(
   key: string,
   messages: MessageBundle[],
@@ -137,6 +152,7 @@ export function setCachedSessionMessages(
     pendingSnapshots.set(key, snapshot);
     readableSnapshots.set(key, snapshot);
     readableOpTimestamps.set(key, opCreatedAt);
+    pruneReadableSnapshots(READABLE_SESSION_MESSAGE_CACHE_LIMIT);
     pendingOpTimestamps.set(key, opCreatedAt);
     acceptedWriteGeneration.set(
       key,
