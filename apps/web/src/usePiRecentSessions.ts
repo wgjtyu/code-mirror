@@ -231,7 +231,11 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
             const session = latest.current.sessionResources.find((item) => item.deviceId === event.deviceId && item.id === event.sessionId);
             const project = projects().find((item) => item.deviceId === event.deviceId
                 && (item.id === (event.projectId || session?.projectId) || (!event.projectId && item.directory === session?.directory)));
-            invalidate(project ? keyFor("projects", event.deviceId, project.id) : keyFor("devices", event.deviceId), 1000);
+            // 已知会话的活动提示只改变运行状态，目录内容不会变。只有发现新会话时
+            // 才重拉目录；其余交给 30 秒 TTL，避免每条状态推送都触发一次全量拉取。
+            if (!session) {
+                invalidate(project ? keyFor("projects", event.deviceId, project.id) : keyFor("devices", event.deviceId), 1000);
+            }
             if (event.sessionId && isValidPiSessionId(event.sessionId)) {
                 const key = sessionKey(event.deviceId, event.sessionId);
                 dirtySessions.delete(key);

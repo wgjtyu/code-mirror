@@ -230,7 +230,8 @@ describe("account activity to Pi Recent integration", () => {
         expect(within(card).getByText("Idle")).toBeInTheDocument();
         expect(within(card).queryByText("Earlier question at the same timestamp")).not.toBeInTheDocument();
         expect(within(card).queryByText("Remote old answer")).not.toBeInTheDocument();
-        expect(requestCounts()).toEqual(initialCounts.map((count, i) => count + ([1, 3, 4].includes(i) ? 1 : 0)));
+        // 已知会话的活动提示只补预览内容，不再重拉目录与会话资源。
+        expect(requestCounts()).toEqual(initialCounts.map((count, i) => count + (i === 4 ? 1 : 0)));
         expect(vi.mocked(listPiChatHistory).mock.calls.at(-1)?.slice(0, 2)).toEqual(["dev_remote", "pis_remote"]);
         expectSelectionUnchanged();
         const settledCounts = requestCounts();

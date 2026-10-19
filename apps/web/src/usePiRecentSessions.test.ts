@@ -97,7 +97,7 @@ describe("usePiRecentSessions", () => {
         expect(preview("dev_2:pis_two")).toBe("Final answer");
     });
 
-    it("coalesces idle content hints for only the affected project and repairs same-cursor history", async () => {
+    it("skips catalog refetches for known-session hints but still repairs same-cursor history", async () => {
         mount({ projectResources: [project(), project("dev_1", "pip_other")] });
         await advance();
         vi.mocked(listPiChatHistory).mockResolvedValue(history("New idle content"));
@@ -106,12 +106,21 @@ describe("usePiRecentSessions", () => {
         expect(listProjectSessionCatalog).toHaveBeenCalledTimes(2);
         expect(listPiChatHistory).toHaveBeenCalledTimes(1);
         await advance(200);
-        expect(listProjectSessionCatalog).toHaveBeenCalledTimes(3);
+        expect(listProjectSessionCatalog).toHaveBeenCalledTimes(2);
         expect(preview()).toBe("New idle content");
         expect(listPiProjects).toHaveBeenCalledTimes(1);
         await advance(10_000);
-        expect(listProjectSessionCatalog).toHaveBeenCalledTimes(3);
+        expect(listProjectSessionCatalog).toHaveBeenCalledTimes(2);
         expect(listPiChatHistory).toHaveBeenCalledTimes(2);
+    });
+
+    it("refreshes the project catalog when a hint names an unknown session", async () => {
+        mount();
+        await advance(3000);
+        const baseline = vi.mocked(listProjectSessionCatalog).mock.calls.length;
+        activity({ sessionId: "pis_new", sequence: 1 });
+        await advance(3000);
+        expect(listProjectSessionCatalog).toHaveBeenCalledTimes(baseline + 1);
     });
 
     it("does not starve reads during continuous hints or lose hints received in flight", async () => {
@@ -133,7 +142,8 @@ describe("usePiRecentSessions", () => {
         vi.mocked(listProjectSessionCatalog).mockReturnValueOnce(pending.promise);
         mount();
         await advance();
-        activity();
+        // 未知会话才需要目录刷新；用未知会话验证「扫描期间被标脏后重跑」。
+        activity({ sessionId: "pis_new" });
         await act(() => pending.resolve({ items: [], truncated: false, catalogRevision: "1", preferenceRevision: "1" }));
         await advance(2100);
         expect(listProjectSessionCatalog).toHaveBeenCalledTimes(2);
@@ -256,7 +266,7 @@ describe("usePiRecentSessions", () => {
         await advance();
         const refresh = vi.fn(async () => {});
         view.update({ refreshSessionResources: refresh, deviceIds: ["dev_1"] });
-        activity();
+        activity({ sessionId: "pis_new" });
         await advance(2100);
         expect(refresh).toHaveBeenCalledTimes(1);
         expect(listPiProjects).toHaveBeenCalledTimes(1);
