@@ -3607,6 +3607,8 @@ button.tool-card-summary:hover {
   }
 
   .page-shell {
+    /* 手机端标题栏只保留一行会话标题的高度，把纵向空间让给消息列表。 */
+    --cm-header-height: 56px;
     --app-shell-header-height: calc(
       var(--cm-header-height) + var(--cm-safe-top)
     );
@@ -3700,10 +3702,11 @@ button.tool-card-summary:hover {
     min-height: calc(100dvh - var(--app-shell-header-height) - 32px);
   }
 
-  /* 手机端聊天页让输入框更贴近屏幕底部，减少多余的底部留白。 */
+  /* 手机端聊天页让输入框更贴近屏幕底部，减少多余的底部留白。
+     聊天页去掉顶部容器留白，所以高度只扣掉底部安全区。 */
   .mobile-console-pane:has(.chat-panel) {
     min-height: calc(
-      100dvh - var(--app-shell-header-height) - 16px -
+      100dvh - var(--app-shell-header-height) -
         max(4px, var(--cm-safe-bottom))
     );
   }
@@ -3714,7 +3717,7 @@ button.tool-card-summary:hover {
 
   .mobile-console-pane:has(.chat-panel) > .console-panel {
     min-height: calc(
-      100dvh - var(--app-shell-header-height) - 16px -
+      100dvh - var(--app-shell-header-height) -
         max(4px, var(--cm-safe-bottom))
     );
   }
@@ -3728,7 +3731,7 @@ button.tool-card-summary:hover {
 
   .mobile-console-pane .chat-panel {
     height: calc(
-      100dvh - var(--app-shell-header-height) - 16px -
+      100dvh - var(--app-shell-header-height) -
         max(4px, var(--cm-safe-bottom))
     );
   }
@@ -3967,6 +3970,8 @@ button.tool-card-summary:hover {
      full width and separate message groups with tinted blocks instead of
      nested panel/card borders. */
   .app-main > .mantine-Container-root:has(.chat-panel) {
+    /* 聊天页全宽展示，标题栏下方不再叠加容器留白。 */
+    padding-top: 0 !important;
     padding-inline: 0 !important;
     padding-bottom: max(4px, var(--cm-safe-bottom)) !important;
   }
@@ -4065,6 +4070,8 @@ button.tool-card-summary:hover {
     align-items: stretch !important;
     flex-direction: column;
     gap: 8px;
+    /* 会话标题已经在固定标题栏展示，工具栏不再保留标题的下方间距。 */
+    margin-bottom: 0 !important;
   }
 
   .chat-title-group {
@@ -4085,7 +4092,7 @@ button.tool-card-summary:hover {
     gap: 4px !important;
     justify-content: flex-start;
     overflow-x: auto;
-    padding: 1px 2px 6px;
+    padding: 0 2px 4px;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
   }

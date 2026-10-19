@@ -2286,7 +2286,7 @@ export function App() {
   return (
     <ConsoleProvider value={consoleContextValue}>
       <MobileOverlayProvider isMobile={Boolean(isMobileConsole)}>
-        <AppShell header={{ height: isMobileConsole ? 72 : 56 }} className="page-shell console-shell">
+        <AppShell header={{ height: 56 }} className="page-shell console-shell">
           <ChangePasswordModal {...changePasswordModalProps} />
           <SettingsModal {...settingsModalProps} />
           <DeviceRegisterModal {...deviceRegisterModalProps} />
