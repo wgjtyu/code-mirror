@@ -3658,11 +3658,12 @@ button.tool-card-summary:hover {
   }
 
   /* 手机端聊天页让输入框更贴近屏幕底部，减少多余的底部留白。
-     聊天页去掉顶部容器留白，所以高度只扣掉底部安全区。 */
+     输入框卡片和聊天页各有 8px 内边距，容器只再留 4px；控件底部
+     距屏幕约 20px，足以避开 Home 指示条。不要再叠加完整安全区，
+     否则带 Home 指示条的设备会多出约 30px 空白。 */
   .mobile-console-pane:has(.chat-panel) {
     min-height: calc(
-      100dvh - var(--app-shell-header-height) -
-        max(4px, var(--cm-safe-bottom))
+      100dvh - var(--app-shell-header-height) - 4px
     );
   }
 
@@ -3672,8 +3673,7 @@ button.tool-card-summary:hover {
 
   .mobile-console-pane:has(.chat-panel) > .console-panel {
     min-height: calc(
-      100dvh - var(--app-shell-header-height) -
-        max(4px, var(--cm-safe-bottom))
+      100dvh - var(--app-shell-header-height) - 4px
     );
   }
 
@@ -3686,8 +3686,7 @@ button.tool-card-summary:hover {
 
   .mobile-console-pane .chat-panel {
     height: calc(
-      100dvh - var(--app-shell-header-height) -
-        max(4px, var(--cm-safe-bottom))
+      100dvh - var(--app-shell-header-height) - 4px
     );
   }
 
@@ -3928,7 +3927,7 @@ button.tool-card-summary:hover {
     /* 聊天页全宽展示，标题栏下方不再叠加容器留白。 */
     padding-top: 0 !important;
     padding-inline: 0 !important;
-    padding-bottom: max(4px, var(--cm-safe-bottom)) !important;
+    padding-bottom: 4px !important;
   }
 
   /* 键盘弹出时保持同样的底部间距，避免输入框跳动。 */
@@ -3936,7 +3935,7 @@ button.tool-card-summary:hover {
     > .mantine-Container-root:has(.chat-panel):has(
       .composer:focus-within
     ) {
-    padding-bottom: max(4px, var(--cm-safe-bottom)) !important;
+    padding-bottom: 4px !important;
   }
 
   .mobile-console-pane .message-feed {
