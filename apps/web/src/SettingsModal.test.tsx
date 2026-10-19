@@ -143,6 +143,23 @@ describe("SettingsModal", () => {
     expect(onClearMessageCache).not.toHaveBeenCalled();
   });
 
+  it("opens the storage details view from the message cache card", async () => {
+    render(
+      <MantineProvider>
+        <SettingsModal {...baseProps} />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("tab", { name: "Storage" }));
+    await userEvent.click(screen.getByRole("button", { name: "View message cache details" }));
+
+    expect(await screen.findByRole("button", { name: "Back to storage" })).toBeInTheDocument();
+    expect(screen.getByText(/Cached size approximates/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Back to storage" }));
+    expect(screen.getByRole("tab", { name: "Storage" })).toBeInTheDocument();
+  });
+
   it("shows an Enable push control when web push is in the default state", async () => {
     const onWebPushSubscribe = vi.fn();
     render(

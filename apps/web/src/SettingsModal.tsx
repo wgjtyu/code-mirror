@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge, Button, Code, Group, Modal, SegmentedControl, Select, SimpleGrid, Slider, Stack, Switch, Tabs, Text, TextInput, Title, useMantineColorScheme, type MantineColorScheme } from "@mantine/core";
 import { BrowserNotificationPermission } from "./useNotifications";
 import { PrintFontPreset, PrintLayout, SendShortcut } from "./store";
@@ -6,6 +6,7 @@ import { PRINT_MAX_MARGIN_MM, PRINT_MIN_MARGIN_MM, type PrintMarginSide, type Pr
 import { buildInfo, formatBuildTime } from "./buildInfo";
 import { canUseIndexedDB } from "./indexedDbStorage";
 import { ConnectionInfoPanel } from "./ConnectionInfoPanel";
+import { StorageDetailsView } from "./StorageDetailsView";
 import { formatBytes } from "./formatBytes";
 import { useMobileOverlay } from "./useMobileOverlayHistory";
 import { WebPushStatus } from "./useWebPush";
@@ -95,7 +96,15 @@ export function SettingsModal({
 }) {
   const { handleClose } = useMobileOverlay("settings", opened, onClose);
   const { colorScheme, setColorScheme } = useMantineColorScheme();
+  const [activeTab, setActiveTab] = useState("general");
   const [sendkeyDraft, setSendkeyDraft] = useState("");
+  const [storageDetailsOpen, setStorageDetailsOpen] = useState(false);
+
+  useEffect(() => {
+    if (opened) return;
+    setActiveTab("general");
+    setStorageDetailsOpen(false);
+  }, [opened]);
 
   async function saveServerChanSendKey() {
     const value = sendkeyDraft.trim();
@@ -108,8 +117,11 @@ export function SettingsModal({
     await serverChan.removeSendKey();
   }
   return (
-    <Modal opened={opened} onClose={handleClose} title="Settings" centered size="lg" closeButtonProps={{ "aria-label": "Close settings" }}>
-      <Tabs defaultValue="general" keepMounted={false}>
+    <Modal opened={opened} onClose={handleClose} title={storageDetailsOpen ? "Storage details" : "Settings"} centered size="lg" closeButtonProps={{ "aria-label": "Close settings" }}>
+      {storageDetailsOpen ? (
+        <StorageDetailsView onBack={() => setStorageDetailsOpen(false)} />
+      ) : (
+      <Tabs keepMounted={false} onChange={(value) => setActiveTab(value || "general")} value={activeTab}>
         <Tabs.List mb="md">
           <Tabs.Tab value="general">General</Tabs.Tab>
           <Tabs.Tab value="connection">Connection</Tabs.Tab>
@@ -370,6 +382,7 @@ export function SettingsModal({
             <Group gap="xs">
               <Text size="sm" c="dimmed">Message cache</Text>
               <Code>{storageStats.messageCacheSessions} sessions / {storageStats.messageCacheMessages} messages</Code>
+              <Button aria-label="View message cache details" onClick={() => setStorageDetailsOpen(true)} size="compact-xs" variant="subtle">Details</Button>
             </Group>
             {storageStats.messageCacheUpdatedAt > 0 && <Text size="xs" c="dimmed">Last message cache write: {formatLocalDateTime(storageStats.messageCacheUpdatedAt)}</Text>}
             <Group gap="xs">
@@ -402,6 +415,7 @@ export function SettingsModal({
           </Stack>
         </Tabs.Panel>
       </Tabs>
+      )}
     </Modal>
   );
 }

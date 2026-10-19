@@ -17,6 +17,7 @@ import {
   flushPendingMessageCacheWrites,
   getCachedSessionMessageStats,
   getCachedSessionMessages,
+  listCachedSessionMessageSummaries,
   getSessionMessageCacheStats,
   pruneCachedSessionMessages,
   restoreCachedDeviceSessionMessages,
@@ -67,6 +68,29 @@ describe("messageCacheDb", () => {
         (item) => item.info.id,
       ),
     ).toEqual(["msg_1", "msg_2"]);
+  });
+
+  it("lists per-session cache summaries with size and update time", async () => {
+    await persist(
+      setCachedSessionMessages("dev_list:ses_1", [
+        message("msg_1"),
+        message("msg_2"),
+      ]),
+    );
+    await persist(
+      setCachedSessionMessages("dev_list:ses_2", [message("msg_3")]),
+    );
+
+    const result = await listCachedSessionMessageSummaries();
+    expect(result.available).toBe(true);
+    expect(result.items).toHaveLength(2);
+    const first = result.items.find((item) => item.key === "dev_list:ses_1");
+    expect(first).toMatchObject({
+      deviceId: "dev_list",
+      sessionId: "ses_1",
+      messageCount: 2,
+    });
+    expect(first?.sizeBytes).toBeGreaterThan(0);
   });
 
   it("reports per-session cached message count and byte size", async () => {

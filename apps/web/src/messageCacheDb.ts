@@ -403,6 +403,46 @@ export async function getCachedSessionMessageStats(
   }
 }
 
+export type CachedSessionMessageSummary = {
+  key: string;
+  deviceId: string;
+  sessionId: string;
+  messageCount: number;
+  sizeBytes: number;
+  updatedAt: number;
+};
+
+// listCachedSessionMessageSummaries 列出每个会话的缓存条数与近似字节数。
+// 明细视图只需要轻量摘要，不返回完整消息内容。
+export async function listCachedSessionMessageSummaries(): Promise<{
+  available: boolean;
+  items: CachedSessionMessageSummary[];
+}> {
+  if (!canUseIndexedDB()) return { available: false, items: [] };
+  try {
+    const records = await withCodeMirrorStore<SessionMessagesRecord[]>(
+      SESSION_MESSAGES_STORE,
+      "readonly",
+      (store) => store.getAll(),
+    );
+    const items = records.map((record) => {
+      const messages = normalizeMessages(record.messages);
+      const separator = record.key.indexOf(":");
+      return {
+        key: record.key,
+        deviceId: separator >= 0 ? record.key.slice(0, separator) : "",
+        sessionId: separator >= 0 ? record.key.slice(separator + 1) : record.key,
+        messageCount: messages.length,
+        sizeBytes: new TextEncoder().encode(JSON.stringify(messages)).byteLength,
+        updatedAt: Number(record.updatedAt) || 0,
+      };
+    });
+    return { available: true, items };
+  } catch {
+    return { available: false, items: [] };
+  }
+}
+
 export async function getSessionMessageCacheStats() {
   if (!canUseIndexedDB())
     return { available: false, sessionCount: 0, messageCount: 0, updatedAt: 0 };
