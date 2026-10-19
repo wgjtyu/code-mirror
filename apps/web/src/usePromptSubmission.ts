@@ -15,6 +15,7 @@ export type UsePromptSubmissionOptions = {
   markPendingSessionActivity: (sessionID: string) => void;
   notifyTaskCompleted: (sessionID: string) => void;
   attachmentsReady: boolean;
+  blurPromptInput?: () => void;
   busyAction: BusyAction | null;
   clearPromptDraft: (sessionID: string) => void;
   clearPromptAttachments?: (target: AttachmentTarget) => Promise<boolean>;
@@ -48,6 +49,7 @@ export function usePromptSubmission({
   markPendingSessionActivity,
   notifyTaskCompleted,
   attachmentsReady,
+  blurPromptInput,
   busyAction,
   clearPromptDraft,
   clearPromptAttachments,
@@ -150,6 +152,8 @@ export function usePromptSubmission({
       if (store.pendingTaskSessions[selectedSessionId] || store.pendingTaskSessionIds.includes(selectedSessionId)) return;
     }
     if (busyAction === "sendPrompt") return;
+    // 手机端提交后收起软键盘，避免键盘继续遮挡消息列表。
+    if (isMobileConsole) blurPromptInput?.();
     const requestGeneration = ++submissionGenerationRef.current;
     const requestDeviceId = selectedDeviceId;
     const requestSessionId = selectedSessionId;

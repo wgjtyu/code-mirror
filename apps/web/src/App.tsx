@@ -1472,6 +1472,7 @@ export function App() {
         markPendingSessionActivityRef.current(sessionID),
       notifyTaskCompleted,
       attachmentsReady: composerAttachmentsReady,
+      blurPromptInput: () => promptInputRef.current?.blur(),
       busyAction,
       clearPromptDraft,
       clearPromptAttachments: clearAttachmentsAfterSend,

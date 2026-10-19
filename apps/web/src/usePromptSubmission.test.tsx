@@ -20,6 +20,7 @@ const defaultOptions: UsePromptSubmissionOptions = {
   markPendingSessionActivity: vi.fn(),
   notifyTaskCompleted: vi.fn(),
   attachmentsReady: true,
+  blurPromptInput: vi.fn(),
   busyAction: null,
   clearPromptDraft: vi.fn(),
   clearPromptAttachments: undefined,
@@ -140,6 +141,47 @@ describe("usePromptSubmission mobile send key", () => {
     await act(async () => { hook.result.current.handlePromptKeyDown(plainEnterEvent()); });
 
     expect(opencode).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+});
+
+describe("usePromptSubmission mobile keyboard dismissal", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(opencode).mockResolvedValue({});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.mocked(opencode).mockReset();
+  });
+
+  it("blurs the prompt input after a mobile send", async () => {
+    const blurPromptInput = vi.fn();
+    const hook = setup({ isMobileConsole: true, blurPromptInput });
+    await act(async () => { await hook.result.current.submitPrompt(); });
+
+    expect(opencode).toHaveBeenCalledTimes(1);
+    expect(blurPromptInput).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  });
+
+  it("keeps focus on desktop", async () => {
+    const blurPromptInput = vi.fn();
+    const hook = setup({ isMobileConsole: false, blurPromptInput });
+    await act(async () => { await hook.result.current.submitPrompt(); });
+
+    expect(opencode).toHaveBeenCalledTimes(1);
+    expect(blurPromptInput).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
+  it("does not blur an empty mobile prompt", async () => {
+    const blurPromptInput = vi.fn();
+    const hook = setup({ isMobileConsole: true, blurPromptInput, prompt: "" });
+    await act(async () => { await hook.result.current.submitPrompt(); });
+
+    expect(opencode).not.toHaveBeenCalled();
+    expect(blurPromptInput).not.toHaveBeenCalled();
     hook.unmount();
   });
 });
