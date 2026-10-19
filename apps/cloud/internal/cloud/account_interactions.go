@@ -184,6 +184,8 @@ func (s *Server) handleAccountInteractionEvents(w http.ResponseWriter, r *http.R
 
 	writeAccountInteractionSSE(w, "connected", map[string]any{})
 	flusher.Flush()
+	// 活动事件去重游标只属于这条 SSE 连接，连接结束时自然释放。
+	activityCursors := map[string]uint64{}
 	currentScope := accountInteractionScope{sources: map[accountInteractionSourceKey]bool{}, authorizations: map[string]accountInteractionPublicScope{}}
 	replaceScope := func(nextUser User, force bool) {
 		next := s.accountInteractionScope(nextUser)
@@ -326,7 +328,7 @@ func (s *Server) handleAccountInteractionEvents(w http.ResponseWriter, r *http.R
 					return
 				}
 				user = nextUser
-				if !s.writeAccountInteractionEnvelope(w, user, source.key, message.envelope) {
+				if !s.writeAccountInteractionEnvelope(w, user, source.key, message.envelope, accountInteractionWriteOptions{ActivityCursors: activityCursors}) {
 					continue
 				}
 				flusher.Flush()
@@ -708,7 +710,18 @@ func (s accountInteractionScope) publicSources() []accountInteractionScopeSource
 	return result
 }
 
-func (s *Server) writeAccountInteractionEnvelope(w http.ResponseWriter, user User, source accountInteractionSourceKey, envelope protocol.Envelope) bool {
+// accountInteractionWriteOptions 携带单条 SSE 连接上的转发状态。
+type accountInteractionWriteOptions struct {
+	// ActivityCursors 记录每条（设备, 会话, epoch）已转发的最大活动序列。
+	// 上游重复投递同一聊天事件时，这里保证只写一次。
+	ActivityCursors map[string]uint64
+}
+
+func (s *Server) writeAccountInteractionEnvelope(w http.ResponseWriter, user User, source accountInteractionSourceKey, envelope protocol.Envelope, options ...accountInteractionWriteOptions) bool {
+	var activityCursors map[string]uint64
+	if len(options) > 0 {
+		activityCursors = options[0].ActivityCursors
+	}
 	switch source.Backend {
 	case accountInteractionOpencode:
 		scope := s.opencodeEventScope(user, source.DeviceID, resourceRoleViewer)
@@ -755,7 +768,7 @@ func (s *Server) writeAccountInteractionEnvelope(w http.ResponseWriter, user Use
 		}
 		switch envelope.Event {
 		case "pi":
-			return s.writeAccountPiSessionActivity(w, user, source, scope, envelope)
+			return s.writeAccountPiSessionActivity(w, user, source, scope, envelope, activityCursors)
 		case "pi-approval-index":
 			if event, ok := decodePiApprovalIndex(envelope.Body); ok {
 				s.materializePiIndexSessions(source.DeviceID, piApprovalIndexKeys(event), scope)
@@ -1111,7 +1124,7 @@ func decodePiSessionStatusIndex(body []byte) (protocol.PiSessionStatusIndexEvent
 	return event, true
 }
 
-func (s *Server) writeAccountPiSessionActivity(w http.ResponseWriter, user User, source accountInteractionSourceKey, scope piInteractionScope, envelope protocol.Envelope) bool {
+func (s *Server) writeAccountPiSessionActivity(w http.ResponseWriter, user User, source accountInteractionSourceKey, scope piInteractionScope, envelope protocol.Envelope, activityCursors map[string]uint64) bool {
 	var event protocol.PiChatEvent
 	if len(envelope.Body) == 0 || len(envelope.Body) > protocol.MaxPiEventBytes || !utf8.Valid(envelope.Body) || !json.Valid(envelope.Body) || hasDuplicateJSONKeys(envelope.Body) || decodeJSONStrict(&event, envelope.Body) != nil {
 		return false
@@ -1145,6 +1158,14 @@ func (s *Server) writeAccountPiSessionActivity(w http.ResponseWriter, user User,
 		}
 		messageIDs[message.ID] = true
 	}
+	// 同一序列已经转发过时直接跳过：上游会重复投递同一聊天事件，
+	// 重复写只会多一次网络唤醒。
+	cursorKey := source.DeviceID + "\x00" + event.SessionID + "\x00" + event.Epoch
+	if activityCursors != nil {
+		if previous, ok := activityCursors[cursorKey]; ok && previous >= event.Sequence {
+			return true
+		}
+	}
 
 	key := piInteractionExactKey{Cwd: event.Cwd, NativeID: event.SessionID}
 	meta := scope.ByExact[key]
@@ -1175,6 +1196,9 @@ func (s *Server) writeAccountPiSessionActivity(w http.ResponseWriter, user User,
 	}
 	if meta == nil {
 		return false
+	}
+	if activityCursors != nil {
+		activityCursors[cursorKey] = event.Sequence
 	}
 	writeAccountInteractionSSE(w, "pi_session_activity", canonicalPiSessionActivity{
 		Backend: string(accountInteractionPi), DeviceID: source.DeviceID,

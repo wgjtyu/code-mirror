@@ -983,3 +983,43 @@ func runAccountInteractionAgent(ctx context.Context, serverURL, deviceID, token 
 		}
 	}
 }
+
+func TestAccountPiSessionActivityDeduplicatesRepeatedSequence(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	device := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi)).Device
+	meta := insertPiEventSession(t, server, device, owner.ID, "/work/proj", "dedupe_native")
+	source := accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}
+	cursors := map[string]uint64{}
+	write := func(event protocol.PiChatEvent) *httptest.ResponseRecorder {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		if !server.writeAccountInteractionEnvelope(recorder, owner, source, piEventEnvelope("pi", event), accountInteractionWriteOptions{ActivityCursors: cursors}) {
+			t.Fatalf("activity write failed for sequence %d", event.Sequence)
+		}
+		return recorder
+	}
+
+	event := piReplacementEvent(meta.NativeID, "answer")
+	event.Cwd = meta.Cwd
+	if body := write(event).Body.String(); !strings.Contains(body, "pi_session_activity") {
+		t.Fatalf("first activity missing: %s", body)
+	}
+	if body := write(event).Body.String(); body != "" {
+		t.Fatalf("duplicate sequence wrote an activity frame: %s", body)
+	}
+
+	// 新序列照常转发。
+	event.Sequence = 2
+	if body := write(event).Body.String(); !strings.Contains(body, "pi_session_activity") {
+		t.Fatalf("new sequence was dropped: %s", body)
+	}
+
+	// 新 epoch 的序列从头计数，必须重新转发。
+	event.Epoch = "qrstuvwxyzabcdef"
+	event.Sequence = 1
+	if body := write(event).Body.String(); !strings.Contains(body, "pi_session_activity") {
+		t.Fatalf("new epoch was dropped: %s", body)
+	}
+}
