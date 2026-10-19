@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBDatabase, IDBKeyRange, indexedDB } from "fake-indexeddb";
 import {
   createIndexedDbStorage,
+  flushIndexedDbStateWrites,
   purgeIndexedDbDeviceState,
   purgeIndexedDbSessionState,
   restoreIndexedDbSessionState,
@@ -13,6 +14,17 @@ import {
 
 const originalIndexedDB = globalThis.indexedDB;
 const DB_NAME = "code-mirror-web-state";
+
+describe("state write coalescing", () => {
+  it("keeps only the latest value across rapid writes", async () => {
+    const storage = createIndexedDbStorage();
+    await Promise.all(
+      Array.from({ length: 100 }, (_, index) => storage.setItem("state", `value-${index}`)),
+    );
+    await flushIndexedDbStateWrites();
+    expect(await storage.getItem("state")).toBe("value-99");
+  });
+});
 
 beforeEach(async () => {
   vi.stubGlobal("indexedDB", indexedDB);

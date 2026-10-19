@@ -14,6 +14,11 @@ export const SESSION_MESSAGES_UPDATED_AT_INDEX = "updatedAt";
 export const PROMPT_ATTACHMENT_DRAFTS_UPDATED_AT_INDEX = "updatedAt";
 const DB_VERSION = 10;
 let pendingStateWrites: Promise<void> = Promise.resolve();
+// 持久化状态可能达到数百 KB。写 IndexedDB 跟不上 store 更新时，只保留
+// 最新一份，避免整条 Promise 链把每一版状态字符串都留在内存里。
+let pendingStateWrite: { name: string; value: string } | undefined;
+let pendingStateWriteScheduled = false;
+let lastWrittenState: { name: string; value: string } | undefined;
 const deviceStateGenerations = new Map<string, number>();
 const sessionStateGenerations = new Map<string, number>();
 const DEVICE_PURGE_CHANNEL = "code-mirror-device-state-purge";
@@ -86,10 +91,7 @@ export function createIndexedDbStorage(): StateStorage {
     setItem: async (name, value) => {
       if (!hasIndexedDB()) return;
       try {
-        await enqueueStateWrite(async () => {
-          await idbSet(name, value);
-          localStorage.removeItem(name);
-        });
+        await enqueueStateWrite(name, value);
       } catch {
         // Persist writes are best-effort; never fall back to synchronous localStorage.
       }
@@ -107,7 +109,10 @@ export function createIndexedDbStorage(): StateStorage {
 }
 
 export async function flushIndexedDbStateWrites(): Promise<void> {
-  await pendingStateWrites;
+  // 写循环结束时可能刚收到新值并在 finally 里重新调度；持续等到队列为空。
+  while (pendingStateWriteScheduled || pendingStateWrite) {
+    await pendingStateWrites;
+  }
 }
 
 export async function purgeIndexedDbDeviceState(
@@ -539,13 +544,39 @@ export async function restoreIndexedDbDeviceState(
   });
 }
 
-function enqueueStateWrite(write: () => Promise<void>): Promise<void> {
-  const next = pendingStateWrites.then(write).catch(() => undefined);
-  pendingStateWrites = next;
-  return next;
+function enqueueStateWrite(name: string, value: string): Promise<void> {
+  // 与上次成功写入完全相同的内容无需再写。
+  if (!pendingStateWrite && lastWrittenState?.name === name && lastWrittenState.value === value) {
+    return pendingStateWrites;
+  }
+  pendingStateWrite = { name, value };
+  if (pendingStateWriteScheduled) return pendingStateWrites;
+  pendingStateWriteScheduled = true;
+  const run = pendingStateWrites.then(async () => {
+    while (pendingStateWrite) {
+      const next = pendingStateWrite;
+      pendingStateWrite = undefined;
+      try {
+        await idbSet(next.name, next.value);
+        localStorage.removeItem(next.name);
+        lastWrittenState = next;
+      } catch {
+        // 持久化是尽力而为；保留旧值，等下一次状态更新重试。
+      }
+    }
+  });
+  pendingStateWrites = run.finally(() => {
+    pendingStateWriteScheduled = false;
+    // 循环退出后又收到的新值需要重新调度。
+    if (pendingStateWrite) void enqueueStateWrite(pendingStateWrite.name, pendingStateWrite.value);
+  });
+  return pendingStateWrites;
 }
 
 function enqueueDestructiveStateWrite<T>(write: () => Promise<T>): Promise<T> {
+  // 清理操作前丢弃尚未写入的旧状态，避免清理完成后又把它写回去。
+  pendingStateWrite = undefined;
+  lastWrittenState = undefined;
   const result = pendingStateWrites.then(write);
   pendingStateWrites = result.then(() => undefined).catch(() => undefined);
   return result;
