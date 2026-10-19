@@ -996,3 +996,30 @@ test('chat events send a one-time baseline catch-up and then deltas', async (t) 
     assert.equal(delta.baseMessageId, catchUp.messages.at(-1)!.id)
     assert.deepEqual(delta.messages.map((message) => message.text), ['three'])
 })
+
+test('status index is not resent when its content is unchanged', async (t) => {
+    const { bridge, frames, prompt } = await liveBridge(t)
+    const statusFrames = () => frames.filter((frame) => frame.kind === 'event' && frame.event === 'pi-session-status-index')
+    await prompt()
+    await waitFor(() => statusFrames().length > 0)
+    await delay(20)
+    const baseline = statusFrames().length
+    // session.get 会标记状态为脏，但会话状态集合没有变化。
+    for (let index = 0; index < 5; index += 1) {
+        assert.equal((await bridge.handle('session.get', ref)).ok, true)
+        await new Promise((resolve) => setImmediate(resolve))
+    }
+    await delay(20)
+    assert.equal(statusFrames().length, baseline, 'unchanged status index must not be resent')
+})
+
+test('a new subscription forces one status index even when content is unchanged', async (t) => {
+    const { bridge, frames, prompt } = await liveBridge(t)
+    const statusFrames = () => frames.filter((frame) => frame.kind === 'event' && frame.event === 'pi-session-status-index')
+    await prompt()
+    await waitFor(() => statusFrames().length > 0)
+    await delay(20)
+    const baseline = statusFrames().length
+    await bridge.handle('chat.subscribe', { subscriptionId: 'second' })
+    await waitFor(() => statusFrames().length > baseline)
+})

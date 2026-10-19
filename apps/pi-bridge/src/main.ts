@@ -2232,6 +2232,9 @@ export class PiBridge {
   private readonly sessionEventGenerations = new Map<string, number>()
   private readonly closedSessions = new Set<string>()
   private statusIndexSequence = 0
+  // 上一次已发送的状态索引内容。内容不变时不重发，避免每个聊天更新都推送整份索引。
+  private lastStatusIndexSignature = ''
+  private statusUpdateForced = false
   private eventTail = Promise.resolve()
     private statusUpdateQueued = false
     private statusUpdateDirty = false
@@ -2480,7 +2483,8 @@ export class PiBridge {
           const startPolling = this.eventSubscriptions.size === 0
           this.eventSubscriptions.add(subscriptionId)
           if (startPolling) this.startExternalSessionPoll()
-          this.queueStatusIndexReplacement()
+          // 新订阅者需要一份完整索引，因此强制发送。
+          this.queueStatusIndexReplacement(true)
           return { status: 200, ok: true, body: { subscribed: true } }
         }
         case 'chat.unsubscribe': {
@@ -2650,21 +2654,30 @@ export class PiBridge {
         return { eventId, prevEventId }
     }
 
-    private queueStatusIndexReplacement(): void {
+    private queueStatusIndexReplacement(force = false): void {
         if (this.eventSubscriptions.size === 0) return
         this.statusUpdateDirty = true
+        // 新订阅者必须收到当前索引，即使内容与上一次相同。
+        if (force) this.statusUpdateForced = true
         if (this.statusUpdateQueued) return
         this.statusUpdateQueued = true
         this.eventTail = this.eventTail.catch(() => undefined).then(async () => {
             this.statusUpdateDirty = false
             if (this.eventSubscriptions.size === 0) return
             const refs = this.catalog.sessionStatuses()
+            const withinLimit = refs.length <= MAX_SESSION_STATUS_INDEX_ENTRIES
+            // 只比较内容：sequence 每次递增，不能作为变化依据。
+            const signature = `${this.eventEpoch}\u0000${withinLimit ? JSON.stringify(refs) : 'reset'}`
+            const forced = this.statusUpdateForced
+            this.statusUpdateForced = false
+            if (!forced && signature === this.lastStatusIndexSignature) return
             let frame: Frame = { kind: 'event', event: 'pi.reset', body: {} }
-            if (refs.length <= MAX_SESSION_STATUS_INDEX_ENTRIES) {
+            if (withinLimit) {
                 const body = { type: 'session-status-index.replaced', epoch: this.eventEpoch, sequence: ++this.statusIndexSequence, refs }
                 const replacement: Frame = { kind: 'event', event: 'pi-session-status-index', body }
                 if (Buffer.byteLength(JSON.stringify(replacement), 'utf8') <= 256 << 10) frame = replacement
             }
+            this.lastStatusIndexSignature = signature
             await this.writeEvent(frame)
         }).catch(() => {
             // Transport recovery must not leave the coalesced status slot stuck.
