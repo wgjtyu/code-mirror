@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { MAX_MODELS, PiBridge, SidecarSessionCatalog, ToolBroker, createBrokerBackedTools, createChatModelsFileWatcher, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, discoverUserExtensionPaths, normalizeTextMessages, sanitizeModels, staticChatModelsPath } from '../dist/main.js'
+import { MAX_MODELS, PiBridge, SidecarSessionCatalog, activeKey, ToolBroker, createBrokerBackedTools, createChatModelsFileWatcher, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, discoverUserExtensionPaths, normalizeTextMessages, sanitizeModels, staticChatModelsPath } from '../dist/main.js'
 
 test('user extension discovery accepts Pi layouts and ignores unrelated entries', () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-extension-discovery-'))
@@ -904,6 +904,19 @@ test('bridge event subscriptions are explicit and idempotent', async () => {
   assert.equal((await bridge.handle('chat.subscribe', { subscriptionId: '../bad' })).status, 400)
 })
 
+test('session status snapshots merge catalog metadata from the pushed index', () => {
+  const catalog = new SidecarSessionCatalog()
+  catalog.setSessionManager({ create: () => makeManager(), open: () => makeManager(), list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {} }, dispose: async () => {} }))
+  const index = new Map([
+    [activeKey('/work/a', 'pi_index'), { sessionId: 'pi_index', cwd: '/work/a', status: 'idle' as const, title: 'Indexed title', createdAt: '2026-01-01T00:00:00Z', modifiedAt: '2026-01-02T00:00:00Z' }],
+  ])
+  assert.deepEqual(catalog.sessionStatuses(undefined, index), [{
+    sessionId: 'pi_index', cwd: '/work/a', status: 'idle',
+    title: 'Indexed title', createdAt: '2026-01-01T00:00:00Z', modifiedAt: '2026-01-02T00:00:00Z',
+  }])
+})
+
 test('session status snapshots keep reused native ids isolated by cwd', async () => {
   const catalog = new SidecarSessionCatalog()
   let settleRun!: () => void
@@ -923,20 +936,20 @@ test('session status snapshots keep reused native ids isolated by cwd', async ()
   await catalog.createSession({ cwd: '/work/a' })
   await catalog.createSession({ cwd: '/work/b' })
   assert.deepEqual(catalog.sessionStatuses(), [
-    { sessionId: 'pi_chat', cwd: '/work/a', status: 'idle' },
-    { sessionId: 'pi_chat', cwd: '/work/b', status: 'idle' },
+    { sessionId: 'pi_chat', cwd: '/work/a', status: 'idle', title: 'Pi session' },
+    { sessionId: 'pi_chat', cwd: '/work/b', status: 'idle', title: 'Pi session' },
   ])
 
   await catalog.chatPrompt({ cwd: '/work/a', sessionId: 'pi_chat', prompt: 'run' })
   assert.deepEqual(catalog.sessionStatuses(), [
-    { sessionId: 'pi_chat', cwd: '/work/a', status: 'busy' },
-    { sessionId: 'pi_chat', cwd: '/work/b', status: 'idle' },
+    { sessionId: 'pi_chat', cwd: '/work/a', status: 'busy', title: 'Pi session' },
+    { sessionId: 'pi_chat', cwd: '/work/b', status: 'idle', title: 'Pi session' },
   ])
   settleRun()
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(catalog.sessionStatuses(), [
-    { sessionId: 'pi_chat', cwd: '/work/a', status: 'idle' },
-    { sessionId: 'pi_chat', cwd: '/work/b', status: 'idle' },
+    { sessionId: 'pi_chat', cwd: '/work/a', status: 'idle', title: 'Pi session' },
+    { sessionId: 'pi_chat', cwd: '/work/b', status: 'idle', title: 'Pi session' },
   ])
 })
 

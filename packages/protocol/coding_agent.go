@@ -102,6 +102,7 @@ const (
 	MaxPiApprovalIndexEntries  = 1000
 	MaxPiStatusIndexBytes      = 256 << 10
 	MaxPiStatusIndexEntries    = 1000
+	MaxPiSessionTitleBytes     = 512
 	MaxPiApprovalHistoryItems  = 100
 	MaxPiApprovalHistoryTotal  = 10000
 	MaxPiApprovalErrorBytes    = 256
@@ -1278,6 +1279,14 @@ type PiSessionStatusIndexRef struct {
 	SessionID string `json:"sessionId"`
 	Cwd       string `json:"cwd"`
 	Status    string `json:"status"`
+	// Title 是会话标题。Cloud 用推送结果直接组装项目目录，不再逐次向设备读取
+	// （ADR-0113）。
+	Title string `json:"title,omitempty"`
+	// CreatedAt 是会话创建时间（RFC3339），供 Cloud 直接组装目录卡片。
+	CreatedAt string `json:"createdAt,omitempty"`
+	// ModifiedAt 是会话文件最后修改时间（RFC3339）。它以索引扫描周期为粒度，
+	// 不随每条消息变化。
+	ModifiedAt string `json:"modifiedAt,omitempty"`
 }
 
 func (e PiSessionStatusIndexRef) Validate() error {
@@ -1290,11 +1299,22 @@ func (e PiSessionStatusIndexRef) Validate() error {
 	if e.Status != "busy" && e.Status != "idle" {
 		return fmt.Errorf("invalid pi session status")
 	}
+	if len(e.Title) > MaxPiSessionTitleBytes || !utf8.ValidString(e.Title) || strings.ContainsRune(e.Title, '\x00') {
+		return fmt.Errorf("invalid pi session status title")
+	}
+	for _, timestamp := range []string{e.CreatedAt, e.ModifiedAt} {
+		if timestamp == "" {
+			continue
+		}
+		if _, err := time.Parse(time.RFC3339Nano, timestamp); err != nil {
+			return fmt.Errorf("invalid pi session status timestamp")
+		}
+	}
 	return nil
 }
 
 func (e *PiSessionStatusIndexRef) UnmarshalJSON(data []byte) error {
-	allowed := map[string]bool{"sessionId": true, "cwd": true, "status": true}
+	allowed := map[string]bool{"sessionId": true, "cwd": true, "status": true, "title": true, "createdAt": true, "modifiedAt": true}
 	if err := checkExactObjectKeys(data, "PiSessionStatusIndexRef", allowed); err != nil {
 		return err
 	}

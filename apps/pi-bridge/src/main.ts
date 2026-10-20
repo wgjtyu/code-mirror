@@ -65,6 +65,9 @@ const SAFE_BROKER_RESULT_ERROR_CODES: ReadonlySet<string> = new Set([
 export const EXTERNAL_SESSION_POLL_MS = 1000
 export const CHAT_UPDATE_THROTTLE_MS = 100
 export const MAX_SESSION_STATUS_INDEX_ENTRIES = 1000
+// 会话索引扫描周期。Cloud 直接从推送结果组装项目目录，扫描只在本机进行
+// （ADR-0113）。它只在有事件订阅时运行。
+export const SESSION_INDEX_SCAN_MS = 20_000
 
 export interface SidecarCapabilities {
   health: boolean
@@ -130,6 +133,10 @@ export interface PiSessionStatusRef {
   sessionId: string
   cwd: string
   status: 'busy' | 'idle'
+  // 标题与时间戳让 Cloud 直接组装项目目录，无需再次读取设备（ADR-0113）。
+  title?: string
+  createdAt?: string
+  modifiedAt?: string
 }
 
 export type Frame =
@@ -977,15 +984,24 @@ export class SidecarSessionCatalog {
     return undefined
   }
 
-  sessionStatuses(override?: PiSessionStatusRef): PiSessionStatusRef[] {
+  sessionStatuses(override?: PiSessionStatusRef, index?: Map<string, PiSessionStatusRef>): PiSessionStatusRef[] {
     const statuses = new Map<string, PiSessionStatusRef>()
+    // 索引提供完整会话集合、标题和修改时间。
+    for (const [key, ref] of index ?? []) statuses.set(key, { ...ref })
+    // 运行中会话的状态以当前值为准；标题保留索引里的值。
     for (const entry of this.active.values()) {
-      const ref: PiSessionStatusRef = {
+      const key = activeKey(entry.cwd, entry.nativeId)
+      const existing = statuses.get(key)
+      const next: PiSessionStatusRef = {
         sessionId: entry.nativeId,
         cwd: entry.cwd,
         status: entry.chatRun ? 'busy' : 'idle',
       }
-      statuses.set(activeKey(ref.cwd, ref.sessionId), ref)
+      const title = existing?.title || entry.title
+      if (title) next.title = title
+      if (existing?.createdAt) next.createdAt = existing.createdAt
+      if (existing?.modifiedAt) next.modifiedAt = existing.modifiedAt
+      statuses.set(key, next)
     }
     if (override) statuses.set(activeKey(override.cwd, override.sessionId), override)
     return [...statuses.values()].sort((left, right) => left.cwd.localeCompare(right.cwd) || left.sessionId.localeCompare(right.sessionId))
@@ -2240,6 +2256,13 @@ export class PiBridge {
     private statusUpdateDirty = false
   private externalSessionPoll: ReturnType<typeof setInterval> | undefined
   private externalSessionPollRun: Promise<void> | undefined
+  // knownRoots 是 Cloud 访问过的项目根目录。索引按这些根扫描磁盘，才能发现
+  // 从终端新建、桥接尚未打开的会话。
+  private readonly knownRoots = new Set<string>()
+  // indexRefs 是最近一次完整会话索引，作为状态索引推送的内容来源。
+  private indexRefs = new Map<string, PiSessionStatusRef>()
+  private indexScanTimer: ReturnType<typeof setInterval> | undefined
+  private indexScanRun: Promise<void> | undefined
 
     constructor(sdkVersion: string, sdkPackage: string, catalog: SidecarSessionCatalog, chat = false, private readonly writeEvent: (frame: Frame) => void | Promise<void> = writeFrame) {
     this.catalog = catalog
@@ -2285,11 +2308,14 @@ export class PiBridge {
       switch (operation) {
         case 'project.list': {
           const roots = this.extractRoots(params)
+          for (const root of roots) this.knownRoots.add(root)
           const projects = await this.catalog.listProjects(roots)
+          void this.refreshSessionIndex()
           return { status: 200, ok: true, body: { projects } }
         }
         case 'session.list': {
           const cwd = typeof params.cwd === 'string' ? params.cwd : undefined
+          if (cwd) this.knownRoots.add(cwd)
           const sessions = await this.catalog.listSessions(cwd)
           return { status: 200, ok: true, body: { sessions } }
         }
@@ -2303,6 +2329,7 @@ export class PiBridge {
           const summary = await this.catalog.createSession({ cwd, projectId, title, signal })
           this.closedSessions.delete(activeKey(cwd, summary.nativeId))
           this.queueStatusIndexReplacement()
+          void this.refreshSessionIndex()
           return { status: 200, ok: true, body: { session: summary } }
         }
         case 'session.get': {
@@ -2317,6 +2344,7 @@ export class PiBridge {
           const summary = await this.catalog.getSession({ sessionId, cwd, signal })
           this.closedSessions.delete(activeKey(summary.cwd, sessionId))
           this.queueStatusIndexReplacement()
+          void this.refreshSessionIndex()
           return { status: 200, ok: true, body: { session: summary } }
         }
         case 'session.close':
@@ -2349,6 +2377,7 @@ export class PiBridge {
           this.chatDeltaStates.delete(key)
           this.pendingChatBaselines.delete(key)
           this.queueStatusIndexReplacement()
+          void this.refreshSessionIndex()
           return { status: 200, ok: true, body: result }
         }
         case 'session.name.regenerate': {
@@ -2358,6 +2387,8 @@ export class PiBridge {
           if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
           if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
           const summary = await this.catalog.regenerateSessionName({ sessionId, cwd, signal })
+          // 标题变化要让 Cloud 的目录快照同步更新。
+          void this.refreshSessionIndex()
           return { status: 200, ok: true, body: { session: summary } }
         }
         case 'chat.history': {
@@ -2483,8 +2514,10 @@ export class PiBridge {
           const startPolling = this.eventSubscriptions.size === 0
           this.eventSubscriptions.add(subscriptionId)
           if (startPolling) this.startExternalSessionPoll()
+          this.startSessionIndexScan()
           // 新订阅者需要一份完整索引，因此强制发送。
           this.queueStatusIndexReplacement(true)
+          void this.refreshSessionIndex()
           return { status: 200, ok: true, body: { subscribed: true } }
         }
         case 'chat.unsubscribe': {
@@ -2495,6 +2528,7 @@ export class PiBridge {
           this.eventSubscriptions.delete(subscriptionId)
           if (this.eventSubscriptions.size === 0) {
               this.stopExternalSessionPoll()
+              this.stopSessionIndexScan()
               this.pendingChatBaselines.clear()
               for (const pending of this.pendingChatUpdates.values()) clearTimeout(pending.timer)
               this.pendingChatUpdates.clear()
@@ -2664,7 +2698,7 @@ export class PiBridge {
         this.eventTail = this.eventTail.catch(() => undefined).then(async () => {
             this.statusUpdateDirty = false
             if (this.eventSubscriptions.size === 0) return
-            const refs = this.catalog.sessionStatuses()
+            const refs = this.catalog.sessionStatuses(undefined, this.indexRefs)
             const withinLimit = refs.length <= MAX_SESSION_STATUS_INDEX_ENTRIES
             // 只比较内容：sequence 每次递增，不能作为变化依据。
             const signature = `${this.eventEpoch}\u0000${withinLimit ? JSON.stringify(refs) : 'reset'}`
@@ -2686,6 +2720,52 @@ export class PiBridge {
             if (this.statusUpdateDirty) this.queueStatusIndexReplacement()
         })
     }
+
+  private startSessionIndexScan(): void {
+    if (this.indexScanTimer) return
+    this.indexScanTimer = setInterval(() => { void this.refreshSessionIndex() }, SESSION_INDEX_SCAN_MS)
+    this.indexScanTimer.unref()
+  }
+
+  private stopSessionIndexScan(): void {
+    if (!this.indexScanTimer) return
+    clearInterval(this.indexScanTimer)
+    this.indexScanTimer = undefined
+  }
+
+  // refreshSessionIndex 扫描已知项目根，重建完整会话索引并按需推送。
+  // 扫描只在本机进行，用来发现从终端新建、桥接尚未打开的会话。
+  private async refreshSessionIndex(): Promise<void> {
+    if (this.eventSubscriptions.size === 0) return
+    if (this.indexScanRun) return this.indexScanRun
+    const run = (async () => {
+      const refs = new Map<string, PiSessionStatusRef>()
+      for (const root of this.knownRoots) {
+        let sessions: PiSessionResult[]
+        try {
+          sessions = await this.catalog.listSessions(root)
+        } catch {
+          continue
+        }
+        for (const session of sessions) {
+          refs.set(activeKey(session.cwd, session.nativeId), {
+            sessionId: session.nativeId,
+            cwd: session.cwd,
+            status: 'idle',
+            ...(session.title ? { title: session.title } : {}),
+            ...(session.createdAt ? { createdAt: session.createdAt } : {}),
+            ...(session.modifiedAt ? { modifiedAt: session.modifiedAt } : {}),
+          })
+        }
+      }
+      this.indexRefs = refs
+      this.queueStatusIndexReplacement()
+    })().finally(() => {
+      if (this.indexScanRun === run) this.indexScanRun = undefined
+    })
+    this.indexScanRun = run
+    return run
+  }
 
   private startExternalSessionPoll(): void {
     if (this.externalSessionPoll) return

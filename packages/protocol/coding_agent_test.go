@@ -536,6 +536,35 @@ func TestPiSessionStatusIndexIsStrictAndTupleScoped(t *testing.T) {
 	}
 }
 
+func TestPiSessionStatusIndexCarriesCatalogMetadata(t *testing.T) {
+	event := PiSessionStatusIndexEvent{
+		Type: PiSessionStatusIndexEventReplaced, Epoch: "abcdefghijklmnop", Sequence: 1,
+		Refs: []PiSessionStatusIndexRef{{
+			SessionID: "native_1", Cwd: "/work/a", Status: "idle",
+			Title: "Fix the build", CreatedAt: "2026-01-01T00:00:00Z", ModifiedAt: "2026-01-02T00:00:00Z",
+		}},
+	}
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal status index: %v", err)
+	}
+	var decoded PiSessionStatusIndexEvent
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("decode status index with metadata: %v", err)
+	}
+	if decoded.Refs[0].Title != "Fix the build" || decoded.Refs[0].CreatedAt == "" || decoded.Refs[0].ModifiedAt == "" {
+		t.Fatalf("catalog metadata was dropped: %#v", decoded.Refs[0])
+	}
+	for name, body := range map[string]string{
+		"bad modifiedAt": `{"type":"session-status-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[{"sessionId":"native_1","cwd":"/work/a","status":"idle","modifiedAt":"yesterday"}]}`,
+		"bad createdAt":  `{"type":"session-status-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[{"sessionId":"native_1","cwd":"/work/a","status":"idle","createdAt":"2026-01-01"}]}`,
+	} {
+		if err := json.Unmarshal([]byte(body), &decoded); err == nil {
+			t.Errorf("%s: expected decode error", name)
+		}
+	}
+}
+
 func TestPiModelCatalogValidation(t *testing.T) {
 	contextWindow, maxOutput, reasoning := 200000, 8192, true
 	valid := PiModelListResult{

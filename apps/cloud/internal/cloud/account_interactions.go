@@ -791,7 +791,7 @@ func (s *Server) writeAccountInteractionEnvelope(w http.ResponseWriter, user Use
 			return true
 		case "pi-session-status-index":
 			if event, ok := decodePiSessionStatusIndex(envelope.Body); ok {
-				s.materializePiIndexSessions(source.DeviceID, piSessionStatusIndexKeys(event), scope)
+				s.applyPiCatalogIndex(source.DeviceID, event, scope)
 				scope, err = s.piInteractionScope(user, source.DeviceID)
 				if err != nil {
 					return false
@@ -822,6 +822,8 @@ func (s *Server) writeAccountInteractionEnvelope(w http.ResponseWriter, user Use
 			writeAccountInteractionSSE(w, "pi_approval", payload)
 			return true
 		case "pi.reset":
+			// 运行时重置后旧快照不再可信，下一次索引推送会重新建立。
+			s.clearPiCatalogSnapshot(source.DeviceID)
 			writeAccountInteractionSSE(w, "source_resync", accountInteractionSourceStatus(source, "pi_runtime_reset"))
 			return true
 		}

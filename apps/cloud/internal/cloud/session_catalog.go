@@ -79,7 +79,26 @@ func (s *Server) handleListProjectSessions(w http.ResponseWriter, r *http.Reques
 		)
 	}
 
-	catalog, fullCatalogRevision, _, err := s.requestSessionCatalog(r.Context(), user, deviceID, project)
+	// Pi 目录优先使用设备推送的快照：它已经包含完整会话集合、标题和时间戳，
+	// 不需要每次请求都经隧道读取设备（ADR-0113）。快照缺失或过期时回退。
+	var catalog protocol.SessionCatalog
+	var fullCatalogRevision string
+	cacheHit := false
+	if piCatalog {
+		if cards, revision, ok := s.piCatalogCards(deviceID, project); ok {
+			catalog = protocol.SessionCatalog{Sessions: cards, Revision: revision}
+			fullCatalogRevision = revision
+			cacheHit = true
+			zap.L().Info("pi_recent_catalog_served_from_snapshot",
+				zap.String("deviceID", deviceID),
+				zap.String("projectID", project.ID),
+				zap.Int("cardCount", len(cards)),
+			)
+		}
+	}
+	if !cacheHit {
+		catalog, fullCatalogRevision, _, err = s.requestSessionCatalog(r.Context(), user, deviceID, project)
+	}
 	if err != nil {
 		if piCatalog {
 			zap.L().Warn("pi_recent_catalog_failed",
