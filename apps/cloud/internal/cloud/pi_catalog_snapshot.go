@@ -80,14 +80,13 @@ func (s *Server) applyPiCatalogIndex(deviceID string, event protocol.PiSessionSt
 		return
 	}
 	s.storePiCatalogSnapshot(deviceID, event)
-	deviceBackend := string(s.devices.backendKind(deviceID))
 	ownerUserID := s.devices.ownerUserID(deviceID)
 	if ownerUserID == "" {
 		return
 	}
 	now := time.Now().UTC()
 	for _, ref := range event.Refs {
-		project, ok := s.piCatalogProject(deviceID, deviceBackend, ownerUserID, ref.Cwd, scope)
+		project, ok := s.piCatalogProject(deviceID, ownerUserID, ref.Cwd, scope)
 		if !ok {
 			continue
 		}
@@ -147,17 +146,17 @@ WHERE device_id = ? AND cwd = ? AND native_id = ?`,
 }
 
 // piCatalogProject 复用索引补建时的项目与授权判断。
-func (s *Server) piCatalogProject(deviceID string, deviceBackend string, ownerUserID string, cwd string, scope piInteractionScope) (projectResource, bool) {
-	project, err := s.resources.projectByDirectory(deviceID, deviceBackend, string(protocol.BackendKindPi), cwd)
+func (s *Server) piCatalogProject(deviceID string, ownerUserID string, cwd string, scope piInteractionScope) (projectResource, bool) {
+	project, err := s.resources.projectByDirectory(deviceID, cwd)
 	if err != nil {
 		if !scope.FullDevice {
 			return projectResource{}, false
 		}
-		projectID := s.resources.projectMetadataID(deviceID, deviceBackend, string(protocol.BackendKindPi), cwd)
+		projectID := s.resources.projectMetadataID(deviceID, cwd)
 		if err := s.resources.upsertPiProjectBatch(context.Background(), ownerUserID, deviceID, []projectMetadata{{ID: projectID, Worktree: cwd}}); err != nil {
 			return projectResource{}, false
 		}
-		project, err = s.resources.projectByDirectory(deviceID, deviceBackend, string(protocol.BackendKindPi), cwd)
+		project, err = s.resources.projectByDirectory(deviceID, cwd)
 		if err != nil {
 			return projectResource{}, false
 		}

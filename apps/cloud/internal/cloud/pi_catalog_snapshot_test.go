@@ -46,7 +46,7 @@ func TestPiCatalogSnapshotServesProjectWithoutTunnel(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	owner := currentUser(t, server, cookie)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi)).Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	meta := insertPiEventSession(t, server, device, owner.ID, "/work/proj", "catalog_native")
 
 	pushPiCatalogIndex(t, server, device, owner, meta.NativeID, meta.Cwd, "Pushed title", 1)
@@ -66,7 +66,7 @@ func TestPiCatalogSnapshotUpdatesTitleAndFallsBackWhenStale(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	owner := currentUser(t, server, cookie)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi)).Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	meta := insertPiEventSession(t, server, device, owner.ID, "/work/proj", "catalog_native")
 
 	pushPiCatalogIndex(t, server, device, owner, meta.NativeID, meta.Cwd, "First title", 1)
@@ -97,7 +97,7 @@ func TestPiResetClearsCatalogSnapshot(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	owner := currentUser(t, server, cookie)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi)).Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	meta := insertPiEventSession(t, server, device, owner.ID, "/work/proj", "catalog_native")
 	pushPiCatalogIndex(t, server, device, owner, meta.NativeID, meta.Cwd, "Title", 1)
 

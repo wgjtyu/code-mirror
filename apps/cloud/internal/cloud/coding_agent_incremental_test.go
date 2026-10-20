@@ -165,7 +165,7 @@ func TestPiCatalogIndexPreservesTitleAndActivity(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi)).Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	meta := insertPiEventSession(t, server, device, user.ID, "/work/proj", "native_1")
 	if _, err := server.resources.db.Exec(
 		`UPDATE pi_sessions SET title = ?, modified_at = ? WHERE id = ?`,
@@ -191,7 +191,7 @@ func TestPiCatalogIndexPreservesTitleAndActivity(t *testing.T) {
 	if modified != "2026-01-01T00:00:00Z" {
 		t.Fatalf("modified_at overwritten: %q", modified)
 	}
-	project, err := server.resources.projectByDirectory(device.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/work/proj")
+	project, err := server.resources.projectByDirectory(device.ID, "/work/proj")
 	if err != nil {
 		t.Fatalf("project: %v", err)
 	}
