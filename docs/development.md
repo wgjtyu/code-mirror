@@ -4,7 +4,7 @@
 
 - Go 1.26 or newer.
 - Node.js 20.19 or newer for `apps/web`.
-- opencode installed on devices that run the Agent.
+- Node.js available on devices that run the Agent (the Pi SDK sidecar uses npm).
 
 ## Cloud
 
@@ -29,7 +29,7 @@ CODE_MIRROR_DB_PATH=/var/lib/code-mirror/code-mirror.db
 
 Device lifecycle endpoints are owner/admin-only. `POST /api/devices/{id}/credentials/rotate` returns a new Agent token while preserving the device ID and all Cloud projects, sessions, routes, and grants; it immediately disconnects the old Agent tunnel. `DELETE /api/devices/{id}` permanently removes the Cloud device record, cached project/session metadata, and all related grants. Neither operation deletes Agent-local configuration, OpenCode state, workspace files, or any other files on the productivity device.
 
-`DELETE /api/resources/projects/{id}` deletes one OpenCode project and its full subtree. It requires owner access, deletes project sessions through the Agent first, then removes project/session grants, preferences, watches, notifications, and metadata in one transaction. Busy sessions, or an offline Agent while project sessions remain, leave Cloud state unchanged. A project-deletion tombstone stops later catalog syncs from recreating the project; opening the same path again through `/project/current` intentionally restores an empty project. See [ADR-0107](ADR/0107.opencode-project-deletion.md).
+`DELETE /api/resources/projects/{id}` deletes one Pi project and its full subtree. It requires owner access, deletes project sessions through the Agent first, then removes project/session grants, preferences, notifications, and metadata in one transaction. Busy sessions, or an offline Agent while project sessions remain, leave Cloud state unchanged. A project-deletion tombstone stops later catalog syncs from recreating the project. See [ADR-0107](ADR/0107.opencode-project-deletion.md).
 
 In development mode, `CODE_MIRROR_RESOURCE_SECRET` defaults to a deterministic fallback so that resource URLs remain stable across local restarts. In production you must set it to a long random string; the server refuses to start if it is missing or set to the development default.
 
@@ -56,37 +56,25 @@ The Agent reads local configuration from the OS user config directory:
 ~/.config/code-mirror-agent/config.json
 ```
 
-Use the Wails desktop Agent settings page to save Cloud URL, Device ID, Device Token, workspace roots, opencode path, and update settings. Environment variables are not used for Agent runtime configuration.
+Use the Wails desktop Agent settings page to save Cloud URL, Device ID, Device Token, workspace roots, Pi approval settings, and update settings. Environment variables are not used for Agent runtime configuration.
 
-The Agent starts one shared local opencode serve rooted at the first configured workspace root:
+The Agent starts one local Pi SDK sidecar. The sidecar keeps models and credentials
+local. Browser access is limited to catalog, text chat, and approval operations.
 
-```sh
-opencode serve --hostname 127.0.0.1 --port <allocated-port>
-```
+Project selection uses the Pi project catalog. The Web console lists Pi projects
+through the coding-agent operation union, and every session operation carries the
+canonical Pi project id.
 
-The localhost bind is mandatory. Do not expose raw `opencode serve` to the internet.
+Shared routing:
 
-Project selection happens through opencode request parameters, not by starting a new process per project. The shared serve root is the process working directory. The request directory is the project/directory selected by the Web console and is forwarded to opencode through query parameters or request metadata.
+- `projectId`: canonical Pi project id selected in the Web console.
+- `sessionId`: canonical Pi session id used for chat, events, and approvals.
+- `projectPath`: bounded project metadata key, not the native workspace path.
+- pending approvals: Pi approval events, scoped to a device and session.
 
-For example, the Web console asks the Agent for sessions with:
-
-```text
-GET /session?directory=/path/to/project
-```
-
-The Agent validates every requested directory against `workspaceRoots`, forwards the request through the device tunnel, and keeps raw `opencode serve` bound to `127.0.0.1`.
-
-Shared serve data flow:
-
-- `serveRoot`: workspace root used as the local `opencode serve` working directory.
-- `requestDirectory`: selected project/directory for a proxied request, usually serialized as the compatibility `projectPath` tunnel field.
-- `sessionID`: primary routing key for messages, events, permissions, questions, and task status.
-- `sessionID -> directory`: Agent/Web auxiliary index learned from session responses and session events.
-- pending `projectPath`: attribution/display metadata for Inbox and project badges, not the primary routing key.
-
-When opencode returns session records with a `directory`, that directory overrides the request directory for session attribution. Events for unknown session IDs are not assigned to the fallback request directory; they remain unattributed until a session lookup resolves them. This avoids showing permissions or questions under the wrong project when one shared serve handles multiple directories.
-
-Persisted Agent state still uses the legacy SQLite column name `project_path`, but its value is normalized to the shared `serveRoot`. Old per-project records are migrated or removed during Agent startup.
+The Agent validates every requested directory against `workspaceRoots`. Selected
+chats consume bounded content snapshots. Recent views use metadata-only account
+hints and authorized history revalidation.
 
 ## Web
 

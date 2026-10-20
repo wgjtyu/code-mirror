@@ -1,9 +1,8 @@
 import { notifications } from "@mantine/notifications";
 import { useRef, useState } from "react";
-import { CreateCloudNotification, PiThinkingLevel, Session, cancelPiChat, createPiSession, isValidPiSessionId, logFrontend, opencode, piProjectIdFromWorkspaceKey, regeneratePiSessionName, setPiModel } from "./api";
+import { CreateCloudNotification, PiThinkingLevel, Session, cancelPiChat, createPiSession, isValidPiSessionId, logFrontend, piProjectIdFromWorkspaceKey, regeneratePiSessionName, setPiModel } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage, normalizeCreatedSession } from "./appHelpers";
-import { normalizeSession } from "./opencodeEventParser";
 import { parseModelKey } from "./modelUtils";
 import { SelectedModel, useWebStore } from "./store";
 
@@ -18,7 +17,6 @@ type UseSessionCommandsOptions = {
   loadSessions: (projectPath?: string, options?: { force?: boolean; throwOnError?: boolean }) => Promise<void>;
   promptWithoutSession: string;
   projectPathInput: string;
-  refreshModelLimits: (projectPath: string) => Promise<void>;
   refreshProjectsAndResources: () => Promise<unknown>;
   refreshSelectedSessionStatus: (reason: string) => Promise<void>;
   rememberSessionProjects: (sessions: Session[], projectPath: string) => void;
@@ -52,7 +50,6 @@ export function useSessionCommands({
   loadSessions,
   promptWithoutSession,
   projectPathInput,
-  refreshModelLimits,
   refreshProjectsAndResources,
   refreshSelectedSessionStatus,
   rememberSessionProjects,
@@ -92,51 +89,10 @@ export function useSessionCommands({
     setBusyAction("abortSession");
     setError("");
     try {
-      const piSession = isValidPiSessionId(selectedSessionId);
-      if (piSession) {
-        await cancelPiChat(selectedDeviceId, selectedSessionId);
-      } else {
-        await opencode(selectedDeviceId, {
-          method: "POST",
-          path: `/session/${selectedSessionId}/abort`,
-          projectPath: statusRequestDirectory(),
-        });
-      }
-      if (piSession) {
-        setSessionStatus("unknown");
-      } else {
-        await refreshSelectedSessionStatus("abort");
-      }
+      await cancelPiChat(selectedDeviceId, selectedSessionId);
+      setSessionStatus("unknown");
     } catch (err) {
       setError(errorMessage(err));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function restartCurrentServe() {
-    const deviceId = selectedDeviceId;
-    if (!deviceId || busyAction === "restartServe") return;
-    setBusyAction("restartServe");
-    setError("");
-    try {
-      await opencode(deviceId, { method: "POST", path: "/cm/restart" });
-      void createNotification({ sourceKey: `restart:${deviceId}:${Date.now()}`, kind: "success", title: "opencode serve restarted", message: deviceName || "device", color: "green", target: { deviceId } });
-      await refreshProjectsAndResources();
-      // The serve restart is device-scoped. Only refresh the current-project
-      // sessions and model limits if the user is still viewing the same
-      // device/project; otherwise the completion must not touch navigation.
-      const requestDirectory = activeDirectory || projectPathInput.trim();
-      const store = useWebStore.getState();
-      if (requestDirectory && store.selectedDeviceId === deviceId && store.activeProjectPath === requestDirectory) {
-        await Promise.all([
-          loadSessions(requestDirectory, { force: true }),
-          refreshModelLimits(requestDirectory),
-        ]);
-      }
-    } catch (err) {
-      setError(errorMessage(err));
-      void logFrontend("warn", "opencode serve restart failed", { deviceID: deviceId, error: errorMessage(err) });
     } finally {
       setBusyAction(null);
     }
@@ -151,17 +107,11 @@ export function useSessionCommands({
     setError("");
     try {
       const piProjectId = piProjectIdFromWorkspaceKey(requestDirectory);
-      const data = piProjectId
-        ? {
-            ...await createPiSession(selectedDeviceId, piProjectId),
-            directory: requestDirectory,
-          }
-        : await opencode<unknown>(selectedDeviceId, {
-            method: "POST",
-            path: "/session",
-            projectPath: requestDirectory,
-            body: { directory: requestDirectory },
-          });
+      if (!piProjectId) throw new Error("Select a Pi project before creating a session");
+      const data = {
+        ...await createPiSession(selectedDeviceId, piProjectId),
+        directory: requestDirectory,
+      };
       const current = useWebStore.getState();
       if (identityRef.current.userId !== requestUserId || identityRef.current.generation !== requestIdentityGeneration || current.selectedDeviceId !== selectedDeviceId || current.activeProjectPath !== requestDirectory) return;
       const nextSession = normalizeCreatedSession(data, requestDirectory);
@@ -205,19 +155,8 @@ export function useSessionCommands({
     setRegeneratingSessionIds(new Set(regeneratingSessionIdsRef.current));
     setError("");
     try {
-      const piSession = isValidPiSessionId(session.id);
-      let nextSession: Session;
-      if (piSession) {
-        const data = await regeneratePiSessionName(selectedDeviceId, session.id);
-        nextSession = { ...data, directory: requestDirectory };
-      } else {
-        const data = await opencode<unknown>(selectedDeviceId, {
-          method: "POST",
-          path: `/session/${encodeURIComponent(session.id)}/title/regenerate`,
-          projectPath: requestDirectory,
-        });
-        nextSession = normalizeSession(data as Record<string, unknown>);
-      }
+      const data = await regeneratePiSessionName(selectedDeviceId, session.id);
+      const nextSession: Session = { ...data, directory: requestDirectory };
       if (!nextSession.id || !nextSession.title) throw new Error("regenerated session response missing id or title");
       rememberSessionProjects([nextSession], requestDirectory);
       const store = useWebStore.getState();
@@ -297,10 +236,6 @@ export function useSessionCommands({
       return;
     }
     setSelectedSessionModel(selectedSessionId, nextModel);
-    setSessions((current) => current.map((session) => session.id === selectedSessionId
-      ? { ...session, model: { ...session.model, providerID: nextModel.providerID, id: nextModel.modelID, variant: session.model?.variant || "default" } }
-      : session));
-    void logFrontend("info", "session model selected", { sessionID: selectedSessionId, modelKey: nextModelKey });
   }
 
   return {
@@ -310,6 +245,5 @@ export function useSessionCommands({
     piModelChangePending: piModelChangesRef.current.has(selectedIdentity),
     regenerateSessionTitle,
     regeneratingSessionIds,
-    restartCurrentServe,
   };
 }

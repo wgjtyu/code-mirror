@@ -1,37 +1,33 @@
 import { ComponentProps, useEffect, useRef } from "react";
 import { ActionIcon, Box, Card, Group, Progress, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { IconRefresh, IconRefreshDot, IconShare3, IconTrash } from "@tabler/icons-react";
-import { isPiProjectWorkspaceKey, OpencodeProject, ProjectResource } from "./api";
+import { isPiProjectWorkspaceKey, DeviceProject, ProjectResource } from "./api";
 import { canDeleteProject, canShare } from "./accessRoles";
 import type { DeletableProject, ProjectListMetrics, ShareableProject } from "./ProjectList";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { ProjectStatusBadge } from "./ProjectStatusBadge";
 
 type MobileProjectPanelProps = {
-  canRestartServe: boolean;
   currentPath: string;
   idleProjectPaths?: Set<string>;
   onProjectListMetricsChange?: (metrics: ProjectListMetrics) => void;
   onRefreshProjects: () => void;
-  onRestartServe: () => void;
   onSelectProject: (path: string) => void;
   onShareProject: (project: ShareableProject) => void;
   onDeleteProject?: (project: DeletableProject) => void;
   projectStatusByPath: Record<string, ProjectCardStatus>;
   projectResourcesByDirectory: Record<string, ProjectResource>;
-  projects: OpencodeProject[];
+  projects: DeviceProject[];
   refreshing?: boolean;
   restartBusy?: boolean;
   selectedDeviceId: string;
 };
 
 export function MobileProjectPanel({
-  canRestartServe,
   currentPath,
   idleProjectPaths,
   onProjectListMetricsChange,
   onRefreshProjects,
-  onRestartServe,
   onSelectProject,
   onShareProject,
   onDeleteProject,
@@ -63,19 +59,6 @@ export function MobileProjectPanel({
       <Group justify="space-between" mb="md" wrap="nowrap">
         <Title order={2} size="h4" className="mobile-panel-title">Project</Title>
         <Group gap={6} wrap="nowrap">
-          <Tooltip label="Restart serve" openDelay={300} withArrow>
-            <ActionIcon
-              aria-label="Restart serve"
-              size="md"
-              variant="light"
-              color="blue"
-              disabled={!selectedDeviceId || !canRestartServe}
-              loading={restartBusy}
-              onClick={onRestartServe}
-            >
-              <IconRefreshDot size={18} stroke={2.1} />
-            </ActionIcon>
-          </Tooltip>
           <Tooltip label="Refresh projects" openDelay={300} withArrow>
             <ActionIcon
               aria-label="Refresh projects"
@@ -160,7 +143,7 @@ export function MobileProjectPanel({
                           </ActionIcon>
                         </Tooltip>
                       )}
-                      {onDeleteProject && resource && canDeleteProject(role) && !piProject && resource.backendKind !== "pi" && (
+                      {onDeleteProject && resource && canDeleteProject(role) && (
                         <Tooltip label="Delete project" openDelay={300} withArrow>
                           <ActionIcon
                             size="sm"
@@ -189,7 +172,7 @@ export function MobileProjectPanel({
   );
 }
 
-function projectKey(project: OpencodeProject) {
+function projectKey(project: DeviceProject) {
   return project.id || project.worktree;
 }
 
@@ -197,7 +180,7 @@ function projectDisplayName(path: string) {
   return path.split("/").filter(Boolean).pop() || path || "project";
 }
 
-function formatProjectTime(project: OpencodeProject) {
+function formatProjectTime(project: DeviceProject) {
   const time = Date.parse(project.lastActivityAt || "") || project.lastActivityTime || project.time?.initialized || project.time?.created || 0;
   if (!time) return "";
   return new Date(time).toLocaleDateString(undefined, { month: "short", day: "numeric" });

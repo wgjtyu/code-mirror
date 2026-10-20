@@ -5,7 +5,6 @@ import { ConsoleLayout } from "./ConsoleLayout";
 import { NavbarInboxContent } from "./NavbarInbox";
 import { NavbarSharedContent } from "./NavbarShared";
 import { NavbarNotificationsContent } from "./NavbarNotifications";
-import type { RegisterSubAgentMessageListener } from "./useSubAgentMessages";
 import type { InboxPresentationDecision } from "./useInboxPresentation";
 import type { Device, ProjectResource, SessionResource } from "./api";
 
@@ -16,9 +15,6 @@ export type ConsoleContextValue = {
   inboxProps: ComponentProps<typeof NavbarInboxContent>;
   sharedProps: ComponentProps<typeof NavbarSharedContent>;
   notificationProps: ComponentProps<typeof NavbarNotificationsContent>;
-  registerSubAgentMessageListener: RegisterSubAgentMessageListener;
-  refreshPendingPermissions: (options?: import("./usePendingInteractions").RefreshPendingPermissionsOptions) => Promise<boolean>;
-  refreshPendingQuestions: (reason?: string, options?: { deviceId?: string; projectPath?: string; signal?: AbortSignal }) => Promise<boolean>;
   refreshPiApprovals: (options?: { deviceId?: string; sessionId?: string; signal?: AbortSignal }) => Promise<boolean>;
   selectedDeviceId: string;
   selectedProjectId: string;

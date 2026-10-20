@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { ActionIcon, Box, Stack, Text, Tooltip } from "@mantine/core";
 import { IconGitBranch, IconShare3, IconTrash } from "@tabler/icons-react";
-import { isPiProjectWorkspaceKey, OpencodeProject, ProjectResource, ResourceAccessRole } from "./api";
+import { isPiProjectWorkspaceKey, DeviceProject, ProjectResource, ResourceAccessRole } from "./api";
 import { canDeleteProject, canShare } from "./accessRoles";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { ProjectStatusBadge } from "./ProjectStatusBadge";
@@ -17,7 +17,7 @@ export function RecentProjectsList({
   onProjectListMetricsChange,
   projectResourcesByDirectory,
 }: {
-  projects: OpencodeProject[];
+  projects: DeviceProject[];
   currentPath: string;
   idleProjectPaths?: Set<string>;
   projectStatusByPath: Record<string, ProjectCardStatus>;
@@ -45,7 +45,7 @@ export function RecentProjectsList({
   return (
     <Box className="recent-projects-list" ref={listRef}>
       {projects.length === 0 ? (
-        <Text size="xs" c="dimmed">No recent opencode projects found. Enter a path manually.</Text>
+        <Text size="xs" c="dimmed">No recent Pi projects found.</Text>
       ) : (
         <Stack gap={6}>
           {projects.map((project) => {
@@ -92,7 +92,7 @@ export function RecentProjectsList({
                         </ActionIcon>
                       </Tooltip>
                     )}
-                    {onDeleteProject && resource && canDeleteProject(role) && !piProject && resource.backendKind !== "pi" && (
+                    {onDeleteProject && resource && canDeleteProject(role) && (
                       <Tooltip label="Delete project" openDelay={300} withArrow>
                         <ActionIcon size="sm" variant="subtle" color="red" className="resource-delete-button" aria-label={`Delete project ${name}`} onClick={(event) => {
                           event.stopPropagation();
@@ -133,7 +133,7 @@ export type ProjectListMetrics = {
   visibleCount: number;
 };
 
-function projectKey(project: OpencodeProject) {
+function projectKey(project: DeviceProject) {
   return project.id || project.worktree;
 }
 
@@ -141,7 +141,7 @@ function projectDisplayName(path: string) {
   return path.split("/").filter(Boolean).pop() || path || "project";
 }
 
-function formatProjectTime(project: OpencodeProject) {
+function formatProjectTime(project: DeviceProject) {
   const time = Date.parse(project.lastActivityAt || "") || project.lastActivityTime || project.time?.initialized || project.time?.created || 0;
   if (!time) return "";
   return new Date(time).toLocaleDateString(undefined, { month: "short", day: "numeric" });

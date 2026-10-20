@@ -1,20 +1,18 @@
 import { ActionIcon, Button, Card, Group, Progress, Stack, TextInput, Title, Tooltip } from "@mantine/core";
 import { IconArrowLeft } from "@tabler/icons-react";
-import { OpencodeProject, ProjectResource } from "./api";
+import { DeviceProject, ProjectResource } from "./api";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { RecentProjectsList } from "./ProjectList";
 import type { DeletableProject, ProjectListMetrics, ShareableProject } from "./ProjectList";
 
 export function ProjectPanel({
   busy,
-  canRestartServe,
   canOpenPath = true,
   currentPath,
   onOpen,
   onBack,
   onPathChange,
   onRefreshProjects,
-  onRestartServe,
   onSelectProject,
   onShareProject,
   onDeleteProject,
@@ -29,21 +27,19 @@ export function ProjectPanel({
   title = "Project",
 }: {
   busy: boolean;
-  canRestartServe: boolean;
   canOpenPath?: boolean;
   currentPath: string;
   onOpen: () => void;
   onBack?: () => void;
   onPathChange: (value: string) => void;
   onRefreshProjects: () => void;
-  onRestartServe: () => void;
   onSelectProject: (path: string) => void;
   onShareProject: (project: ShareableProject) => void;
   onDeleteProject?: (project: DeletableProject) => void;
   idleProjectPaths?: Set<string>;
   onProjectListMetricsChange?: (metrics: ProjectListMetrics) => void;
   projectStatusByPath: Record<string, ProjectCardStatus>;
-  projects: OpencodeProject[];
+  projects: DeviceProject[];
   projectResourcesByDirectory: Record<string, ProjectResource>;
   refreshing?: boolean;
   restartBusy?: boolean;
@@ -64,7 +60,6 @@ export function ProjectPanel({
           <Title order={2} size="h4">{title}</Title>
         </Group>
         <Group gap="xs" wrap="nowrap">
-          <Button size="xs" variant="light" onClick={onRestartServe} disabled={!selectedDeviceId || !canRestartServe} loading={restartBusy}>Restart serve</Button>
           <Button size="xs" variant="light" onClick={onRefreshProjects}>Refresh projects</Button>
         </Group>
       </Group>

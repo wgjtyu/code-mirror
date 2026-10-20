@@ -4,7 +4,7 @@ import { contextUsage, contextUsageFromPi } from "./contextUsage";
 import { idleProjectActivityTimes, idleProjectPaths } from "./idleProjectPromotion";
 import { sessionHasTerminalError } from "./messageUtils";
 import { modelKey, sessionPromptModel } from "./modelUtils";
-import { activeProjectOpencodeID, isSharedAccessRole, mergeProjectResources, mergeSessionResources } from "./resourceMerging";
+import { activeDeviceProjectID, isSharedAccessRole, mergeProjectResources, mergeSessionResources } from "./resourceMerging";
 import { sessionKey } from "./sessionKeys";
 import { RecentIdleSession, SelectedModel, SessionProjectInfo } from "./store";
 
@@ -78,8 +78,8 @@ export function useConsoleDerivedData({
 
   const idleProjectTimes = idleProjectActivityTimes(recentIdleSessions, sessionProjectIndex);
   const visibleProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
-  const activeOpencodeProjectId = activeProjectOpencodeID(visibleProjects, activeDirectory);
-  const visibleSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId, activeOpencodeProjectId);
+  const activeDeviceProjectId = activeDeviceProjectID(visibleProjects, activeDirectory);
+  const visibleSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId, activeDeviceProjectId);
   const recentIdleSessionIds = new Set(Object.keys(recentIdleSessions));
   const recentIdleProjectPaths = idleProjectPaths(recentIdleSessions, sessionProjectIndex, visibleSessions);
   const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
@@ -109,7 +109,7 @@ export function useConsoleDerivedData({
   const selectedSessionTerminalError = sessionHasTerminalError(messages) && sessionStatus !== "busy" && sessionStatus !== "retry";
 
   return {
-    activeOpencodeProjectId,
+    activeDeviceProjectId,
     canCreateSession,
     canRestartServe,
     canShareSelectedDevice,

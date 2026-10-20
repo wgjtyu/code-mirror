@@ -1,27 +1,12 @@
-import { decodeCompressedValues } from "./compressedValue";
-import { DirectTransportUnavailableError, closeAllDirectTransports, closeDirectTransport, directTransportLevel, isEligibleDirectRequest, tryDirectOpencode, tryDirectPi, type DirectLevel, type DirectPayload } from "./directTransport";
+import { DirectTransportUnavailableError, closeAllDirectTransports, closeDirectTransport, directTransportLevel, tryDirectPi, type DirectLevel, type DirectPayload } from "./directTransport";
 import { parsePiApprovalList } from "./piApproval";
 import { useWebStore } from "./store";
-
-export type BackendKind = "opencode" | "pi" | "hybrid";
-
-// supportsOpenCode/supportsPi mirror packages/protocol for the Web bundle,
-// which does not import the protocol package. A missing/legacy backendKind
-// defaults to opencode (ADR-0049 compatibility).
-export function supportsOpenCode(kind: BackendKind | undefined): boolean {
-  return kind === undefined || kind === "opencode" || kind === "hybrid";
-}
-
-export function supportsPi(kind: BackendKind | undefined): boolean {
-  return kind === "pi" || kind === "hybrid";
-}
 
 export type Device = {
   id: string;
   name: string;
   ownerUserId?: string;
   accessRole?: "owner" | "operator" | "viewer";
-  backendKind?: BackendKind;
   revoked: boolean;
   online: boolean;
   createdAt: string;
@@ -118,14 +103,7 @@ export type ModelInfo = {
   outputModalities?: string[];
 };
 
-export type FilePartInput = {
-  type: "file";
-  mime: string;
-  filename?: string;
-  url: string;
-};
-
-export type OpencodeProject = {
+export type DeviceProject = {
   id: string;
   worktree: string;
   title?: string;
@@ -217,8 +195,6 @@ export type ProjectResource = {
   deviceId: string;
   ownerUserId: string;
   directory: string;
-  backendKind?: BackendKind;
-  opencodeProjectId?: string;
   title?: string;
   vcs?: string;
   accessRole?: ResourceAccessRole;
@@ -231,7 +207,6 @@ export type SessionResource = {
   id: string;
   deviceId: string;
   projectId?: string;
-  opencodeProjectId?: string;
   ownerUserId: string;
   directory?: string;
   title?: string;
@@ -261,167 +236,7 @@ export type MessageBundle = {
   parts: Array<Record<string, unknown>>;
 };
 
-export const messageBlobType = "code-mirror-message-blob-v1" as const;
-export const MESSAGE_BLOB_CHUNK_BYTES = 256 * 1024;
-export type MessageBlobDescriptor = {
-  type: typeof messageBlobType;
-  blobID: string;
-  size: number;
-  field: "diff" | "patch" | "patchText";
-  preview?: string;
-};
-export type MessageBlobChunk = {
-  blobID: string;
-  field: MessageBlobDescriptor["field"];
-  offset: number;
-  nextOffset: number;
-  totalBytes: number;
-  eof: boolean;
-  encoding: "base64";
-  dataBase64: string;
-};
-export type FetchedMessageBlobChunk = Omit<MessageBlobChunk, "dataBase64"> & {
-  bytes: Uint8Array;
-};
-
-export function decodeMessageBlobBase64(value: string) {
-  try {
-    const binary = atob(value);
-    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
-  } catch {
-    throw new Error("message blob response contains invalid base64");
-  }
-}
-
-export function isMessageBlobDescriptor(
-  value: unknown,
-): value is MessageBlobDescriptor {
-  if (!value || typeof value !== "object") return false;
-  const v = value as Record<string, unknown>;
-  return (
-    v.type === messageBlobType &&
-    typeof v.blobID === "string" &&
-    /^[0-9a-f]{64}$/.test(v.blobID) &&
-    typeof v.size === "number" &&
-    Number.isFinite(v.size) &&
-    Number.isSafeInteger(v.size) &&
-    v.size >= 0 &&
-    (v.field === "diff" || v.field === "patch" || v.field === "patchText") &&
-    (v.preview === undefined || typeof v.preview === "string")
-  );
-}
-
-export function decodeMessageBlobUtf8(data: Uint8Array, eof: boolean) {
-  let length = data.length;
-  if (!eof) {
-    for (let trim = 0; trim <= 3 && length - trim >= 0; trim++) {
-      try {
-        return {
-          text: new TextDecoder("utf-8", { fatal: true }).decode(
-            data.slice(0, length - trim),
-          ),
-          nextOffset: length - trim,
-        };
-      } catch {
-        /* try a shorter boundary */
-      }
-    }
-    throw new Error("message blob chunk has an invalid UTF-8 boundary");
-  }
-  try {
-    return {
-      text: new TextDecoder("utf-8", { fatal: true }).decode(data),
-      nextOffset: length,
-    };
-  } catch {
-    throw new Error("message blob chunk is not valid UTF-8");
-  }
-}
-
-export async function fetchMessageBlobChunk(
-  deviceId: string,
-  payload: {
-    projectPath: string;
-    sessionId: string;
-    messageId: string;
-    partId: string;
-    descriptor: MessageBlobDescriptor;
-    offset: number;
-  },
-  options: RequestSignalOptions = {},
-): Promise<FetchedMessageBlobChunk> {
-  if (
-    !Number.isSafeInteger(payload.offset) ||
-    payload.offset < 0 ||
-    payload.offset > payload.descriptor.size
-  )
-    throw new Error("invalid message blob offset");
-  const query = new URLSearchParams({
-    offset: String(payload.offset),
-    limit: String(MESSAGE_BLOB_CHUNK_BYTES),
-  });
-  const response = await opencode<unknown>(
-    deviceId,
-    {
-      method: "GET",
-      projectPath: payload.projectPath,
-      query: query.toString(),
-      path: `/session/${encodeURIComponent(payload.sessionId)}/message/${encodeURIComponent(payload.messageId)}/part/${encodeURIComponent(payload.partId)}/blob/${encodeURIComponent(payload.descriptor.blobID)}`,
-    },
-    options,
-  );
-  if (!response || typeof response !== "object")
-    throw new Error("malformed message blob response");
-  const v = response as Record<string, unknown>;
-  const integer = (x: unknown) =>
-    typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
-  if (
-    v.blobID !== payload.descriptor.blobID ||
-    !["diff", "patch", "patchText"].includes(String(v.field))
-  )
-    throw new Error("message blob response identity mismatch");
-  if (
-    v.encoding !== "base64" ||
-    !integer(v.offset) ||
-    !integer(v.nextOffset) ||
-    !integer(v.totalBytes) ||
-    typeof v.eof !== "boolean" ||
-    typeof v.dataBase64 !== "string"
-  )
-    throw new Error("malformed message blob response fields");
-  const offset = v.offset as number;
-  const nextOffset = v.nextOffset as number;
-  const totalBytes = v.totalBytes as number;
-  if (
-    offset !== payload.offset ||
-    totalBytes !== payload.descriptor.size ||
-    nextOffset < offset ||
-    nextOffset > totalBytes ||
-    v.eof !== (nextOffset === totalBytes)
-  )
-    throw new Error("invalid message blob response range");
-  const bytes = decodeMessageBlobBase64(v.dataBase64);
-  if (bytes.length !== nextOffset - offset)
-    throw new Error("message blob response byte length mismatch");
-  if (!v.eof && nextOffset === offset)
-    throw new Error("message blob response made no progress");
-  const { dataBase64: _dataBase64, ...wire } = v as MessageBlobChunk;
-  return { ...wire, bytes };
-}
-
 export const unauthorizedEventName = "code-mirror:unauthorized";
-const opencodeGzipJSONContentType = "application/x-code-mirror-gzip-json";
-
-export class OpencodeError extends Error {
-  status: number;
-
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = "OpencodeError";
-    this.status = status;
-  }
-}
-
 export class RequestError extends Error {
   constructor(
     message: string,
@@ -457,23 +272,6 @@ export function isIncompleteCatalog(catalog: {
 }): boolean {
   return catalog.truncated === true && !catalog.nextCursor;
 }
-
-type OpencodeEnvelope<T> = {
-  ok: boolean;
-  status: number;
-  body: T;
-  headers?: Record<string, string>;
-  error?: string;
-};
-export type OpencodeResult<T> = {
-  body: T;
-  headers: Record<string, string>;
-  status: number;
-};
-
-type RequestOptions = RequestInit & {
-  suppressUnauthorizedEvent?: boolean;
-};
 
 export type RequestSignalOptions = {
   signal?: AbortSignal;
@@ -819,43 +617,6 @@ export async function listResourceProjects(options: RequestSignalOptions = {}) {
   });
 }
 
-// fetchCurrentProject calls OpenCode GET /project/current with the supplied
-// ProjectPath. OpenCode resolves the directory against its known workspaces
-// and returns the single canonical project object whose id and worktree
-// Cloud persists as a durable resource before reporting success. The Agent
-// remains the directory authorization boundary. The parser only accepts a
-// response that conforms to the actual OpenCode Project schema: a non-empty
-// string id and a non-empty string worktree. Anything else (missing id,
-// directory-only, array body, non-object body) is a malformed response and is
-// surfaced as an error so the Web does not synthesize a canonical value the
-// server never returned.
-export async function fetchCurrentProject(
-  deviceId: string,
-  directory: string,
-  options: RequestSignalOptions = {},
-): Promise<OpencodeProject> {
-  const body = await opencode<unknown>(
-    deviceId,
-    { method: "GET", path: "/project/current", projectPath: directory },
-    options,
-  );
-  const project = normalizeCurrentProject(body);
-  if (!project) {
-    throw new Error(
-      "OpenCode /project/current response is missing a required id or canonical worktree",
-    );
-  }
-  return project;
-}
-
-function normalizeCurrentProject(value: unknown): OpencodeProject | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const raw = value as Record<string, unknown>;
-  if (typeof raw.id !== "string" || !raw.id.trim()) return null;
-  if (typeof raw.worktree !== "string" || !raw.worktree.trim()) return null;
-  return { ...raw, id: raw.id.trim(), worktree: raw.worktree.trim() } as OpencodeProject;
-}
-
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -965,11 +726,11 @@ export async function updateSessionPreference(
   });
 }
 
-export async function registerDevice(name: string, backendKind: BackendKind = "opencode") {
+export async function registerDevice(name: string) {
   return request<{ device: Device; token: string }>("/api/devices", {
     method: "POST",
     cache: "no-store",
-    body: JSON.stringify({ name, backendKind }),
+    body: JSON.stringify({ name }),
   });
 }
 
@@ -991,259 +752,6 @@ export async function deleteDevice(deviceId: string) {
   });
   closeDirectTransport(deviceId);
   return result;
-}
-
-export async function opencode<T>(
-  deviceId: string,
-  payload: {
-    method: string;
-    path: string;
-    query?: string;
-    projectPath?: string;
-    body?: unknown;
-    headers?: Record<string, string>;
-  },
-  options: RequestSignalOptions = {},
-): Promise<T> {
-  return (await opencodeWithMeta<T>(deviceId, payload, options)).body;
-}
-
-export async function opencodeWithMeta<T>(
-  deviceId: string,
-  payload: {
-    method: string;
-    path: string;
-    query?: string;
-    projectPath?: string;
-    body?: unknown;
-    headers?: Record<string, string>;
-  },
-  options: RequestSignalOptions = {},
-): Promise<OpencodeResult<T>> {
-  // 直连只服务 Cloud 不需要自己处理或观察的请求；租约等级决定写入能不能走
-  // 直连，重放规则决定失败后能不能回退中继（ADR-0094）。
-  if (isEligibleDirectRequest("opencode", payload, directTransportLevel(deviceId))) {
-    try {
-      const direct = await tryDirectOpencode(deviceId, payload, options.signal);
-      if (direct) {
-        // Agent 回退标记表示它没能服务这条请求，可以安全地在中继上重放。
-        if (!direct.ok && hasDirectFallbackHeader(direct.headers)) throw new DirectTransportUnavailableError("direct request rejected");
-        if (!direct.ok) throw new OpencodeError(direct.error || `opencode returned ${direct.status}`, direct.status || 500);
-        return { body: await decodeCompressedValues(direct.body as T), headers: normalizeEnvelopeHeaders(direct.headers), status: direct.status || 200 };
-      }
-    } catch (error) {
-      if (isAbortError(error) || options.signal?.aborted) throw new AbortError();
-      if (error instanceof OpencodeError) throw error;
-      if (!directReplayAllowed(payload.method === "GET", error)) throw error;
-    }
-  }
-  if (options.signal?.aborted) throw new AbortError();
-  const response = await withAbortError(
-    fetch(`/api/devices/${deviceId}/opencode`, {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        Accept: opencodeGzipJSONContentType,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        method: payload.method,
-        path: payload.path,
-        query: payload.query,
-        projectPath: payload.projectPath,
-        body: payload.body === undefined ? undefined : payload.body,
-        headers: payload.headers,
-      }),
-      signal: options.signal,
-    }),
-  );
-
-  const envelope = await readOpencodeEnvelope<T>(response);
-
-  if (!response.ok) {
-    if (response.status === 401)
-      window.dispatchEvent(new CustomEvent(unauthorizedEventName));
-    throw new Error(
-      opencodeEnvelopeError(envelope) || `request failed: ${response.status}`,
-    );
-  }
-
-  if (!envelope.ok) {
-    throw new OpencodeError(
-      envelope.error || `opencode returned ${envelope.status}`,
-      envelope.status,
-    );
-  }
-  return {
-    body: await decodeCompressedValues(envelope.body),
-    headers: normalizeEnvelopeHeaders(envelope.headers),
-    status: envelope.status,
-  };
-}
-
-function normalizeEnvelopeHeaders(headers: Record<string, string> | undefined) {
-  if (!headers) return {};
-  return Object.fromEntries(
-    Object.entries(headers).filter(([, value]) => typeof value === "string"),
-  );
-}
-
-function hasDirectFallbackHeader(headers: Record<string, string> | undefined) {
-  return Object.entries(headers ?? {}).some(([name, value]) => name.toLowerCase() === "x-code-mirror-direct-fallback" && value.toLowerCase() === "true");
-}
-
-// directReplayAllowed 判断一次失败的直连尝试能否在设备中继上重放。
-//
-// 读请求是幂等的，可以重放。写入只在“直连数据面没有执行它”时才能重放：一旦
-// Agent 可能已经执行过它，重放会重复副作用（ADR-0029、ADR-0094）。Agent 的回退
-// 标记就表示“未执行”，而超时或通道中断属于结果未知。
-function directReplayAllowed(isRead: boolean, error: unknown): boolean {
-  if (isRead) return error instanceof DirectTransportUnavailableError || error instanceof TypeError;
-  return error instanceof DirectTransportUnavailableError && !error.attempted;
-}
-
-async function readOpencodeEnvelope<T>(
-  response: Response,
-): Promise<OpencodeEnvelope<T>> {
-  const contentType = response.headers.get("Content-Type") || "";
-  if (contentType.includes(opencodeGzipJSONContentType)) {
-    const text = await decodeGzipBuffer(await response.arrayBuffer());
-    return JSON.parse(text) as OpencodeEnvelope<T>;
-  }
-  return response.json().catch(() => ({
-    ok: false,
-    status: response.status,
-    body: undefined as T,
-  })) as Promise<OpencodeEnvelope<T>>;
-}
-
-async function decodeGzipBuffer(data: ArrayBuffer) {
-  if (typeof DecompressionStream === "undefined")
-    return new TextDecoder().decode(data);
-  const stream = new ReadableStream<BufferSource>({
-    start(controller) {
-      controller.enqueue(data);
-      controller.close();
-    },
-  }).pipeThrough(new DecompressionStream("gzip"));
-  const buffer = await new Response(stream).arrayBuffer();
-  return new TextDecoder().decode(buffer);
-}
-
-function opencodeEnvelopeError(envelope: OpencodeEnvelope<unknown>) {
-  const error = envelope.error;
-  if (typeof error === "string") return error;
-  if (error && typeof error === "object") {
-    const message = (error as Record<string, unknown>).message;
-    if (typeof message === "string") return message;
-  }
-  return "";
-}
-
-export async function uploadAttachments(
-  deviceId: string,
-  payload: { sessionId: string; projectPath?: string; files: File[] },
-) {
-  const form = new FormData();
-  form.set("sessionId", payload.sessionId);
-  if (payload.projectPath) form.set("projectPath", payload.projectPath);
-  for (const file of payload.files) form.append("files", file, file.name);
-
-  const response = await fetch(`/api/devices/${deviceId}/attachments`, {
-    method: "POST",
-    credentials: "include",
-    body: form,
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    if (response.status === 401)
-      window.dispatchEvent(new CustomEvent(unauthorizedEventName));
-    throw new Error(
-      data?.error?.message || `request failed: ${response.status}`,
-    );
-  }
-  if (!data?.ok)
-    throw new Error(
-      data?.error || `attachment upload returned ${data?.status || "error"}`,
-    );
-  return data.body as { attachments: FilePartInput[] };
-}
-
-export function attachmentPreviewURL(
-  deviceId: string,
-  sessionId: string,
-  url: string,
-) {
-  const query = new URLSearchParams({ sessionId, url });
-  return `/api/devices/${deviceId}/attachments/preview?${query.toString()}`;
-}
-
-export function attachmentTokenPreviewURL(
-  deviceId: string,
-  sessionId: string,
-  token: string,
-) {
-  const query = new URLSearchParams({ sessionId, token });
-  return `/api/devices/${deviceId}/attachments/preview?${query.toString()}`;
-}
-
-export function attachmentDownloadURL(
-  deviceId: string,
-  sessionId: string,
-  token: string,
-) {
-  const query = new URLSearchParams({ sessionId, token });
-  return `/api/devices/${deviceId}/attachments/download?${query.toString()}`;
-}
-
-export const codeMirrorAttachmentType = "code-mirror-attachment-v1";
-
-export type CodeMirrorAttachmentEnvelope = {
-  type: typeof codeMirrorAttachmentType;
-  token: string;
-  filename: string;
-  mime: string;
-  size: number;
-};
-
-export function isCodeMirrorAttachmentEnvelope(
-  value: unknown,
-): value is CodeMirrorAttachmentEnvelope {
-  if (!value || typeof value !== "object") return false;
-  const obj = value as Record<string, unknown>;
-  return (
-    obj.type === codeMirrorAttachmentType &&
-    typeof obj.token === "string" &&
-    typeof obj.filename === "string" &&
-    typeof obj.mime === "string"
-  );
-}
-
-const imageMIMER = /^image\/(png|jpeg|webp|gif)$/i;
-
-export function isAttachmentImage(mime: string) {
-  return imageMIMER.test(mime);
-}
-
-export function opencodeEventsURL(deviceId: string, projectPath = "") {
-  const query = new URLSearchParams();
-  if (projectPath) query.set("projectPath", projectPath);
-  const queryString = query.toString();
-  return `/api/devices/${deviceId}/opencode/events${queryString ? `?${queryString}` : ""}`;
-}
-
-export function opencodeEventsWSURL(deviceId: string, projectPath = "") {
-  const query = new URLSearchParams();
-  if (projectPath) query.set("projectPath", projectPath);
-  const queryString = query.toString();
-  const path = `/api/devices/${deviceId}/opencode/events/ws${queryString ? `?${queryString}` : ""}`;
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}${path}`;
-}
-
-export function opencodeControlEventsWSURL(deviceId: string) {
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}/api/devices/${deviceId}/control/events/ws`;
 }
 
 type FrontendLogLevel = "debug" | "info" | "warn" | "error";
@@ -1336,6 +844,19 @@ function highestLogLevel(entries: FrontendLogEntry[]): FrontendLogLevel {
   if (entries.some((entry) => entry.level === "warn")) return "warn";
   if (entries.some((entry) => entry.level === "info")) return "info";
   return "debug";
+}
+
+type RequestOptions = RequestInit & {
+  suppressUnauthorizedEvent?: boolean;
+};
+
+function hasDirectFallbackHeader(headers: Record<string, string> | undefined) {
+  return Object.entries(headers ?? {}).some(([name, value]) => name.toLowerCase() === "x-code-mirror-direct-fallback" && value.toLowerCase() === "true");
+}
+
+function directReplayAllowed(isRead: boolean, error: unknown): boolean {
+  if (isRead) return error instanceof DirectTransportUnavailableError || error instanceof TypeError;
+  return error instanceof DirectTransportUnavailableError && !error.attempted;
 }
 
 async function request<T = unknown>(

@@ -5,12 +5,10 @@ export function ProjectListPage() {
   const { consoleLayoutProps, isMobileConsole } = useConsoleContext();
   if (!isMobileConsole) return null;
   const {
-    canRestartServe,
     currentPath,
     idleProjectPaths,
     onProjectListMetricsChange,
     onRefreshProjects,
-    onRestartServe,
     onSelectProject,
     onShareProject,
     onDeleteProject,
@@ -23,12 +21,10 @@ export function ProjectListPage() {
   } = consoleLayoutProps.mobileProjectPanelProps;
   return (
     <MobileProjectPanel
-      canRestartServe={canRestartServe}
       currentPath={currentPath}
       idleProjectPaths={idleProjectPaths}
       onProjectListMetricsChange={onProjectListMetricsChange}
       onRefreshProjects={onRefreshProjects}
-      onRestartServe={onRestartServe}
       onSelectProject={onSelectProject}
       onShareProject={onShareProject}
       onDeleteProject={onDeleteProject}

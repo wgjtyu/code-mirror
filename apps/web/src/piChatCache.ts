@@ -1,4 +1,4 @@
-import { isValidPiSessionId, listPiChatHistory, supportsPi, type MessageBundle, type PiChatHistory, type PiChatMessage, type PiContextUsage } from "./api";
+import { isValidPiSessionId, listPiChatHistory, type MessageBundle, type PiChatHistory, type PiChatMessage, type PiContextUsage } from "./api";
 import { subscribeToIndexedDbPurgeSignals } from "./indexedDbStorage";
 import { piChatMessagesToBundles } from "./piEvent";
 import { sessionKey } from "./sessionKeys";
@@ -28,7 +28,7 @@ let requestOrder = 0;
 function authorized(userId: string, deviceId: string, sessionId: string): boolean {
     const store = useWebStore.getState();
     return Boolean(userId) && store.currentUserId === userId && isValidPiSessionId(sessionId)
-        && store.devices.some((device) => device.id === deviceId && !device.revoked && supportsPi(device.backendKind));
+        && store.devices.some((device) => device.id === deviceId && !device.revoked);
 }
 
 function scopeFor(userId: string, deviceId: string, sessionId: string): Scope | undefined {

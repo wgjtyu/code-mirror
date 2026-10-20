@@ -10,8 +10,6 @@ import {
   piProjectWorkspaceKey,
   resolveProject,
   resolveSession,
-  supportsOpenCode,
-  supportsPi,
   type PiProject,
   type ProjectResource,
   type SessionResource,
@@ -27,7 +25,7 @@ import {
 import { normalizeTimestamp, sessionActivityTime } from "./sessionActivity";
 
 type RouteHydrationOptions = {
-  devices: Array<{ id: string; name: string; backendKind?: "opencode" | "pi" | "hybrid" }>;
+  devices: Array<{ id: string; name: string }>;
   currentUserId?: string;
   devicesLoaded: boolean;
   isMobileConsole: boolean;
@@ -634,137 +632,39 @@ export function useRouteHydration({
           return;
         }
 
-        const backendKind = devices.find((device) => device.id === route.deviceId)?.backendKind;
-        let project = supportsOpenCode(backendKind)
-          ? projectResources.find((entry) => entry.id === route.projectId && entry.deviceId === route.deviceId)
-          : undefined;
         let piProject;
-        let piCatalogFailed = false;
-        if (!project && supportsOpenCode(backendKind) && supportsPi(backendKind)) {
-          try {
-            const candidate = await Promise.any([
-              listPiProjects(route.deviceId, { signal }).then((entries) => {
-                rememberPiCatalog(route.deviceId, entries);
-                const match = entries.find((entry) => entry.id === route.projectId);
-                if (!match) throw new Error("Pi project not found");
-                return { kind: "pi" as const, project: match };
-              }),
-              resolveProject(route.projectId, { signal }).then((entry) => {
-                if (entry.deviceId !== route.deviceId) throw new Error("Project belongs to different device");
-                return { kind: "opencode" as const, project: entry };
-              }),
-            ]);
-            if (!isCurrentHydration()) return;
-            if (candidate.kind === "pi") {
-              piProject = candidate.project;
+        try {
+          const entries = await listPiProjects(route.deviceId, { signal });
+          rememberPiCatalog(route.deviceId, entries);
+          piProject = entries.find((entry) => entry.id === route.projectId);
+          if (!isCurrentHydration()) return;
+        } catch (err) {
+          if (isCurrentHydration()) {
+            if (isNotFoundOrForbiddenError(err)) {
+              setError("Pi project not found or you don't have access");
+              navigate(routeToPath(parentRoute(route)), { replace: true });
             } else {
-              project = candidate.project;
-              resolvedProjectGraceRef.current.set(
-                graceKeyFor(route.deviceId, project.id),
-                { project, baselineSeen: false },
-              );
+              setError("Pi project catalog is temporarily unavailable");
+              retryPiCatalog();
             }
-          } catch {
-            // Preserve the detailed authorization and retry classification below
-            // when neither backend can resolve the project.
           }
+          return;
         }
-        if (!project && !piProject && supportsPi(backendKind)) {
-          try {
-            const entries = await listPiProjects(route.deviceId, { signal });
-            rememberPiCatalog(route.deviceId, entries);
-            piProject = entries.find(
-              (entry) => entry.id === route.projectId,
-            );
-            if (!isCurrentHydration()) return;
-          } catch (err) {
-            if (!supportsOpenCode(backendKind)) {
-              if (isCurrentHydration()) {
-                if (isNotFoundOrForbiddenError(err)) {
-                  setError("Pi project not found or you don't have access");
-                  navigate(routeToPath(parentRoute(route)), { replace: true });
-                } else {
-                  setError("Pi project catalog is temporarily unavailable");
-                  retryPiCatalog();
-                }
-              }
-              return;
-            }
-            piCatalogFailed = true;
-            retryPiCatalog();
-          }
+        if (!piProject) {
+          setError("Pi project not found or you don't have access");
+          navigate(routeToPath(parentRoute(route)), { replace: true });
+          return;
         }
-        project = piProject
-          ? {
-              id: piProject.id,
-              deviceId: piProject.deviceId,
-              ownerUserId: "",
-              directory: piProjectWorkspaceKey(piProject.id),
-              title: piProject.title,
-              accessRole: piProject.accessRole,
-              createdAt: "",
-              updatedAt: piProject.updatedAt || "",
-            }
-          : project;
-        if (!project) {
-          if (supportsOpenCode(backendKind)) {
-            try {
-              project = await resolveProject(route.projectId, { signal });
-              if (!isCurrentHydration()) return;
-              if (project.deviceId !== route.deviceId) {
-                throw new Error("Project belongs to different device");
-              }
-              // The project is confirmed authorized even though the resource list
-              // did not name it (cold deep link): grant it a single authoritative
-              // snapshot grace cycle so the first snapshot never purges its cached
-              // sessions while the list is still propagating.
-              resolvedProjectGraceRef.current.set(
-                graceKeyFor(route.deviceId, project.id),
-                { project, baselineSeen: false },
-              );
-            } catch (err) {
-              if (isCurrentHydration()) {
-                // Explicit error classification: only a definitive
-                // not-found/forbidden resolution is treated as an authorization
-                // revocation. Transient network/agent errors are never definitive.
-                const definitive = isNotFoundOrForbiddenError(err);
-                if (definitive && piCatalogFailed) {
-                  setError("Unable to verify this project while the Pi catalog is unavailable");
-                  retryPiCatalog();
-                  return;
-                }
-                if (
-                  definitive &&
-                  (!resourcesReadyRef.current || !projectsAuthoritativelyFetchedRef.current)
-                ) {
-                  // Initial unauthorized deep link: either the UI-side resources
-                  // ready flag is still false or the project list has not been
-                  // authoritatively fetched yet, so defer the decision. A
-                  // transient bootstrap miss must never purge or navigate;
-                  // the deferred effect runs once both flags are true.
-                  pendingDefinitiveProjectRef.current = {
-                    deviceId: route.deviceId,
-                    projectId: route.projectId,
-                  };
-                  return;
-                }
-                setError("Project not found or you don't have access");
-                if (definitive) {
-                  // A definitively revoked project loses every known session,
-                  // not just the routed selection, so stale message/draft/todo
-                  // data cannot resurface on a later route.
-                  purgeProject(route.deviceId, route.projectId);
-                }
-                navigate(routeToPath(parentRoute(route)), { replace: true });
-              }
-              return;
-            }
-          } else {
-            setError("Pi project not found or you don't have access");
-            navigate(routeToPath(parentRoute(route)), { replace: true });
-            return;
-          }
-        }
+        const project: ProjectResource = {
+          id: piProject.id,
+          deviceId: piProject.deviceId,
+          ownerUserId: "",
+          directory: piProjectWorkspaceKey(piProject.id),
+          title: piProject.title,
+          accessRole: piProject.accessRole,
+          createdAt: "",
+          updatedAt: piProject.updatedAt || "",
+        };
 
         const directoryChanged = activeDirectory !== project.directory;
         if (directoryChanged) {
@@ -977,7 +877,7 @@ export function useRouteHydration({
     );
     for (const session of sessionResources) {
       if (!session.deviceId || !session.id) continue;
-      const sessionProjectId = session.projectId || session.opencodeProjectId;
+      const sessionProjectId = session.projectId;
       if (!sessionProjectId) continue;
       const key = `${session.deviceId}:${sessionProjectId}`;
       let sessionIds = knownProjectSessionsRef.current.get(key);
@@ -1433,7 +1333,7 @@ function collectProjectSessionIds(
         sessionDirectory === (directory || indexedDirectory)));
 
   for (const session of previousSessions) {
-    if (belongs(session.deviceId, session.projectId || session.opencodeProjectId, session.directory)) {
+    if (belongs(session.deviceId, session.projectId, session.directory)) {
       sessionIds.add(session.id);
     }
   }

@@ -1,4 +1,4 @@
-import { OpencodeProject, Session } from "./api";
+import { DeviceProject, Session } from "./api";
 import { RecentIdleSession, SessionProjectInfo } from "./store";
 import type { ProjectListMetrics } from "./ProjectList";
 
@@ -36,7 +36,7 @@ type IdleProjectPromotion = {
   reason: string;
 };
 
-export function promoteIdleProjects(projects: OpencodeProject[], idleProjectTimes: Map<string, number>, metrics: ProjectListMetrics) {
+export function promoteIdleProjects(projects: DeviceProject[], idleProjectTimes: Map<string, number>, metrics: ProjectListMetrics) {
   const visibleCount = Math.floor(metrics.visibleCount);
   if (idleProjectTimes.size === 0 || visibleCount <= 0) return { projects, moves: [] as IdleProjectPromotion[] };
   const keyedProjects = projects.map((project, index) => ({ index, key: projectStableKey(project), project }));
@@ -80,6 +80,6 @@ export function promoteIdleProjects(projects: OpencodeProject[], idleProjectTime
   return { projects: nextProjects.map((item) => item.project), moves };
 }
 
-function projectStableKey(project: OpencodeProject) {
+function projectStableKey(project: DeviceProject) {
   return project.id || project.worktree;
 }

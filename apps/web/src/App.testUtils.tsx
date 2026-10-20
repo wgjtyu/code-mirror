@@ -14,14 +14,11 @@ import { App } from "./App";
 import { AuthProvider } from "./auth";
 import { useWebStore } from "./store";
 import { defaultPrintMarginsMm } from "./printSettings";
-import { resetPromptAttachmentDraftStateForTests } from "./promptAttachmentDraftDb";
 import { IndexPage } from "./IndexPage";
 import { InboxPage } from "./InboxPage";
 import { SharesPage } from "./SharesPage";
 import { NotificationsPage } from "./NotificationsPage";
-import { SessionTodosPage } from "./SessionTodosPage";
 import { ToolDetailPage } from "./ToolDetailPage";
-import { SubAgentPage } from "./SubAgentPage";
 import { ProjectListPage } from "./ProjectListPage";
 import { SessionListPage } from "./SessionListPage";
 import { ChatPage } from "./ChatPage";
@@ -82,28 +79,12 @@ export function renderAppWithHistory(initialEntries: InitialEntry[]) {
                 element={<ChatPage />}
               />
               <Route
-                path="devices/:deviceId/projects/:projectId/sessions/:sessionId/todos"
-                element={<SessionTodosPage />}
-              />
-              <Route
                 path="devices/:deviceId/projects/:projectId/sessions/:sessionId/tools/:messageId/:partId"
                 element={<ToolDetailPage />}
               />
               <Route
-                path="devices/:deviceId/projects/:projectId/sessions/:sessionId/subagents/:subAgentSessionId"
-                element={<SubAgentPage />}
-              />
-              <Route
-                path="sessions/:sessionId/todos"
-                element={<SessionTodosPage />}
-              />
-              <Route
                 path="sessions/:sessionId/tools/:messageId/:partId"
                 element={<ToolDetailPage />}
-              />
-              <Route
-                path="sessions/:sessionId/subagents/:subAgentSessionId"
-                element={<SubAgentPage />}
               />
             </Route>
           </Routes>
@@ -763,7 +744,6 @@ export function user(username: string, role: string, email?: string) {
 }
 
 export function resetStore() {
-  resetPromptAttachmentDraftStateForTests();
   useWebStore.setState({
     devices: [],
     devicesLoaded: false,
@@ -805,9 +785,7 @@ export function resetStore() {
     recentIdleSessions: {},
     notificationHistory: [],
     notificationUnreadCount: 0,
-    pendingPermissions: [],
     pendingPiApprovals: [],
-    pendingQuestions: [],
     inboxHistory: [],
     createdSessionIds: {},
   });

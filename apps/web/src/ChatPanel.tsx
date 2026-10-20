@@ -2,7 +2,7 @@ import { RefObject, useState } from "react";
 import { Link } from "react-router";
 import { ActionIcon, Badge, Box, Button, Card, Group, Popover, Progress, Stack, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
 import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconPlugConnected, IconPlugConnectedX, IconProgress, IconRefresh, IconPlayerStopFilled, IconTrash } from "@tabler/icons-react";
-import { MessageBundle, ModelInfo, PiThinkingLevel, Session, Todo } from "./api";
+import { MessageBundle, ModelInfo, PiThinkingLevel, Session } from "./api";
 import { Composer } from "./Composer";
 import { MessageBlockSegment, MessageList } from "./MessageList";
 import { ModelPickerModal } from "./ModelPickerModal";
@@ -10,19 +10,15 @@ import { SessionApprovalHistoryModal } from "./SessionApprovalHistoryModal";
 import { SessionStorageInfoPopover } from "./SessionStorageInfoPopover";
 import { ContextUsage, ContextUsageBadge, formatTokenCount } from "./contextUsage";
 import { latestPiTokenSpeed } from "./piEvent";
-import { InboxHistoryItem, PromptAgent, SendShortcut } from "./store";
-import { SessionStatusDetail } from "./useOpencodeEvents";
-import { todosPath } from "./routes";
+import { InboxHistoryItem, SendShortcut } from "./store";
+import { SessionStatusDetail } from "./sessionStatus";
 import { formatLocalTime } from "./timeUtils";
 
 export function ChatPanel({
   busy,
   canPrintMessage,
   approvalHistory = [],
-  attachmentsDisabled,
   contextUsage,
-  currentSessionPermissionCount,
-  currentSessionQuestionCount,
   deviceId,
   disabled,
   eventState,
@@ -41,9 +37,6 @@ export function ChatPanel({
   modelSelectDisabled,
   olderMessagesLoading,
   onModelPickerOpen,
-  onAgentChange,
-  onAttachmentsChange,
-  onAttachmentError,
   onLoadOlderMessages,
   onModelChange,
   onPrintMessage,
@@ -56,10 +49,7 @@ export function ChatPanel({
   onSubmit,
   projectId,
   prompt,
-  promptAttachments,
-  promptAgent,
   promptInputRef,
-  piTextOnly = false,
   piContextWindow,
   readOnlyNotice,
   selectedSession,
@@ -71,16 +61,12 @@ export function ChatPanel({
   sessionTerminalError,
   stopSessionBusy,
   stopSessionDisabled,
-  todos = [],
   isMobileConsole = false,
 }: {
   busy: boolean;
   canPrintMessage: (message: MessageBundle) => boolean;
   approvalHistory?: InboxHistoryItem[];
-  attachmentsDisabled: boolean;
   contextUsage: ContextUsage | null;
-  currentSessionPermissionCount: number;
-  currentSessionQuestionCount: number;
   deviceId: string;
   disabled: boolean;
   eventState: "offline" | "connecting" | "live" | "reconnecting";
@@ -100,9 +86,6 @@ export function ChatPanel({
   modelSelectDisabled: boolean;
   olderMessagesLoading: boolean;
   onModelPickerOpen?: () => void;
-  onAgentChange: (agent: PromptAgent) => void;
-  onAttachmentsChange: (files: File[]) => void;
-  onAttachmentError?: (message: string) => void;
   onLoadOlderMessages: () => void;
   onModelChange: (modelKey: string | null, thinkingLevel?: PiThinkingLevel) => void;
   onPrintMessage: (message: MessageBundle, contentHTML: string) => void;
@@ -115,10 +98,7 @@ export function ChatPanel({
   onSubmit: (event: React.FormEvent) => void;
   projectId: string;
   prompt: string;
-  promptAttachments: File[];
-  promptAgent: PromptAgent;
   promptInputRef: RefObject<HTMLTextAreaElement | null>;
-  piTextOnly?: boolean;
   /** Pi bridge 报告的上下文窗口；tokens 未知时徽标仍可展示它。 */
   piContextWindow?: number;
   readOnlyNotice: string;
@@ -131,9 +111,9 @@ export function ChatPanel({
   sessionTerminalError?: boolean;
   stopSessionBusy: boolean;
   stopSessionDisabled: boolean;
-  todos?: Todo[];
   isMobileConsole?: boolean;
 }) {
+  const piTextOnly = true;
   const safeMessages = Array.isArray(messages) ? messages : [];
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const selectedModel = models.find((model) => model.key === selectedModelKey);
@@ -212,8 +192,6 @@ export function ChatPanel({
               {tokenSpeedBadge}
             </Group>
           )}
-          {currentSessionQuestionCount > 0 && <Badge color="orange" variant="filled" size="sm">{currentSessionQuestionCount} question</Badge>}
-          {currentSessionPermissionCount > 0 && <Badge color="orange" variant="filled" size="sm">{currentSessionPermissionCount} approval</Badge>}
         </Group>
         <Group className="chat-header-actions" gap="xs" wrap="nowrap">
           <Tooltip label={`${modelButtonLabel} · ${modelButtonMeta}`} openDelay={300} withArrow>
@@ -242,7 +220,6 @@ export function ChatPanel({
           )}
           {isMobileConsole && loadedRecordsBadge}
           <Group className="chat-status-icons" gap={6} wrap="nowrap">
-            <TodoProgressPopover deviceId={deviceId} interrupted={Boolean(sessionTerminalError)} isMobileConsole={isMobileConsole} projectId={projectId} sessionId={selectedSession?.id || ""} todos={todos} />
             {isMobileConsole && contextUsageBadge}
             {isMobileConsole && tokenSpeedBadge}
             <StatusIcon {...eventStatusIcon(eventState)} />
@@ -315,12 +292,8 @@ export function ChatPanel({
       {readOnlyNotice && <Text size="sm" c="dimmed" mt="sm">{readOnlyNotice}</Text>}
       <Composer
         busy={busy}
-        attachmentsDisabled={attachmentsDisabled}
         disabled={disabled}
         isMobile={isMobileConsole}
-        onAgentChange={onAgentChange}
-        onAttachmentsChange={onAttachmentsChange}
-        onAttachmentError={onAttachmentError}
         onPromptBlur={() => onViewedSelectedSession?.("prompt-blur")}
         onPromptFocus={() => onViewedSelectedSession?.("prompt-focus")}
         onKeyDown={handlePromptKeyDown}
@@ -330,75 +303,11 @@ export function ChatPanel({
         }}
         onSubmit={onSubmit}
         prompt={prompt}
-        promptAttachments={promptAttachments}
-        promptAgent={promptAgent}
         promptInputRef={promptInputRef}
-        piTextOnly={piTextOnly}
         sendShortcut={sendShortcut}
         sendShortcutLabel={sendShortcutLabel}
       />
     </Card>
-  );
-}
-
-function TodoProgressPopover({ deviceId, interrupted, isMobileConsole, projectId, sessionId, todos }: { deviceId: string; interrupted: boolean; isMobileConsole: boolean; projectId: string; sessionId: string; todos: Todo[] }) {
-  const safeTodos = Array.isArray(todos) ? todos : [];
-  if (safeTodos.length === 0) return null;
-  const completed = safeTodos.filter((todo) => todo.status === "completed").length;
-  const hasInterruptedTodo = interrupted && safeTodos.some((todo) => todo.status === "in_progress");
-  const value = Math.round((completed / safeTodos.length) * 100);
-  const progressColor = hasInterruptedTodo ? "red" : value === 100 ? "green" : "blue";
-  const ariaLabel = `Todo progress ${completed}/${safeTodos.length}`;
-
-  if (isMobileConsole && sessionId && deviceId && projectId) {
-    return (
-      <Link
-        to={todosPath(deviceId, projectId, sessionId)}
-        className="todo-progress-trigger"
-        aria-label={ariaLabel}
-        role="button"
-      >
-        <Progress aria-hidden="true" color={progressColor} radius="xl" size="lg" value={value} />
-        <Text className="todo-progress-label" fw={700} size="xs">{completed}/{safeTodos.length}</Text>
-      </Link>
-    );
-  }
-
-  return (
-    <Popover position="bottom-end" shadow="md" width={340} withArrow>
-      <Popover.Target>
-        <Button
-          aria-label={ariaLabel}
-          className="todo-progress-trigger"
-          variant="subtle"
-          color="gray"
-          px={0}
-        >
-          <Progress aria-hidden="true" color={progressColor} radius="xl" size="lg" value={value} />
-          <Text className="todo-progress-label" fw={700} size="xs">{completed}/{safeTodos.length}</Text>
-        </Button>
-      </Popover.Target>
-      <Popover.Dropdown>
-        <Group justify="space-between" mb="xs">
-          <Text fw={700} size="sm">Todo</Text>
-          <Badge color={progressColor} variant="light">{hasInterruptedTodo ? "interrupted" : `${completed}/${safeTodos.length} completed`}</Badge>
-        </Group>
-        <Stack gap="xs">
-          {safeTodos.map((todo) => {
-            const displayStatus = interrupted && todo.status === "in_progress" ? "interrupted" : todo.status;
-            return (
-              <Box key={todo.id} className={todo.status === "in_progress" && !interrupted ? "todo-popover-item active" : "todo-popover-item"}>
-                <Group gap="xs" mb={4} wrap="nowrap">
-                  <Badge color={todoStatusColor(displayStatus)} size="xs" variant={todo.status === "in_progress" && !interrupted ? "filled" : "light"}>{displayStatus}</Badge>
-                  <Badge color={todoPriorityColor(todo.priority)} size="xs" variant="light">{todo.priority}</Badge>
-                </Group>
-                <Text size="sm">{todo.content || "Untitled todo"}</Text>
-              </Box>
-            );
-          })}
-        </Stack>
-      </Popover.Dropdown>
-    </Popover>
   );
 }
 

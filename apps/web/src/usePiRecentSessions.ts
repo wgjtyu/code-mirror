@@ -5,7 +5,6 @@ import {
     isValidPiSessionId,
     listPiProjects,
     listProjectSessionCatalog,
-    supportsPi,
     type ProjectResource,
     type SessionResource,
 } from "./api";
@@ -41,7 +40,7 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
     const devices = useWebStore((state) => state.devices);
     const devicesLoaded = useWebStore((state) => state.devicesLoaded);
     const deviceIdsKey = JSON.stringify(devicesLoaded ? devices
-        .filter((device) => options.deviceIds.includes(device.id) && device.online && !device.revoked && supportsPi(device.backendKind))
+        .filter((device) => options.deviceIds.includes(device.id) && device.online && !device.revoked)
         .map((device) => device.id).sort() : []);
     // Keep the slot across effect generations, including transports slow to abort.
     const inFlight = useRef(false);
@@ -76,9 +75,9 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
             && deviceIds.some((id) => latest.current.deviceIds.includes(id))
             && useWebStore.getState().currentUserId === userId;
         const authorizedDevice = (deviceId: string) => active() && deviceIds.includes(deviceId) && latest.current.deviceIds.includes(deviceId)
-            && useWebStore.getState().devices.some((device) => device.id === deviceId && device.online && !device.revoked && supportsPi(device.backendKind));
+            && useWebStore.getState().devices.some((device) => device.id === deviceId && device.online && !device.revoked);
         const projects = () => latest.current.projectResources.filter((project) => authorizedDevice(project.deviceId)
-            && (project.backendKind === "pi" || isPiProjectWorkspaceKey(project.directory)));
+            && isPiProjectWorkspaceKey(project.directory));
         const authorizedSession = (deviceId: string, sessionId: string) => authorizedDevice(deviceId)
             && latest.current.sessionResources.some((session) => session.deviceId === deviceId && session.id === sessionId
                 && isValidPiSessionId(session.id) && session.preferenceState !== "archived"

@@ -6,15 +6,11 @@ import { notifications } from "@mantine/notifications";
 import {
   ProjectResource,
   Session,
-  fetchCurrentProject,
   isAbortError,
   isValidPiSessionId,
   isPiProjectWorkspaceKey,
   piProjectIdFromWorkspaceKey,
   listResourceProjects,
-  resolveProject,
-  resolveSession,
-  supportsOpenCode,
 } from "./api";
 import { useAuth } from "./auth";
 import { ConsoleProvider } from "./ConsoleContext";
@@ -22,20 +18,12 @@ import {
   NotificationHistoryItem,
   NotificationTarget,
   PendingPiApproval,
-  PendingQuestion,
   SendShortcut,
 } from "./store";
 import {
   aggregateProjectCardStatus,
   ProjectCardStatus,
 } from "./projectCardStatus";
-import { usePendingInteractions } from "./usePendingInteractions";
-import { useOpencodeEvents } from "./useOpencodeEvents";
-import {
-  normalizePermissionList,
-  normalizeQuestionList,
-  normalizeSession,
-} from "./opencodeEventParser";
 import {
   removeMessagePart,
   upsertMessageInfo,
@@ -58,7 +46,6 @@ import { ChangePasswordModal } from "./ChangePasswordModal";
 import { ConsoleHeader } from "./ConsoleHeader";
 import { useConsoleDerivedData } from "./useConsoleDerivedData";
 import { messageBlocks } from "./messageRendering";
-import { mergeModels } from "./modelUtils";
 import { stringPartValue } from "./messageUtils";
 import { useMessageScroll } from "./useMessageScroll";
 import { useResourceSharing } from "./useResourceSharing";
@@ -66,7 +53,6 @@ import { useDeviceResources } from "./useDeviceResources";
 import { useDirectTransportKeepAlive } from "./useDirectTransportKeepAlive";
 import { useSessionStatusRefresh } from "./useSessionStatusRefresh";
 import { useRealtimeEventStream } from "./useRealtimeEventStream";
-import { useModelManagement } from "./useModelManagement";
 import { usePiModelManagement } from "./usePiModelManagement";
 import { useStorageStats } from "./useStorageStats";
 import { useShareActions } from "./useShareActions";
@@ -74,15 +60,13 @@ import { useNavigationActions } from "./useNavigationActions";
 import { usePromptSubmission } from "./usePromptSubmission";
 import { useSessionCommands } from "./useSessionCommands";
 import { useMessagePrinting } from "./useMessagePrinting";
-import { useAccountDeviceActions } from "./useAccountDeviceActions";
 import { useIdleSessionHandling } from "./useIdleSessionHandling";
-import { usePermissionResponses } from "./usePermissionResponses";
+import { useAccountDeviceActions } from "./useAccountDeviceActions";
 import { usePiApprovalResponses } from "./usePiApprovalResponses";
 import { useSessionStatusState } from "./useSessionStatusState";
 import { useGlobalErrorLogging } from "./useGlobalErrorLogging";
 import { useUnauthorizedReset } from "./useUnauthorizedReset";
 import { useMessageDiagnostics } from "./useMessageDiagnostics";
-import { useSubAgentMessageListeners } from "./useSubAgentMessageListeners";
 import { usePromptKeyboardShortcuts } from "./usePromptKeyboardShortcuts";
 import { useConsoleBootstrap } from "./useConsoleBootstrap";
 import { useProjectListMetrics } from "./useProjectListMetrics";
@@ -218,10 +202,6 @@ export function App() {
     recentIdleSessions,
     rememberSessionProjects,
     reorderDeviceProjects,
-    removePendingPermission,
-    removePendingQuestion,
-    recordInboxPermissionResponse,
-    recordInboxQuestionResponse,
     purgeDeviceData,
     purgeSessionData,
     purgeProjectSessions,
@@ -263,25 +243,13 @@ export function App() {
     soundAlertVolume,
     soundAlertsEnabled,
     toastNotificationsEnabled,
-    upsertPendingPermission,
-    upsertPendingQuestion,
   } = useAppStoreBindings();
   const pendingPiApprovals = useWebStore((state) => state.pendingPiApprovals);
   const piContextUsageBySessionKey = useWebStore((state) => state.piContextUsageBySessionKey);
-  // 通知列表按条目类型现场拼装时，需要全设备的待处理审批与提问做标签查找。
-  const allPendingPermissions = useWebStore((state) => state.pendingPermissions);
-  const allPendingQuestions = useWebStore((state) => state.pendingQuestions);
   const [promptWithoutSession, setPromptWithoutSession] = useState("");
   const prompt = selectedSessionId
     ? promptDraftBySessionId[selectedSessionId] || ""
     : promptWithoutSession;
-  const { changePromptAgent, currentPromptAgent } = usePromptAgentSelection({
-    promptAgent,
-    promptAgentBySessionId,
-    selectedSessionId,
-    setPromptAgent,
-    setSessionPromptAgent,
-  });
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const authForms = useAuthForms({
     auth,
@@ -291,7 +259,6 @@ export function App() {
     signIn,
   });
   const { resetAuthForms, resetPasswordForm } = authForms;
-  const [answeringQuestionId, setAnsweringQuestionId] = useState("");
   const [eventState, setEventState] = useState<
     "offline" | "connecting" | "live" | "reconnecting"
   >("offline");
@@ -309,7 +276,7 @@ export function App() {
     useStorageStats({ settingsModalOpen });
   const {
     activeDirectoryRef,
-    activeOpencodeProjectIdRef,
+    activeDeviceProjectIdRef,
     handleVisibleSessionKeysChange,
     pendingTaskSessionsRef,
     projectResourcesRef,
@@ -336,7 +303,6 @@ export function App() {
   const {
     loggedPermissionIdsRef,
     notifiedPermissionIdsRef,
-    notifiedQuestionIdsRef,
     resolvingSessionProjectIdsRef,
   } = useInteractionRefs();
   const presentNotificationRef = useRef<(item: NotificationHistoryItem) => void>(
@@ -374,11 +340,7 @@ export function App() {
   const pathnameRef = useRef(location.pathname);
   pathnameRef.current = location.pathname;
   const onInboxInteractionDiscoveredRef = useRef<
-    (
-      kind: "permission" | "pi-approval" | "question",
-      item:
-        import("./store").PendingPermission | PendingPiApproval | import("./store").PendingQuestion,
-    ) => void
+    (kind: "pi-approval", item: PendingPiApproval) => void
   >(() => undefined);
   const notifyPiApprovalRequestedRef = useRef<(approval: PendingPiApproval) => void>(() => undefined);
 
@@ -403,26 +365,12 @@ export function App() {
     },
     [],
   );
-  const {
-    logPermissionRequested,
-    resolveSessionTitle,
-    resolveNotificationContext,
-  } = createSessionResolution({
+  const { resolveSessionTitle, resolveNotificationContext } = createSessionResolution({
     sessionsRef,
     pendingTaskSessionsRef,
     sessionResourcesRef,
     projectResourcesRef,
-    loggedPermissionIdsRef,
   });
-  const { registerSubAgentMessageListener, subAgentMessageListenersRef } =
-    useSubAgentMessageListeners();
-  const { approvingPermissionAction, respondToPermission } =
-    usePermissionResponses({
-      notifiedPermissionIdsRef,
-      recordInboxPermissionResponse,
-      removePendingPermission,
-      setError,
-    });
   const { approvingPiApprovalAction, refreshPiApprovals, respondToPiApproval } =
     usePiApprovalResponses({
       selectedDeviceId,
@@ -442,16 +390,13 @@ export function App() {
   } = useMessageScroll({ messages, selectedSessionId });
   const {
     notificationPermission,
-    notifyPermissionRequested,
     notifyPiApprovalRequested,
-    notifyQuestionRequested,
     notifyTaskCompleted,
     playAlertSound,
     presentNotification,
     requestNotifications,
   } = useNotifications({
     notifiedPermissionIdsRef,
-    notifiedQuestionIdsRef,
     openNotificationTarget: (target) =>
       openNotificationTargetRef.current(target),
     resolveNotificationContext,
@@ -464,49 +409,18 @@ export function App() {
   notifyPiApprovalRequestedRef.current = notifyPiApprovalRequested;
   presentNotificationRef.current = presentNotification;
 
-  const {
-    currentSessionPermissions,
-    currentSessionQuestions,
-    devicePendingPermissions,
-    devicePendingQuestions,
-    hasPendingInteractionForSession,
-    refreshPendingPermissions,
-    refreshPendingQuestions,
-    rejectQuestion,
-    resolvePendingProjectPath,
-    resolvePendingSessionProject,
-    respondToQuestion,
-    sessionProjectIndex,
-  } = usePendingInteractions({
-    selectedDeviceId,
-    activeProjectPath: activeDirectory,
-    projectPath: projectPathInput,
-    selectedSessionId,
-    selectedDeviceIdRef,
-    currentUserIdRef,
-    resolvingSessionProjectIdsRef,
-    notifiedQuestionIdsRef,
-    setAnsweringQuestionId,
-    setError,
-    setSessionAttention: () => setSessionStatus("attention"),
-    normalizeSession,
-    normalizePermissionList,
-    normalizeQuestionList,
-    logPermissionRequested,
-    notifyPermissionRequested,
-    onInboxInteractionDiscovered: (kind, item) =>
-      onInboxInteractionDiscoveredRef.current(kind, item),
-    recordInboxQuestionResponse,
-    errorMessage,
-  });
+  const sessionProjectIndex = useWebStore((state) => state.sessionProjectIndex);
+
   const devicePendingPiApprovals = pendingPiApprovals.filter((approval) => approval.deviceId === selectedDeviceId);
-  const pendingInteractionCount =
-    devicePendingPermissions.length + devicePendingQuestions.length + devicePendingPiApprovals.length;
+  const pendingInteractionCount = devicePendingPiApprovals.length;
+  const hasPendingInteractionForSession = (sessionID: string) => pendingPiApprovals.some(
+    (approval) => approval.deviceId === selectedDeviceId && approval.sessionId === sessionID,
+  );
   const routeProjectId = projectIdForDeviceRoute(currentRoute, selectedDeviceId);
   const routeProjectResourceId = projectResourcesRef.current.find(
     (project) =>
       project.deviceId === selectedDeviceId &&
-      (project.id === routeProjectId || project.opencodeProjectId === routeProjectId),
+      project.id === routeProjectId,
   )?.id || "";
   preferenceAwareProjectRef.current = Boolean(routeProjectResourceId);
   preferenceAwareProjectPathsRef.current = new Set(
@@ -536,9 +450,7 @@ export function App() {
     preferencePendingSessionIds,
     projectsRefreshing,
     recentProjects,
-    refreshModelLimits,
     refreshSessionPreferences,
-    refreshProjects,
     revalidateSessions,
     sessionsRefreshing,
     setSessionPreference,
@@ -555,7 +467,6 @@ export function App() {
     setError,
     setMessagesLoading,
     setSessionStatus,
-    refreshPendingPermissions,
     currentUserId: currentUser?.id || "",
     preferenceUserId: currentUser?.id,
     sessionResources: sessionResourcesRef.current,
@@ -593,10 +504,10 @@ export function App() {
     setSessionResources,
   } = useDeviceResources({
     selectedDeviceId,
+    refreshProjects: async () => undefined,
     setBusyAction,
     setSessionStatusValue,
     setSessionStatusDetailValue,
-    refreshProjects,
   });
   const sessionTitleIndex = useMemo(
     () =>
@@ -613,11 +524,9 @@ export function App() {
       sessionProjectIndex,
       sessionTitles: sessionTitleIndex,
       projectResources,
-      pendingPermissions: allPendingPermissions,
-      pendingQuestions: allPendingQuestions,
       inboxHistory,
     }),
-    [allPendingPermissions, allPendingQuestions, inboxHistory, projectResources, sessionProjectIndex, sessionTitleIndex],
+    [inboxHistory, projectResources, sessionProjectIndex, sessionTitleIndex],
   );
   refreshSessionResourcesRef.current = refreshSessionResources;
 
@@ -718,7 +627,7 @@ export function App() {
   const discoverRecentDeviceSessionsRef = useRef(discoverRecentDeviceSessions);
     discoverRecentDeviceSessionsRef.current = (deviceId, options) => {
         // Pure Pi Recent discovery is owned by the bounded activity scheduler.
-        if (devices.find((device) => device.id === deviceId)?.backendKind === "pi") return Promise.resolve(true);
+        if (true) return Promise.resolve(true);
         return discoverRecentDeviceSessions(deviceId, options);
     };
   const recentDiscoveryKeyFor = (deviceId: string) => {
@@ -879,7 +788,6 @@ export function App() {
         clearDeviceWorkspaceState();
         setSelectedDeviceId(deviceId);
       }
-      await refreshProjects(deviceId, options);
       await refreshProjectResources(options);
     },
     loadSessions: async (directory, options) => {
@@ -901,12 +809,10 @@ export function App() {
 
   const {
     deviceName,
-    deviceBackendKind,
     newDeviceId,
     newDeviceToken,
     resetRegisteredDevice,
     setDeviceName,
-    setDeviceBackendKind,
     submitDevice,
     submitLogout,
   } = useAccountDeviceActions({
@@ -951,14 +857,9 @@ export function App() {
   });
   useConsoleBootstrap({
     auth,
-    backendKind: devices.find((device) => device.id === selectedDeviceId)?.backendKind,
-    backendResolved: devices.some((device) => device.id === selectedDeviceId),
     refreshDevices,
     refreshMyShares,
-    refreshPendingPermissions,
-    refreshPendingQuestions,
     refreshProjectResources,
-    refreshProjects,
     refreshSessionResources,
     selectedDeviceId,
     sessionsLength: sessions.length,
@@ -1017,8 +918,7 @@ export function App() {
       derived.visibleProjects,
       selectedDeviceId,
       sessionRuntimeStatusByProjectKey,
-      devicePendingPermissions,
-      devicePendingQuestions,
+      devicePendingPiApprovals,
       runtimeStatusVisible,
       piRuntimeStatusVisible,
     );
@@ -1064,13 +964,7 @@ export function App() {
     const directory = path.trim();
     const deviceId = selectedDeviceId;
     if (!deviceId || !directory) return;
-
     setProjectPath(directory);
-
-    const generation = ++manualProjectOpenGenerationRef.current;
-    manualProjectOpenRef.current?.controller.abort();
-    manualProjectOpenRef.current = null;
-
     const knownProject = projectResourceForDirectory(
       projectResourcesRef.current,
       deviceId,
@@ -1080,110 +974,7 @@ export function App() {
       openProjectSessions(knownProject.id);
       return;
     }
-
-    const controller = new AbortController();
-    const request = {
-      controller,
-      deviceId,
-      directory,
-      generation,
-      pathname: location.pathname,
-    };
-    manualProjectOpenRef.current = request;
-    const isCurrentRequest = () =>
-      manualProjectOpenRef.current === request &&
-      generation === manualProjectOpenGenerationRef.current &&
-      !controller.signal.aborted &&
-      useWebStore.getState().selectedDeviceId === deviceId &&
-      pathnameRef.current === request.pathname &&
-      useWebStore.getState().projectPath.trim() === request.directory;
-    let stage = "resolve current project";
-
-    try {
-      setError("");
-      const backendKind = devices.find((device) => device.id === deviceId)?.backendKind;
-      let projectId: string | undefined;
-      let worktree: string;
-      if (!supportsOpenCode(backendKind)) {
-        throw new Error("select a Pi project from the catalog");
-      }
-      // Resolve the requested directory against OpenCode's current project
-      // endpoint, then locate the durable project resource Cloud persisted.
-      const project = await fetchCurrentProject(deviceId, directory, {
-        signal: controller.signal,
-        throwOnError: true,
-      });
-      worktree = project.worktree;
-      projectId = project.id;
-      if (!isCurrentRequest()) return;
-      stage = "load durable project resource";
-      // Listing project resources directly (instead of going through the
-      // generation-sensitive refreshProjectResources wrapper) keeps this
-      // request's outcome independent of any concurrent catalog refresh:
-      // setProjectResources bumps the resource generation so a stale
-      // in-flight refresh cannot overwrite this response, and our AbortSignal
-      // still cancels in-flight requests on device/path changes or unmount.
-      const list = await listResourceProjects({ signal: controller.signal });
-      if (!isCurrentRequest()) return;
-      // Validate the resource-list envelope before mutating state. A malformed
-      // (or empty) success body must not be allowed to clear or replace the
-      // existing resource snapshot, otherwise a transient Cloud hiccup could
-      // hide a previously known resource. Fail closed into a staged error so
-      // the existing resources remain visible and usable.
-      if (
-        !list ||
-        typeof list !== "object" ||
-        !Array.isArray((list as { projects?: unknown }).projects)
-      ) {
-        throw new Error(
-          "project resources response is missing a projects array",
-        );
-      }
-      const resources = (list as { projects: ProjectResource[] }).projects;
-      const validResources = resources.filter(
-        (entry) =>
-          entry &&
-          typeof entry === "object" &&
-          typeof entry.id === "string" &&
-          entry.id.length > 0 &&
-          typeof entry.deviceId === "string" &&
-          entry.deviceId.length > 0 &&
-          typeof entry.directory === "string" &&
-          entry.directory.length > 0,
-      );
-      if (validResources.length !== resources.length) {
-        throw new Error(
-          "project resources response contains malformed entries",
-        );
-      }
-      // The manual-open path lists the durable resources directly instead of
-      // going through refreshProjectResources, so the snapshot must be
-      // marked authoritative itself: the first-snapshot purge gate otherwise
-      // waits for a later refresh to land, but the manual application is
-      // already a valid snapshot of the current authorization. Logout/reset
-      // callers pass no flag, so a cleared state is never misread as a
-      // positive authorization.
-      setProjectResources(validResources, { authoritative: true });
-      const resource = validResources.find(
-        (entry) =>
-          entry.deviceId === deviceId &&
-          (entry.id === projectId || entry.directory === worktree),
-      );
-      if (!resource) {
-        setError(
-          `Unable to open project: no durable resource was persisted for ${worktree}`,
-        );
-        return;
-      }
-      openProjectSessions(resource.id);
-    } catch (err) {
-      if (!isCurrentRequest() || isAbortError(err)) return;
-      setError(`Unable to open project: ${stage} failed: ${errorMessage(err)}`);
-    } finally {
-      if (manualProjectOpenRef.current === request) {
-        manualProjectOpenRef.current = null;
-      }
-    }
+    setError("Project is not in the catalog. Select a Pi project from the project list.");
   }
 
   async function openNotificationTarget(target: NotificationTarget) {
@@ -1205,13 +996,15 @@ export function App() {
           useWebStore.getState().sessionProjectIndex[target.sessionID];
         if (knownSession) {
           deviceId = knownSession.deviceId;
-          projectId = knownSession.projectId || knownSession.opencodeProjectId;
+          projectId = knownSession.projectId;
           directory = knownSession.directory;
         } else {
-          const session = await resolveSession(target.sessionID);
-          deviceId = session.deviceId;
-          projectId = session.projectId;
-          directory = session.directory;
+          const session = sessionResourcesRef.current.find((entry) => entry.id === target.sessionID);
+          if (session) {
+            deviceId = session.deviceId;
+            projectId = session.projectId;
+            directory = session.directory;
+          }
         }
         directory ||= indexedSession?.projectPath;
         if (deviceId !== selectedDeviceIdRef.current) {
@@ -1236,7 +1029,6 @@ export function App() {
         );
         projectId =
           sessionResource?.projectId ||
-          sessionResource?.opencodeProjectId ||
           directory;
         directory ||= sessionResource?.directory;
         projectId ||= directory || "shared";
@@ -1249,7 +1041,8 @@ export function App() {
       }
 
       if (!directory) {
-        const project = await resolveProject(projectId);
+        const project = projectResources.find((entry) => entry.deviceId === deviceId && entry.id === projectId);
+        if (!project) return;
         directory = project.directory;
         setProjectPath(directory);
         setActiveProjectPath(directory);
@@ -1297,16 +1090,11 @@ export function App() {
     markNotificationsRead();
     if (item.target) void openNotificationTarget(item.target);
   };
-  const { handleViewedSelectedSession, scheduleIdleMessageRefresh } =
-    useIdleSessionHandling({
-      activeDirectoryRef,
-      clearSessionIdleNotice,
-      loadMessages,
-      markPinnedToCurrentPosition,
-      selectedDeviceIdRef,
-      selectedSessionIdRef,
-      sessionsRef,
-    });
+  const { handleViewedSelectedSession } = useIdleSessionHandling({
+    clearSessionIdleNotice,
+    selectedSessionIdRef,
+  });
+
   const { canPrintMessage, printMessage } = useMessagePrinting({
     activeDirectory,
     printCustomFontFamily,
@@ -1367,7 +1155,6 @@ export function App() {
         navigate(routeToPath({ name: "projects", deviceId }), { replace: true });
       }
       await Promise.allSettled([
-        refreshProjects(deviceId, { force: true }),
         refreshProjectResources(),
         refreshSessionResources(),
         refreshMyShares(),
@@ -1397,19 +1184,6 @@ export function App() {
     selectedDeviceId,
     selectedSessionId,
   );
-  const models = useModelManagement({
-    activeDirectory,
-    auth,
-    enabled:
-      Boolean(derived.selectedDevice) &&
-      supportsOpenCode(derived.selectedDevice?.backendKind) &&
-      !isPiProjectWorkspaceKey(activeDirectory) &&
-      !isValidPiSessionId(selectedSessionId),
-    modelLimits,
-    refreshModelLimits,
-    selectedDeviceId,
-    selectedSession: derived.selectedSession,
-  });
   const piModels = usePiModelManagement({
     accountId: currentUser?.id || "",
     auth,
@@ -1418,7 +1192,7 @@ export function App() {
     setSelectedSessionModel,
   });
   const piModelSelection = isPiProjectWorkspaceKey(activeDirectory) || isValidPiSessionId(selectedSessionId);
-  const modelOptions = piModelSelection ? piModels.models : mergeModels(models, modelLimits);
+  const modelOptions = piModels.models;
 
   useIdleProjectPromotion({
     enabled: currentRoute?.name === "projects",
@@ -1436,7 +1210,6 @@ export function App() {
     piModelChangePending,
     regenerateSessionTitle,
     regeneratingSessionIds,
-    restartCurrentServe,
   } = useSessionCommands({
     activeDirectory,
     createNotification,
@@ -1448,7 +1221,6 @@ export function App() {
     loadSessions,
     promptWithoutSession,
     projectPathInput,
-    refreshModelLimits,
     refreshProjectsAndResources,
     refreshSelectedSessionStatus,
     rememberSessionProjects,
@@ -1486,22 +1258,16 @@ export function App() {
       markPendingSessionActivity: (sessionID: string) =>
         markPendingSessionActivityRef.current(sessionID),
       notifyTaskCompleted,
-      attachmentsReady: composerAttachmentsReady,
       blurPromptInput: () => promptInputRef.current?.blur(),
       busyAction,
       clearPromptDraft,
-      clearPromptAttachments: clearAttachmentsAfterSend,
-      currentPromptAgent,
       isMobileConsole: Boolean(isMobileConsole),
       projectPathInput,
       prompt,
-      promptAttachments: composerAttachments,
-      promptAttachmentToken: isRoutedSessionMatch ? attachmentToken : "",
       piModelChangePending,
       resolveSessionTitle,
       scrollMessagesToEnd,
       selectedDeviceId,
-      selectedPromptModel: derived.selectedPromptModel,
       selectedSession: derived.selectedSession,
       selectedSessionId,
       selectedSessionViewOnly: derived.selectedSessionViewOnly,
@@ -1511,13 +1277,10 @@ export function App() {
       setPromptDraft,
       setPromptWithoutSession,
       setSessionStatus,
-      refreshActiveProjectSessions: (deviceId, directory) =>
-        revalidateSessions(directory, { deviceId }),
       currentUserId: currentUser?.id || "",
     });
   usePromptKeyboardShortcuts({
     auth,
-    changePromptAgent,
     promptInputRef,
     selectedSessionIdRef,
     setPromptDraft,
@@ -1525,7 +1288,7 @@ export function App() {
   });
   useMessageDiagnostics({
     activeDirectory,
-    activeOpencodeProjectId: derived.activeOpencodeProjectId,
+    activeDeviceProjectId: derived.activeDeviceProjectId,
     auth,
     messages,
     projectPathInput,
@@ -1539,72 +1302,17 @@ export function App() {
     sessionStatus,
     visibleSessions: derived.visibleSessions,
   });
-  const { applyOpencodeEvent, applyOpencodeInteractionEvent } = useOpencodeEvents({
-    activeOpencodeProjectIdRef,
-    activeProjectPathRef: activeDirectoryRef,
-    preferenceAwareProjectRef,
-    preferenceAwareProjectPathsRef,
-    notifiedPermissionIdsRef,
-    notifiedQuestionIdsRef,
-    selectedDeviceIdRef,
-    selectedSessionIdRef,
-    visibleSessionKeysRef,
-    hasPendingInteractionForSession,
-    logPermissionRequested,
-    notifyPermissionRequested,
-    notifyQuestionRequested,
-    onInboxInteractionDiscovered: (kind, item) =>
-      onInboxInteractionDiscoveredRef.current(kind, item),
-    removePendingPermission,
-    removePendingQuestion,
-    rememberSessionProjects,
-    resolvePendingProjectPath,
-    resolvePendingSessionProject,
-    setMessages,
-    setSessionStatus,
-    setSessionStatusDetail,
-    setSessions,
-    scrollMessagesToEnd,
-    scrollMessagesToEndIfNearBottom,
-    stringPartValue,
-    upsertMessageInfo,
-    upsertMessagePart,
-    upsertPendingPermission,
-    upsertPendingQuestion,
-    upsertSession,
-    removeMessagePart,
-  });
-
-  useEffect(() => {
-    activeOpencodeProjectIdRef.current = derived.activeOpencodeProjectId;
-  }, [derived.activeOpencodeProjectId, routeProjectResourceId]);
-
-  useEffect(() => {
-    visibleSessionKeysRef.current = new Set();
-  }, [selectedDeviceId, derived.activeOpencodeProjectId]);
-
-  // 直连通道属于设备，不属于会话视图（ADR-0094）。
-  useDirectTransportKeepAlive(selectedDeviceId, auth === "authenticated");
-
   useRealtimeEventStream({
     auth,
-    backendKind: derived.selectedDevice?.backendKind,
     selectedDeviceId,
     selectedSessionId,
     selectedDeviceIdRef,
     selectedSessionIdRef,
     activeDirectoryRef,
-    sseAuthCheckInFlightRef,
-    subAgentMessageListenersRef,
     setEventState,
     setSessionStatus,
-    applyOpencodeEvent,
-    scheduleIdleMessageRefresh,
     scrollMessagesToEndIfNearBottom,
     notifyTaskCompleted,
-    markPendingSessionActivity: (sessionID: string) =>
-      markPendingSessionActivityRef.current(sessionID),
-    refreshSelectedSessionStatus,
     refreshSelectedSessionSnapshot: async () => {
       const sessionID = selectedSessionIdRef.current;
       const directory = activeDirectoryRef.current;
@@ -1618,28 +1326,6 @@ export function App() {
         realtimeSnapshot: true,
       });
     },
-    refreshPendingPermissions,
-    refreshPendingQuestions,
-    refreshDevices,
-    refreshProjects,
-    refreshActiveProjectSessions: (deviceId, directory) =>
-      revalidateSessions(directory, { deviceId }),
-    refreshSessionPreferences,
-    refreshProjectResources,
-    refreshSessionResources,
-    refreshMyShares,
-    purgeSessionData,
-    onSessionsDeleted: (deviceId, sessionIds) => {
-      const route = currentRoute;
-      if (!matchesRoutedRoute(route, deviceId, sessionIds)) return;
-      const projectId = route && "projectId" in route ? route.projectId : "";
-      if (projectId) {
-        navigate(routeToPath({ name: "sessions", deviceId, projectId }), { replace: true });
-      } else {
-        navigate(routeToPath({ name: "devices" }), { replace: true });
-      }
-    },
-    navigateHome: () => navigate("/", { replace: true }),
     onPiApprovalDiscovered: (approval) => {
       notifyPiApprovalRequested(approval);
       onInboxInteractionDiscoveredRef.current("pi-approval", approval);
@@ -1647,7 +1333,6 @@ export function App() {
   });
   useAccountInteractionEvents({
     auth,
-    applyOpencodeInteractionEvent,
     notifyPiApprovalRequested,
     onApprovalDiscovered: (approval) => onInboxInteractionDiscoveredRef.current("pi-approval", approval),
   });
@@ -1705,7 +1390,7 @@ export function App() {
     if (!inboxPresentation.active) return;
     const currentRoute = parseRoute(location.pathname);
     const currentKey =
-      currentRoute?.name === "inboxInteraction"
+      currentRoute?.name === "inboxInteraction" && currentRoute.kind === "pi-approval"
         ? inboxInteractionKey(
             currentRoute.kind,
             currentRoute.deviceId,
@@ -1744,7 +1429,7 @@ export function App() {
         active.kind,
         active.item.id,
         active.item.projectPath,
-        active.kind === "pi-approval" ? active.item.sessionId : active.item.sessionID,
+        active.item.sessionId,
       ),
       {
         state: {
@@ -1836,19 +1521,14 @@ export function App() {
     canShareSelectedDevice: derived.canShareSelectedDevice,
     canonicalProjectId,
     canPrintMessage,
-    changePromptAgent,
     changeSessionModel,
     createSession,
     piModelChangePending,
     regenerateSessionTitle,
     regeneratingSessionIds,
-    currentPromptAgent,
-    currentSessionPermissions,
-    currentSessionQuestions,
     inboxHistory,
-    devicePendingPermissions,
-    devicePendingQuestions,
     devices,
+    devicePendingPiApprovals,
     devicesRefreshing,
     eventState,
     handleOpenProject: (path: string) => {
@@ -1957,8 +1637,6 @@ export function App() {
     recentIdleSessionIds: derived.recentIdleSessionIds,
     refreshDevices,
     refreshProjectsAndResources,
-    registerSubAgentMessageListener,
-    restartCurrentServe,
     scrollMessagesToEnd,
     selectDevice: (deviceId: string) => navigate(recentSessionsPath(deviceId), { state: { returnTo: deviceListDevicesPath } }),
     selectedDevice: derived.selectedDevice,
@@ -1970,7 +1648,6 @@ export function App() {
     selectedSession: derived.selectedSession,
     selectedSessionId,
     selectedSessionTerminalError: derived.selectedSessionTerminalError,
-    selectedSessionTodos,
     selectedSessionViewOnly: derived.selectedSessionViewOnly,
     sendPrompt,
     sendShortcut,
@@ -1982,7 +1659,6 @@ export function App() {
     setDeviceModalOpen,
     setProjectPath,
     setPromptAttachments,
-    onAttachmentError: setError,
     sharedDeviceIds: derived.sharedDeviceIds,
     visibleProjects: derived.visibleProjects,
     visibleSessions: derived.visibleSessions,
@@ -2061,11 +1737,9 @@ export function App() {
     deviceRegisterModalProps: {
       busy: busyAction === "registerDevice",
       deviceName,
-      deviceBackendKind,
       newDeviceId,
       newDeviceToken,
       onClose: () => setDeviceModalOpen(false),
-      onBackendKindChange: setDeviceBackendKind,
       onDeviceNameChange: setDeviceName,
       onSubmit: submitDevice,
       opened: deviceModalOpen,
@@ -2096,35 +1770,32 @@ export function App() {
     const deviceId = currentRoute.deviceId;
     const kind = currentRoute.kind;
     const interactionId = currentRoute.interactionId;
-    const routeInteractionKey = inboxInteractionKey(
+    const routeInteractionKey = kind === "pi-approval" ? inboxInteractionKey(
       kind,
       deviceId,
       interactionId,
       new URLSearchParams(location.search).get("projectPath") || "",
       new URLSearchParams(location.search).get("sessionId") || "",
-    );
+    ) : "";
     const routeState = location.state as
       | { returnTo?: unknown; returnToState?: unknown }
       | null;
     onMobileBackHandler = () => {
       if (
-        (kind === "question" && (answeringQuestionId === routeInteractionKey || answeringQuestionId === interactionId)) ||
-        (kind === "permission" &&
-          (approvingPermissionAction?.interactionKey === routeInteractionKey || (!approvingPermissionAction?.interactionKey && approvingPermissionAction?.id === interactionId))) ||
-        (kind === "pi-approval" &&
-          (approvingPiApprovalAction?.interactionKey === routeInteractionKey || (!approvingPiApprovalAction?.interactionKey && approvingPiApprovalAction?.id === interactionId)))
+        kind === "pi-approval" &&
+        (approvingPiApprovalAction?.interactionKey === routeInteractionKey || (!approvingPiApprovalAction?.interactionKey && approvingPiApprovalAction?.id === interactionId))
       )
         return;
       useWebStore
         .getState()
         .markInboxInteractionDeferred(
-          inboxInteractionKey(
+          kind === "pi-approval" ? inboxInteractionKey(
             kind,
             deviceId,
             interactionId,
             new URLSearchParams(location.search).get("projectPath") || "",
             new URLSearchParams(location.search).get("sessionId") || "",
-          ),
+          ) : "",
         );
       if (isTrustedReturnTo(routeState?.returnTo)) {
         navigate(
@@ -2169,8 +1840,6 @@ export function App() {
     : "Code Mirror";
 
   const consoleHeaderProps = buildConsoleHeaderProps({
-    answeringQuestionId,
-    approvingPermissionAction,
     approvingPiApprovalAction,
     currentUser,
     desktopPermission: notificationPermission,
@@ -2189,18 +1858,14 @@ export function App() {
     onManageSharedSession: openSessionResourceShare,
     onOpenSharedProject: openSharedProject,
     onOpenSharedSession: openSharedSession,
-    onRejectQuestion: rejectQuestion,
     onRequestNotifications: requestNotifications,
-    onRespondPermission: respondToPermission,
     onRespondPiApproval: respondToPiApproval,
-    onRespondQuestion: respondToQuestion,
     onSettings: () => setSettingsModalOpen(true),
     onMobileBack: onMobileBackHandler,
     mobile: Boolean(isMobileConsole),
     mobileBackVisible: !!backRoute,
     mobileTitle,
     pendingInteractionCount,
-    permissions: devicePendingPermissions,
     piApprovals: devicePendingPiApprovals,
     canRespondPiApproval: (approval) => resolveInboxOperability({
       selectedDeviceId,
@@ -2215,8 +1880,7 @@ export function App() {
       (entry) => entry.item.deviceId === selectedDeviceId,
     ),
     projectResources,
-    questions: devicePendingQuestions,
-    opencodeProjects: derived.visibleProjects,
+    projects: derived.visibleProjects,
     sessionProjectIndex,
     sessionTitles: sessionTitleIndex,
     ownedProjects: derived.ownedProjectsForNavbar,
@@ -2227,22 +1891,13 @@ export function App() {
 
   const inboxProps = {
     count: pendingInteractionCount,
-    questions: devicePendingQuestions,
-    permissions: devicePendingPermissions,
     piApprovals: devicePendingPiApprovals,
     inboxHistory: inboxHistory.filter(
       (entry) => entry.item.deviceId === selectedDeviceId,
     ),
-    projectResources,
-    answeringQuestionId,
-    approvingPermissionAction,
     approvingPiApprovalAction,
-    opencodeProjects: derived.visibleProjects,
     sessionProjectIndex,
     sessionTitles: sessionTitleIndex,
-    onRespondQuestion: respondToQuestion,
-    onRejectQuestion: rejectQuestion,
-    onRespondPermission: respondToPermission,
     onRespondPiApproval: respondToPiApproval,
     canRespondPiApproval: (approval: PendingPiApproval) => resolveInboxOperability({
       selectedDeviceId,
@@ -2284,9 +1939,6 @@ export function App() {
     inboxProps,
     sharedProps,
     notificationProps,
-    registerSubAgentMessageListener,
-    refreshPendingPermissions,
-    refreshPendingQuestions,
     refreshPiApprovals,
     selectedDeviceId,
     selectedProjectId: selectedProject?.id || canonicalProjectId,
@@ -2341,17 +1993,10 @@ export function App() {
               return (
                 <InboxInteractionModal
                   interaction={active}
-                  answeringQuestionId={answeringQuestionId}
-                  approvingPermissionAction={approvingPermissionAction}
                   approvingPiApprovalAction={approvingPiApprovalAction}
-                  projectResources={projectResources}
-                  opencodeProjects={derived.visibleProjects}
                   sessionProjectIndex={sessionProjectIndex}
                   sessionTitles={sessionTitleIndex}
                   pendingQueueCount={inboxPresentation.next.length}
-                  onRespondQuestion={respondToQuestion}
-                  onRejectQuestion={rejectQuestion}
-                  onRespondPermission={respondToPermission}
                   onRespondPiApproval={respondToPiApproval}
                   onLater={() => {
                     if (inboxPresentation.active)
@@ -2360,12 +2005,8 @@ export function App() {
                       );
                   }}
                   dismissDisabled={Boolean(
-                    (inboxPresentation.active?.kind === "question" &&
-                      interactionBusyKeyMatches(answeringQuestionId, "question", inboxPresentation.active.item)) ||
-                    (inboxPresentation.active?.kind === "permission" &&
-                      interactionBusyKeyMatches(approvingPermissionAction?.interactionKey || approvingPermissionAction?.id, "permission", inboxPresentation.active.item)) ||
-                    (inboxPresentation.active?.kind === "pi-approval" &&
-                      interactionBusyKeyMatches(approvingPiApprovalAction?.interactionKey || approvingPiApprovalAction?.id, "pi-approval", inboxPresentation.active.item)),
+                    inboxPresentation.active?.kind === "pi-approval" &&
+                      interactionBusyKeyMatches(approvingPiApprovalAction?.interactionKey || approvingPiApprovalAction?.id, "pi-approval", inboxPresentation.active.item),
                   )}
                 />
               );
@@ -2393,10 +2034,9 @@ function buildProjectStatusByPath(
   deviceId: string,
   runtimeStatuses: Record<
     string,
-    Record<string, import("./useOpencodeEvents").SessionStatusType>
+    Record<string, import("./sessionStatus").SessionStatusType>
   >,
-  pendingPermissions: import("./store").PendingPermission[],
-  pendingQuestions: import("./store").PendingQuestion[],
+  pendingPiApprovals: import("./store").PendingPiApproval[],
   runtimeStatusVisible: boolean,
   piRuntimeStatusVisible: boolean,
 ): Record<string, ProjectCardStatus> {
@@ -2406,8 +2046,7 @@ function buildProjectStatusByPath(
       deviceId,
       projectPath: project.worktree,
       runtimeStatuses,
-      pendingPermissions,
-      pendingQuestions,
+      pendingPiApprovals,
       runtimeStatusVisible: runtimeStatusVisible
         || (piRuntimeStatusVisible && isPiProjectWorkspaceKey(project.worktree)),
     });

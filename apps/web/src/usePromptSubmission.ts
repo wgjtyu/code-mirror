@@ -1,35 +1,27 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef } from "react";
-import { FilePartInput, Session, isValidPiSessionId, logFrontend, opencode, promptPiChat, uploadAttachments } from "./api";
+import { Session, isValidPiSessionId, logFrontend, promptPiChat } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage } from "./appHelpers";
 import { isSendShortcutEvent } from "./modelUtils";
 import { acceptPiPromptSubmission, beginPiPromptSubmission, endPiPromptSubmission, settlePiPromptSubmission } from "./piPromptTracking";
 import { fetchPiChatHistoryDelta } from "./piChatCache";
-import { type AttachmentDraftIdentity, PromptAgent, type SelectedModel, type SendShortcut, useWebStore } from "./store";
-
-type AttachmentTarget = AttachmentDraftIdentity & { token: string };
+import { type SendShortcut, useWebStore } from "./store";
 
 export type UsePromptSubmissionOptions = {
   activeDirectory: string;
   addPendingTaskSession: (sessionID: string, task: { title?: string; projectPath?: string; deviceId?: string }) => void;
   markPendingSessionActivity: (sessionID: string) => void;
   notifyTaskCompleted: (sessionID: string) => void;
-  attachmentsReady: boolean;
   blurPromptInput?: () => void;
   busyAction: BusyAction | null;
   clearPromptDraft: (sessionID: string) => void;
-  clearPromptAttachments?: (target: AttachmentTarget) => Promise<boolean>;
-  currentPromptAgent: PromptAgent;
   isMobileConsole: boolean;
   projectPathInput: string;
   prompt: string;
-  promptAttachments: File[];
-  promptAttachmentToken: string;
   piModelChangePending?: boolean;
   resolveSessionTitle: (sessionID: string) => string;
   scrollMessagesToEnd: () => void;
   selectedDeviceId: string;
-  selectedPromptModel?: SelectedModel;
   selectedSession?: Session;
   selectedSessionId: string;
   selectedSessionViewOnly: boolean;
@@ -39,7 +31,6 @@ export type UsePromptSubmissionOptions = {
   setPromptDraft: (sessionID: string, draft: string) => void;
   setPromptWithoutSession: (draft: string | ((current: string) => string)) => void;
   setSessionStatus: (status: "unknown" | "idle" | "busy" | "retry" | "attention") => void;
-  refreshActiveProjectSessions?: (deviceId: string, directory: string) => Promise<void>;
   currentUserId: string;
 };
 
@@ -48,22 +39,16 @@ export function usePromptSubmission({
   addPendingTaskSession,
   markPendingSessionActivity,
   notifyTaskCompleted,
-  attachmentsReady,
   blurPromptInput,
   busyAction,
   clearPromptDraft,
-  clearPromptAttachments,
-  currentPromptAgent,
   isMobileConsole,
   projectPathInput,
   prompt,
-  promptAttachments,
-  promptAttachmentToken,
   piModelChangePending = false,
   resolveSessionTitle,
   scrollMessagesToEnd,
   selectedDeviceId,
-  selectedPromptModel,
   selectedSession,
   selectedSessionId,
   selectedSessionViewOnly,
@@ -73,7 +58,6 @@ export function usePromptSubmission({
   setPromptDraft,
   setPromptWithoutSession,
   setSessionStatus,
-  refreshActiveProjectSessions,
   currentUserId,
 }: UsePromptSubmissionOptions) {
   const currentUserIdRef = useRef(currentUserId);
@@ -142,11 +126,11 @@ export function usePromptSubmission({
   async function submitPrompt() {
     const currentPrompt = promptValueRef.current;
     const piSession = isValidPiSessionId(selectedSessionId);
-    if (!piSession && !attachmentsReady) return;
+    if (!piSession) return;
     if (!selectedDeviceId || !selectedSessionId) return;
-    if (piSession ? !currentPrompt.trim() : !currentPrompt.trim() && promptAttachments.length === 0) return;
+    if (!currentPrompt.trim()) return;
     if (selectedSessionViewOnly) return;
-    if (piSession && piModelChangePending) return;
+    if (piModelChangePending) return;
     if (piSession) {
       const store = useWebStore.getState();
       if (store.pendingTaskSessions[selectedSessionId] || store.pendingTaskSessionIds.includes(selectedSessionId)) return;
@@ -168,13 +152,6 @@ export function usePromptSubmission({
     const requestRawDraft = currentPrompt;
     const requestRevision = promptRevisionBySessionRef.current.get(requestSessionId) || 0;
     const requestText = currentPrompt.trim();
-    const requestFiles = piSession ? [] : promptAttachments.slice();
-    const requestAttachmentTarget: AttachmentTarget = {
-      ownerUserId: requestUserId,
-      deviceId: requestDeviceId,
-      sessionId: requestSessionId,
-      token: promptAttachmentToken,
-    };
     const identityIsCurrent = () => currentUserIdRef.current === requestUserId
       && useWebStore.getState().selectedDeviceId === requestDeviceId
       && useWebStore.getState().selectedSessionId === requestSessionId;
@@ -242,80 +219,6 @@ export function usePromptSubmission({
         }
         return;
       }
-      let fileParts: FilePartInput[] = [];
-      if (requestFiles.length > 0) {
-        const upload = await uploadAttachments(requestDeviceId, {
-          sessionId: requestSessionId,
-          projectPath: requestDirectory,
-          files: requestFiles,
-        });
-        fileParts = upload.attachments || [];
-      }
-      if (currentUserIdRef.current !== requestUserId) {
-        return;
-      }
-      const parts: Array<{ type: "text"; text: string } | FilePartInput> = [
-        { type: "text", text: requestText || "Please inspect the attached image." },
-        ...fileParts,
-      ];
-      await opencode(requestDeviceId, {
-        method: "POST",
-        path: `/session/${requestSessionId}/prompt_async`,
-        projectPath: requestDirectory,
-        body: { agent: currentPromptAgent, model: selectedPromptModel, parts },
-      });
-      if (currentUserIdRef.current !== requestUserId) {
-        return;
-      }
-      if (refreshActiveProjectSessions && requestDirectory && projectRefreshApplicable()) {
-        void refreshActiveProjectSessions(requestDeviceId, requestDirectory).catch((err) => {
-          void logFrontend("warn", "prompt active project catalog refresh failed", { deviceId: requestDeviceId, directory: requestDirectory, message: errorMessage(err) });
-        });
-        const timer = window.setTimeout(() => {
-          delayedRefreshTimersRef.current = delayedRefreshTimersRef.current.filter((item) => item !== timer);
-          const current = useWebStore.getState();
-          if (currentUserIdRef.current === requestUserId && current.selectedDeviceId === requestDeviceId && current.activeProjectPath === requestDirectory) {
-            void refreshActiveProjectSessions(requestDeviceId, requestDirectory).catch((err) => {
-              void logFrontend("warn", "prompt delayed catalog refresh failed", { deviceId: requestDeviceId, directory: requestDirectory, message: errorMessage(err) });
-            });
-          }
-        }, 500);
-        delayedRefreshTimersRef.current.push(timer);
-      }
-      markTaskPending();
-      const isStillSelectedForSessionA =
-        useWebStore.getState().selectedDeviceId === requestDeviceId
-        && useWebStore.getState().selectedSessionId === requestSessionId;
-      // Clear A's text draft using the per-session revision + raw-value guard so
-      // it works regardless of whether the user is still on A or has already
-      // navigated to B. This is the "A finishes and clears only A" path.
-      const currentRevision = promptRevisionBySessionRef.current.get(requestSessionId) || 0;
-      const currentDraftForSession = useWebStore.getState().promptDraftBySessionId[requestSessionId];
-      if (
-        currentRevision === requestRevision
-        && (currentDraftForSession || "") === requestRawDraft
-      ) {
-        clearPromptDraft(requestSessionId);
-      }
-      // UI-facing scroll + session-status updates are guarded to current A only:
-      // switching to B while A is in flight must not scroll B or mark B busy.
-      if (isStillSelectedForSessionA) {
-        scrollMessagesToEnd();
-        setSessionStatus("busy");
-      }
-      if (clearPromptAttachments && requestFiles.length > 0 && requestAttachmentTarget.token) {
-        const cleared = await clearPromptAttachments(requestAttachmentTarget);
-        if (!cleared) {
-          if (identityIsCurrent()) {
-            setError("Could not clear saved attachments after send");
-          } else {
-            void logFrontend("warn", "stale attachment cleanup failed after identity change", {
-              deviceId: requestDeviceId,
-              sessionId: requestSessionId,
-            });
-          }
-        }
-      }
     } catch (err) {
       if (identityIsCurrent()) {
         setError(errorMessage(err));
@@ -347,7 +250,7 @@ export function usePromptSubmission({
     if (!isSendShortcutEvent(event, shortcut)) return;
     event.preventDefault();
     if (selectedSessionViewOnly) return;
-    if (!isValidPiSessionId(selectedSessionId) && !attachmentsReady) return;
+    if (!isValidPiSessionId(selectedSessionId)) return;
     void submitPrompt();
   }
 

@@ -59,8 +59,7 @@ export function RecentDeviceSessionsPanel({
   const runtimeStatusByProjectKey = useWebStore(
     (state) => state.sessionRuntimeStatusByProjectKey,
   );
-  const pendingPermissions = useWebStore((state) => state.pendingPermissions);
-  const pendingQuestions = useWebStore((state) => state.pendingQuestions);
+  const pendingPiApprovals = useWebStore((state) => state.pendingPiApprovals);
   const [cached, setCached] = useState<Record<string, MessageBundle[]>>({});
   const scopedDeviceIds = allDevices
     ? devices.map((device) => device.id)
@@ -174,8 +173,7 @@ export function RecentDeviceSessionsPanel({
                     sessionDeviceId,
                     session.id,
                     projectPath,
-                    pendingPermissions,
-                    pendingQuestions,
+                    pendingPiApprovals,
                   )
                 : 0;
               const hasExplicitStatus =

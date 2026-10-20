@@ -17,11 +17,11 @@ import {
 } from "@mantine/core";
 import { IconPlus, IconRefresh, IconShare3 } from "@tabler/icons-react";
 import { Device, ResourceAccessRole, Session, logFrontend } from "./api";
-import { PendingPermission, PendingQuestion } from "./store";
+import { PendingPiApproval } from "./store";
 import { pendingCountForDeviceSession } from "./pending";
 import { getSessionCardStatus } from "./sessionCardStatus";
 import { SessionStatusBadge } from "./SessionStatusBadge";
-import { SessionStatusType } from "./useOpencodeEvents";
+import { SessionStatusType } from "./sessionStatus";
 import { canOperate, canShare } from "./accessRoles";
 import {
   SessionActivity,
@@ -36,8 +36,7 @@ type MobileSessionListProps = {
   activeDirectory: string;
   canCreateSession?: boolean;
   createSessionBusy?: boolean;
-  devicePendingPermissions: PendingPermission[];
-  devicePendingQuestions: PendingQuestion[];
+  devicePendingPiApprovals: PendingPiApproval[];
   hasOlderSessions?: boolean;
   incompleteActive?: boolean;
   archivedCount?: number;
@@ -77,8 +76,7 @@ export function MobileSessionList({
   activeDirectory,
   canCreateSession = false,
   createSessionBusy = false,
-  devicePendingPermissions,
-  devicePendingQuestions,
+  devicePendingPiApprovals,
   hasOlderSessions = false,
   incompleteActive = false,
   archivedCount = 0,
@@ -352,8 +350,7 @@ export function MobileSessionList({
                 selectedDevice?.id || "",
                 session.id,
                 activeDirectory,
-                devicePendingPermissions,
-                devicePendingQuestions,
+                devicePendingPiApprovals,
               );
               const status = getSessionCardStatus({
                 pendingCount: sessionPendingCount,

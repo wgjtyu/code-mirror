@@ -4,9 +4,9 @@ import { ActionIcon, AppShell, Box, Button, FloatingIndicator, Group, Menu, Swit
 import { deviceListDevicesPath, deviceListPath, isDeviceListDevicesSearch, recentSessionsPath, projectListPath, parseRoute } from "./routes";
 import { useDisclosure } from "@mantine/hooks";
 import { IconArrowLeft, IconBell, IconLayoutDashboard, IconLock, IconLogout, IconMenu2, IconSettings } from "@tabler/icons-react";
-import { CurrentUser, OpencodeProject, ProjectResource, SessionResource, type PiApprovalDecision } from "./api";
-import { InboxHistoryItem, NotificationHistoryItem, PendingPermission, PendingPiApproval, PendingQuestion, SessionProjectInfo } from "./store";
-import { ApprovingPermissionAction, NavbarInboxPopover, PermissionResponse } from "./NavbarInbox";
+import { CurrentUser, DeviceProject, ProjectResource, SessionResource, type PiApprovalDecision } from "./api";
+import { InboxHistoryItem, NotificationHistoryItem, PendingPiApproval, SessionProjectInfo } from "./store";
+import { NavbarInboxPopover } from "./NavbarInbox";
 import { InboxHistoryApprovalDialog, InboxManualApprovalDialog } from "./InboxInteractionModal";
 import type { InboxInteraction } from "./inboxPresentation";
 import type { ApprovingPiApprovalAction } from "./usePiApprovalResponses";
@@ -17,8 +17,6 @@ import { BrowserNotificationPermission } from "./useNotifications";
 import { ServerChanController } from "./useServerChan";
 
 export function ConsoleHeader({
-  answeringQuestionId,
-  approvingPermissionAction,
   approvingPiApprovalAction,
   currentUser,
   desktopPermission,
@@ -29,27 +27,22 @@ export function ConsoleHeader({
   onLogout,
   onOpenNotifications,
   onOpenNotification,
-  onRejectQuestion,
   onRequestNotifications,
   onOpenSharedProject,
   onOpenSharedSession,
   onManageSharedProject,
   onManageSharedSession,
-  onRespondPermission,
   onRespondPiApproval,
-  onRespondQuestion,
   onSettings,
   onMobileBack,
   mobileBackVisible = false,
   mobileTitle = "Code Mirror",
   mobile = false,
   pendingInteractionCount,
-  permissions,
   piApprovals,
   canRespondPiApproval,
   projectResources,
-  questions,
-  opencodeProjects,
+  projects,
   sessionProjectIndex,
   sessionTitles,
   notificationDisplayContext,
@@ -62,8 +55,6 @@ export function ConsoleHeader({
   notificationUnreadCount,
   serverChan,
 }: {
-  answeringQuestionId: string;
-  approvingPermissionAction: ApprovingPermissionAction;
   approvingPiApprovalAction?: ApprovingPiApprovalAction;
   currentUser: CurrentUser | null;
   desktopPermission: BrowserNotificationPermission;
@@ -78,23 +69,18 @@ export function ConsoleHeader({
   onManageSharedSession: (session: SessionResource) => void;
   onOpenSharedProject: (project: ProjectResource) => void;
   onOpenSharedSession: (session: SessionResource) => void;
-  onRejectQuestion: (question: PendingQuestion) => void;
   onRequestNotifications: () => void;
-  onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
   onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
-  onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
   onSettings: () => void;
   onMobileBack?: () => void;
   mobileBackVisible?: boolean;
   mobileTitle?: string;
   mobile?: boolean;
   pendingInteractionCount: number;
-  permissions: PendingPermission[];
   piApprovals?: PendingPiApproval[];
   canRespondPiApproval?: (approval: PendingPiApproval) => boolean;
   projectResources: ProjectResource[];
-  questions: PendingQuestion[];
-  opencodeProjects: OpencodeProject[];
+  projects: DeviceProject[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   sessionTitles?: Record<string, string>;
     // 通知列表按条目类型现场拼装所需的结构化数据。
@@ -120,20 +106,13 @@ export function ConsoleHeader({
 
   const inboxProps = {
     count: pendingInteractionCount,
-    questions,
-    permissions,
-    piApprovals,
+        piApprovals,
     inboxHistory,
     projectResources,
-    answeringQuestionId,
-    approvingPermissionAction,
-    approvingPiApprovalAction,
-    opencodeProjects,
+        approvingPiApprovalAction,
+    projects,
     sessionProjectIndex,
     sessionTitles,
-    onRespondQuestion: onRespondQuestion,
-    onRejectQuestion: onRejectQuestion,
-    onRespondPermission: onRespondPermission,
     onRespondPiApproval,
     canRespondPiApproval,
     onOpenInteraction: setOpenInboxInteraction,

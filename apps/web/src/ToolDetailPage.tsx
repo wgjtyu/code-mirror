@@ -4,7 +4,6 @@ import { StandalonePage } from "./StandalonePage";
 import { useWebStore } from "./store";
 import { collectSessionMessages, extractToolDetail, findMessagePart } from "./messagePartLookup";
 import { useConsoleContext } from "./ConsoleContext";
-import { MessageBlobViewer } from "./MessageBlobViewer";
 import { ToolDetailContent } from "./ToolDetailContent";
 
 export function ToolDetailPage() {
@@ -37,7 +36,6 @@ export function ToolDetailPage() {
   return (
     <StandalonePage title={detail.title}>
         <ToolDetailContent key={`${selectedDeviceId}:${sessionId}:${messageId}:${partId}`} input={detail.input} output={detail.output} status={detail.status} tool={detail.tool}>
-            <MessageBlobViewer metadata={detail.blobSource} location={{ deviceId: selectedDeviceId, projectPath, sessionId, messageId, partId }} rootLabel="" />
         </ToolDetailContent>
     </StandalonePage>
   );

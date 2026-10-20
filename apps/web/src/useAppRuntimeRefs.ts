@@ -11,7 +11,7 @@ type UseAppRuntimeRefsOptions = {
 export function useAppRuntimeRefs({ activeDirectory, selectedDeviceId, selectedSessionId, sessions }: UseAppRuntimeRefsOptions) {
   const selectedDeviceIdRef = useRef(selectedDeviceId);
   const activeDirectoryRef = useRef(activeDirectory);
-  const activeOpencodeProjectIdRef = useRef("");
+  const activeDeviceProjectIdRef = useRef("");
   const selectedSessionIdRef = useRef(selectedSessionId);
   const visibleSessionKeysRef = useRef<Set<string>>(new Set());
   const sessionsRef = useRef<Session[]>([]);
@@ -35,7 +35,7 @@ export function useAppRuntimeRefs({ activeDirectory, selectedDeviceId, selectedS
 
   return {
     activeDirectoryRef,
-    activeOpencodeProjectIdRef,
+    activeDeviceProjectIdRef,
     handleVisibleSessionKeysChange,
     pendingTaskSessionsRef,
     projectResourcesRef,

@@ -5,7 +5,7 @@ import { accessRoleCounts, compactIDs, resourceOnlySessions } from "./resourceMe
 
 type UseMessageDiagnosticsOptions = {
   activeDirectory: string;
-  activeOpencodeProjectId: string;
+  activeDeviceProjectId: string;
   auth: string;
   messages: MessageBundle[];
   projectPathInput: string;
@@ -22,7 +22,7 @@ type UseMessageDiagnosticsOptions = {
 
 export function useMessageDiagnostics({
   activeDirectory,
-  activeOpencodeProjectId,
+  activeDeviceProjectId,
   auth,
   messages,
   projectPathInput,
@@ -60,7 +60,7 @@ export function useMessageDiagnostics({
   const sessionMergeDebug = {
     selectedDeviceID: selectedDeviceId,
     activeDirectory,
-    activeOpencodeProjectId,
+    activeDeviceProjectId,
     rawSessionIDs: compactIDs(sessions.map((session) => session.id)),
     rawSessionFirstIDs: compactIDs(sessions.slice(0, 5).map((session) => session.id)),
     rawSessionLastIDs: compactIDs(sessions.slice(-5).map((session) => session.id)),

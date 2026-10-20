@@ -1,18 +1,18 @@
-import { isValidPiSessionId, OpencodeProject, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
+import { isValidPiSessionId, DeviceProject, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
 import { normalizeTimestamp, sessionActivityTime } from "./sessionActivity";
 
-export function mergeProjectResources(projects: OpencodeProject[], resources: ProjectResource[], selectedDeviceId: string) {
-  const merged = new Map<string, OpencodeProject>();
+export function mergeProjectResources(projects: DeviceProject[], resources: ProjectResource[], selectedDeviceId: string) {
+  const merged = new Map<string, DeviceProject>();
   for (const project of projects) {
     if (!project.worktree) continue;
     merged.set(project.worktree, project);
   }
-  const resourceOnlyProjects: OpencodeProject[] = [];
+  const resourceOnlyProjects: DeviceProject[] = [];
   for (const resource of resources) {
     if (resource.deviceId !== selectedDeviceId || !resource.directory || merged.has(resource.directory)) continue;
     const lastSessionTime = Date.parse(resource.lastSessionAt || "") || 0;
     resourceOnlyProjects.push({
-      id: resource.opencodeProjectId || resource.id,
+      id: resource.id,
       worktree: resource.directory,
       vcs: resource.vcs,
       lastActivityAt: resource.lastSessionAt,
@@ -26,21 +26,21 @@ export function mergeProjectResources(projects: OpencodeProject[], resources: Pr
   return [...merged.values(), ...resourceOnlyProjects];
 }
 
-export function projectActivityTime(project: OpencodeProject) {
+export function projectActivityTime(project: DeviceProject) {
   return Date.parse(project.lastActivityAt || "")
     || project.lastActivityTime
-    || opencodeProjectTime(project)
+    || projectInitializedTime(project)
     || 0;
 }
 
-export function sortProjectsByActivity(projects: OpencodeProject[]) {
+export function sortProjectsByActivity(projects: DeviceProject[]) {
   return [...projects].sort((left, right) => (
     projectActivityTime(right) - projectActivityTime(left)
       || left.worktree.localeCompare(right.worktree)
   ));
 }
 
-export function activeProjectOpencodeID(projects: OpencodeProject[], activeDirectory: string) {
+export function activeDeviceProjectID(projects: DeviceProject[], activeDirectory: string) {
   if (!activeDirectory) return "";
   return projects.find((project) => project.worktree === activeDirectory)?.id || "";
 }
@@ -66,11 +66,11 @@ export function accessRoleCounts(resources: SessionResource[]) {
   }, {});
 }
 
-export function mergeSessionResources(sessions: Session[], resources: SessionResource[], selectedDeviceId: string, activeOpencodeProjectId: string) {
+export function mergeSessionResources(sessions: Session[], resources: SessionResource[], selectedDeviceId: string, activeDeviceProjectId: string) {
   const resourcesBySessionId = new Map<string, SessionResource>();
   for (const resource of resources) {
     if (resource.deviceId !== selectedDeviceId || !resource.id) continue;
-    if (!activeOpencodeProjectId || (resource.opencodeProjectId !== activeOpencodeProjectId && resource.projectId !== activeOpencodeProjectId)) continue;
+    if (!activeDeviceProjectId || resource.projectId !== activeDeviceProjectId) continue;
     resourcesBySessionId.set(resource.id, resource);
   }
   const merged = sessions
@@ -138,7 +138,7 @@ export function isSharedAccessRole(role: ResourceAccessRole | undefined) {
   return role === "viewer" || role === "operator";
 }
 
-function opencodeProjectTime(project: OpencodeProject) {
+function projectInitializedTime(project: DeviceProject) {
   return project.time?.initialized || project.time?.created || 0;
 }
 

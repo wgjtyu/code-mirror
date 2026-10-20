@@ -6,7 +6,7 @@ import {
   logFrontend,
   MessageBundle,
   ModelLimits,
-  OpencodeProject,
+  DeviceProject,
   PiApproval,
   PiApprovalDecision,
   PiContextUsage,
@@ -40,7 +40,7 @@ import {
 } from "./messageCacheDb";
 import { canonicalMessageOrder } from "./messageReducers";
 import { displaySessions } from "./sessionFilters";
-import { SessionStatusType } from "./useOpencodeEvents";
+import { SessionStatusType } from "./sessionStatus";
 import { interactionCompositeKeyForItem, parseInteractionCompositeKey, type InteractionKind } from "./interactionIdentity";
 import {
   clearAllPromptAttachmentDrafts,
@@ -60,52 +60,10 @@ export type PrintFontPreset =
   "system" | "serif" | "mono" | "chinese-sans" | "chinese-serif" | "custom";
 export type PrintLayout = "portrait" | "landscape-two-column";
 
-export type PendingPermission = {
-  id: string;
-  deviceId: string;
-  projectID?: string;
-  projectPath: string;
-  sessionID: string;
-  messageID?: string;
-  callID?: string;
-  type?: string;
-  title: string;
-  pattern?: string | string[];
-  metadata?: Record<string, unknown>;
-  createdAt: number;
-};
-
 export type PendingPiApproval = PiApproval & {
   deviceId: string;
   projectID?: string;
   projectPath: string;
-};
-
-export type QuestionOption = {
-  label: string;
-  description: string;
-};
-
-export type PendingQuestionInfo = {
-  question: string;
-  header: string;
-  options: QuestionOption[];
-  multiple?: boolean;
-  custom?: boolean;
-};
-
-export type PendingQuestion = {
-  id: string;
-  deviceId: string;
-  projectID?: string;
-  projectPath: string;
-  sessionID: string;
-  questions: PendingQuestionInfo[];
-  tool?: {
-    messageID?: string;
-    callID?: string;
-  };
-  createdAt: number;
 };
 
 export type PiApprovalHistorySummary = {
@@ -115,21 +73,6 @@ export type PiApprovalHistorySummary = {
 };
 
 export type InboxHistoryItem =
-  | {
-      id: string;
-      kind: "permission";
-      item: PendingPermission;
-      response: "once" | "always" | "reject";
-      respondedAt: number;
-    }
-  | {
-      id: string;
-      kind: "question";
-      item: PendingQuestion;
-      answers?: string[][];
-      rejected?: boolean;
-      respondedAt: number;
-    }
   | {
       id: string;
       kind: "pi-approval";
@@ -198,7 +141,7 @@ type WebState = {
   selectedSessionIdByProjectKey: Record<string, string>;
   hasOlderSessionsByProjectKey: Record<string, boolean>;
   sessionProjectIndex: Record<string, SessionProjectInfo>;
-  projectsByDeviceId: Record<string, OpencodeProject[]>;
+  projectsByDeviceId: Record<string, DeviceProject[]>;
   sessionRuntimeStatusByProjectKey: Record<
     string,
     Record<string, SessionStatusType>
@@ -239,11 +182,9 @@ type WebState = {
   recentIdleSessions: Record<string, RecentIdleSession>;
   notificationHistory: NotificationHistoryItem[];
   notificationUnreadCount: number;
-  pendingPermissions: PendingPermission[];
   pendingPiApprovals: PendingPiApproval[];
   piApprovalCursors: Record<string, PiApprovalCursorState>;
   piApprovalRetiredEpochs: Record<string, string[]>;
-  pendingQuestions: PendingQuestion[];
   inboxHistory: InboxHistoryItem[];
   deferredInboxKeys: string[];
   observedSessionActivityByKey: Record<string, number>;
@@ -270,7 +211,7 @@ type WebState = {
     fallbackProjectPath?: string,
     deviceId?: string,
   ) => void;
-  setDeviceProjects: (deviceId: string, projects: OpencodeProject[]) => void;
+  setDeviceProjects: (deviceId: string, projects: DeviceProject[]) => void;
   reorderDeviceProjects: (
     deviceId: string,
     orderedProjectKeys: string[],
@@ -345,25 +286,12 @@ type WebState = {
   removeNotificationHistory: (notificationID: string) => void;
   clearNotificationHistory: () => void;
   markNotificationsRead: () => void;
-  upsertPendingPermission: (permission: PendingPermission) => void;
-  removePendingPermission: (permissionID: string, deviceId: string, projectPath?: string, sessionId?: string) => void;
   upsertPendingPiApproval: (approval: PendingPiApproval) => void;
   removePendingPiApproval: (approvalID: string, deviceId: string, projectPath?: string, sessionId?: string) => void;
   replacePendingPiApprovals: (deviceId: string, sessionId: string, approvals: PendingPiApproval[], cursor?: PiApprovalCursorState, expectedCursor?: PiApprovalCursorState | null) => boolean;
-  upsertPendingQuestion: (question: PendingQuestion) => void;
-  removePendingQuestion: (questionID: string, deviceId: string, projectPath?: string, sessionId?: string) => void;
-  recordInboxPermissionResponse: (
-    permission: PendingPermission,
-    response: "once" | "always" | "reject",
-  ) => void;
   recordInboxPiApprovalResponse: (
     approval: PendingPiApproval,
     response: PiApprovalDecision,
-  ) => void;
-  recordInboxQuestionResponse: (
-    question: PendingQuestion,
-    answers: string[][],
-    rejected?: boolean,
   ) => void;
   markInboxInteractionDeferred: (key: string) => void;
   reconcileDeferredInboxKeys: (activeKeys: string[]) => void;
@@ -492,11 +420,9 @@ export const useWebStore = create<WebState>()(
       recentIdleSessions: {},
       notificationHistory: [],
       notificationUnreadCount: 0,
-      pendingPermissions: [],
       pendingPiApprovals: [],
       piApprovalCursors: {},
       piApprovalRetiredEpochs: {},
-      pendingQuestions: [],
       inboxHistory: [],
   deferredInboxKeys: [],
   observedSessionActivityByKey: {},
@@ -643,7 +569,7 @@ export const useWebStore = create<WebState>()(
               delete mainSessionIDsByProjectKey[key];
             }
           }
-          const storedProjects: OpencodeProject[] = [];
+          const storedProjects: DeviceProject[] = [];
           for (const project of nextProjects) {
             const { sessionStatuses, mainSessionIDs, ...projectRest } = project;
             const projectKey = `${deviceId}:${project.worktree}`;
@@ -657,7 +583,7 @@ export const useWebStore = create<WebState>()(
                 (id) => typeof id === "string" && Boolean(id),
               );
             }
-            storedProjects.push(projectRest as OpencodeProject);
+            storedProjects.push(projectRest as DeviceProject);
           }
           return {
             projectsByDeviceId: {
@@ -674,7 +600,7 @@ export const useWebStore = create<WebState>()(
           const currentProjects = state.projectsByDeviceId[deviceId];
           if (!currentProjects) return state;
           const remainingProjects = [...currentProjects];
-          const orderedProjects: OpencodeProject[] = [];
+          const orderedProjects: DeviceProject[] = [];
           for (const key of safeArray(orderedProjectKeys)) {
             const index = remainingProjects.findIndex(
               (project) => (project.id || project.worktree) === key,
@@ -1127,40 +1053,6 @@ export const useWebStore = create<WebState>()(
       clearNotificationHistory: () =>
         set({ notificationHistory: [], notificationUnreadCount: 0 }),
       markNotificationsRead: () => set({ notificationUnreadCount: 0 }),
-      upsertPendingPermission: (permission) =>
-        set((state) => ({
-          pendingPermissions: upsertPendingInteraction("permission", state.pendingPermissions, permission),
-        })),
-      removePendingPermission: (permissionID, deviceId, projectPath, sessionId) =>
-        set((state) => {
-          const removed = state.pendingPermissions.find(
-            (permission) =>
-              permission.id === permissionID &&
-              permission.deviceId === deviceId &&
-              (!projectPath || permission.projectPath === projectPath) &&
-              (!sessionId || permission.sessionID === sessionId),
-          );
-          const pendingPermissions = state.pendingPermissions.filter(
-            (permission) =>
-              !(
-                permission.id === permissionID &&
-                permission.deviceId === deviceId &&
-                (!projectPath || permission.projectPath === projectPath) &&
-                (!sessionId || permission.sessionID === sessionId)
-              ),
-          );
-          if (!removed) return { pendingPermissions };
-          const staleKey = pendingKey("permission", removed);
-          const legacyKey = legacyPendingKey("permission", removed.deviceId, removed.id);
-          if (!state.deferredInboxKeys.includes(staleKey) && !state.deferredInboxKeys.includes(legacyKey))
-            return { pendingPermissions };
-          return {
-            pendingPermissions,
-            deferredInboxKeys: state.deferredInboxKeys.filter(
-              (key) => key !== staleKey && key !== legacyKey,
-            ),
-          };
-        }),
       upsertPendingPiApproval: (approval) =>
         set((state) => ({
           pendingPiApprovals: upsertPendingInteraction("pi-approval", state.pendingPiApprovals, approval),
@@ -1225,53 +1117,6 @@ export const useWebStore = create<WebState>()(
         });
         return replaced;
       },
-      upsertPendingQuestion: (question) =>
-        set((state) => ({
-          pendingQuestions: upsertPendingInteraction("question", state.pendingQuestions, question),
-        })),
-      removePendingQuestion: (questionID, deviceId, projectPath, sessionId) =>
-        set((state) => {
-          const removed = state.pendingQuestions.find(
-            (question) =>
-              question.id === questionID && question.deviceId === deviceId &&
-              (!projectPath || question.projectPath === projectPath) &&
-              (!sessionId || question.sessionID === sessionId),
-          );
-          const pendingQuestions = state.pendingQuestions.filter(
-            (question) =>
-              !(question.id === questionID && question.deviceId === deviceId &&
-                (!projectPath || question.projectPath === projectPath) &&
-                (!sessionId || question.sessionID === sessionId)),
-          );
-          if (!removed) return { pendingQuestions };
-          const staleKey = pendingKey("question", removed);
-          const legacyKey = legacyPendingKey("question", removed.deviceId, removed.id);
-          if (!state.deferredInboxKeys.includes(staleKey) && !state.deferredInboxKeys.includes(legacyKey))
-            return { pendingQuestions };
-          return {
-            pendingQuestions,
-            deferredInboxKeys: state.deferredInboxKeys.filter(
-              (key) => key !== staleKey && key !== legacyKey,
-            ),
-          };
-        }),
-      recordInboxPermissionResponse: (permission, response) =>
-        set((state) => ({
-          inboxHistory: pruneInboxHistory([
-            {
-              id: pendingKey("permission", permission),
-              kind: "permission",
-              item: permission,
-              response,
-              respondedAt: Date.now(),
-            },
-            ...state.inboxHistory.filter(
-              (item) =>
-                item.id !==
-                pendingKey("permission", permission),
-            ),
-          ]),
-        })),
       recordInboxPiApprovalResponse: (approval, response) =>
         set((state) => {
           const respondedAt = Date.now();
@@ -1295,24 +1140,6 @@ export const useWebStore = create<WebState>()(
             ]),
           };
         }),
-      recordInboxQuestionResponse: (question, answers, rejected = false) =>
-        set((state) => ({
-          inboxHistory: pruneInboxHistory([
-            {
-              id: pendingKey("question", question),
-              kind: "question",
-              item: question,
-              answers,
-              rejected,
-              respondedAt: Date.now(),
-            },
-            ...state.inboxHistory.filter(
-              (item) =>
-                item.id !==
-                pendingKey("question", question),
-            ),
-          ]),
-        })),
       markInboxInteractionDeferred: (key) =>
         set((state) => {
           if (!key || state.deferredInboxKeys.includes(key)) return {};
@@ -1627,12 +1454,10 @@ export const useWebStore = create<WebState>()(
           recentIdleSessions: {},
           notificationHistory: [],
           notificationUnreadCount: 0,
-          pendingPermissions: [],
-          pendingPiApprovals: [],
+              pendingPiApprovals: [],
           piApprovalCursors: {},
           piApprovalRetiredEpochs: {},
-          pendingQuestions: [],
-          inboxHistory: [],
+              inboxHistory: [],
           deferredInboxKeys: [],
           observedSessionActivityByKey: {},
           createdSessionIds: {},
@@ -1783,10 +1608,8 @@ subscribeToIndexedDbPurgeSignals((signal) => {
         pendingTaskSessionIds: [],
         pendingTaskSessions: {},
         recentIdleSessions: {},
-        pendingPermissions: [],
-        pendingPiApprovals: [],
-        pendingQuestions: [],
-        inboxHistory: [],
+          pendingPiApprovals: [],
+          inboxHistory: [],
         deferredInboxKeys: [],
         observedSessionActivityByKey: {},
       };
@@ -1832,7 +1655,7 @@ function upsertPendingInteraction<T extends { id: string; deviceId: string; proj
   );
 }
 
-function pendingKey(kind: InteractionKind, item: PendingPermission | PendingPiApproval | PendingQuestion) {
+function pendingKey(kind: InteractionKind, item: PendingPiApproval) {
   return interactionCompositeKeyForItem(kind, item);
 }
 
@@ -1910,11 +1733,9 @@ async function migratePersistedState(
       state.notificationUnreadCount,
       state.notificationHistory,
     ),
-    pendingPermissions: [],
     pendingPiApprovals: [],
     piApprovalCursors: {},
     piApprovalRetiredEpochs: {},
-    pendingQuestions: [],
     inboxHistory: normalizeInboxHistory(state.inboxHistory),
     deferredInboxKeys: normalizeDeferredInboxKeys(state.deferredInboxKeys),
   };
@@ -1928,14 +1749,10 @@ async function migratePersistedState(
         notificationUnreadCount: 0,
       }
     : withDeviceAssociations;
-  const hasPiCapableDevice = safeArray(state.devices).some(
-    (device) => device.backendKind === "pi" || device.backendKind === "hybrid",
-  );
-  if (version >= 7 || !hasPiCapableDevice) return withCloudNotifications;
+  if (version >= 7) return withCloudNotifications;
 
   // Earlier Pi catalogs persisted raw workspace paths. Drop workspace-bound
   // caches once so those paths cannot survive the public DTO redaction.
-  await clearAllPromptAttachmentDrafts();
   return {
     ...withCloudNotifications,
     projectPath: "",
@@ -1957,8 +1774,6 @@ async function migratePersistedState(
     pendingTaskSessionIds: [],
     pendingTaskSessions: {},
     recentIdleSessions: {},
-    pendingPermissions: [],
-    pendingQuestions: [],
     inboxHistory: [],
     deferredInboxKeys: [],
   };
@@ -2397,31 +2212,6 @@ function normalizeInboxHistory(value: unknown): InboxHistoryItem[] {
     value.flatMap((item): InboxHistoryItem[] => {
       if (!item || typeof item !== "object" || Array.isArray(item)) return [];
       const candidate = item as Partial<InboxHistoryItem>;
-      if (candidate.kind === "permission") {
-        const permission = normalizePendingItems([
-          candidate.item as PendingPermission,
-        ])[0];
-        if (
-          !permission ||
-          (candidate.response !== "once" &&
-            candidate.response !== "always" &&
-            candidate.response !== "reject")
-        )
-          return [];
-        return [
-          {
-            id: pendingKey("permission", permission),
-            kind: "permission",
-            item: permission,
-            response: candidate.response,
-            respondedAt:
-              typeof candidate.respondedAt === "number" &&
-              Number.isFinite(candidate.respondedAt)
-                ? candidate.respondedAt
-                : Date.now(),
-          },
-        ];
-      }
       if (candidate.kind === "pi-approval") {
         const summary = candidate.item as Partial<PiApprovalHistorySummary>;
         if (
@@ -2450,37 +2240,6 @@ function normalizeInboxHistory(value: unknown): InboxHistoryItem[] {
               ? candidate.respondedAt
               : Date.now(),
         }];
-      }
-      if (candidate.kind === "question") {
-        const question = normalizePendingItems([
-          candidate.item as PendingQuestion,
-        ])[0];
-        if (!question) return [];
-        const answers = Array.isArray(candidate.answers)
-          ? candidate.answers
-              .map((answer) =>
-                Array.isArray(answer)
-                  ? answer.filter(
-                      (value): value is string => typeof value === "string",
-                    )
-                  : [],
-              )
-              .filter((answer) => answer.length > 0)
-          : undefined;
-        return [
-          {
-            id: pendingKey("question", question),
-            kind: "question",
-            item: question,
-            answers,
-            rejected: candidate.rejected === true,
-            respondedAt:
-              typeof candidate.respondedAt === "number" &&
-              Number.isFinite(candidate.respondedAt)
-                ? candidate.respondedAt
-                : Date.now(),
-          },
-        ];
       }
       return [];
     }),

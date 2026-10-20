@@ -38,7 +38,7 @@ function deferred<T>() {
 
 function snapshot(revision: number, notifications: any[] = []) { return { revision, unreadCount: notifications.filter((item) => !item.readAt).length, notifications }; }
 function remote(id: string, sourceKey: string, revision: number) { return { id, sourceKey, kind: "info", title: id, message: "", createdAt: "2026-01-01T00:00:00Z", createdRevision: revision }; }
-function approvalRemote(id: string, revision: number) { return { id, sourceKey: `opencode:dev_1:%2Fworkspace%2Fapp:ses_1:permission:${id}`, kind: "warning", title: "opencode needs approval", message: "app: Approve needs approval.", createdAt: "2026-01-01T00:00:00Z", createdRevision: revision }; }
+function approvalRemote(id: string, revision: number) { return { id, sourceKey: `pi:dev_1:pi-approval:${id}`, kind: "warning", title: "Pi needs approval", message: "app: Approve needs approval.", createdAt: "2026-01-01T00:00:00Z", createdRevision: revision }; }
 const userA = { id: "a", username: "a", role: "member" };
 
 afterEach(() => {
@@ -147,8 +147,7 @@ describe("useCloudNotifications", () => {
   });
 
   it("keeps Inbox interaction notifications out of the history and unread count but presents them live", async () => {
-    const question = { id: "q", sourceKey: "opencode:dev_1:%2Fworkspace%2Fapp:ses_1:question:q_1", kind: "info", title: "opencode needs input", message: "app: Choose an option.", createdAt: "2026-01-01T00:00:00Z", createdRevision: 2 };
-    listNotifications.mockResolvedValueOnce(snapshot(1, [remote("task", "task:x", 1)])).mockResolvedValueOnce(snapshot(2, [approvalRemote("per", 2), question]));
+    listNotifications.mockResolvedValueOnce(snapshot(1, [remote("task", "task:x", 1)])).mockResolvedValueOnce(snapshot(2, [approvalRemote("per", 2)]));
     const present = vi.fn();
     renderHook(() => useCloudNotifications({ currentUser: userA, presentRef: { current: present } }));
     await waitFor(() => expect(streams).toHaveLength(1));
@@ -158,8 +157,7 @@ describe("useCloudNotifications", () => {
     await waitFor(() => expect(useWebStore.getState().notificationHistory).toEqual([]));
     expect(useWebStore.getState().notificationUnreadCount).toBe(0);
     const presentedKeys = present.mock.calls.map(([item]) => item.sourceKey);
-    expect(presentedKeys).toContain("opencode:dev_1:%2Fworkspace%2Fapp:ses_1:permission:per");
-    expect(presentedKeys).toContain("opencode:dev_1:%2Fworkspace%2Fapp:ses_1:question:q_1");
+    expect(presentedKeys).toContain("pi:dev_1:pi-approval:per");
   });
 
   it("does not store a locally created interaction notification but still creates it on the server", async () => {
@@ -168,8 +166,8 @@ describe("useCloudNotifications", () => {
     const present = vi.fn();
     const { result } = renderHook(() => useCloudNotifications({ currentUser: userA, presentRef: { current: present } }));
     await waitFor(() => expect(streams).toHaveLength(1));
-    await act(() => result.current.createNotification({ sourceKey: "opencode:dev_1:%2Fworkspace%2Fapp:ses_1:permission:per", kind: "warning", title: "opencode needs approval", message: "app: Approve needs approval." }));
-    await act(() => result.current.createNotification({ sourceKey: "opencode:dev_1:%2Fworkspace%2Fapp:ses_1:question:q_1", kind: "info", title: "opencode needs input", message: "app: Choose an option." }));
+    await act(() => result.current.createNotification({ sourceKey: "pi:dev_1:pi-approval:per", kind: "warning", title: "Pi needs approval", message: "app: Approve needs approval." }));
+    await act(() => result.current.createNotification({ sourceKey: "pi:dev_1:pi-approval:per2", kind: "warning", title: "Pi needs approval", message: "app: Approve needs approval." }));
     expect(createNotification).toHaveBeenCalledTimes(2);
     expect(useWebStore.getState().notificationHistory).toEqual([]);
     expect(useWebStore.getState().notificationUnreadCount).toBe(0);

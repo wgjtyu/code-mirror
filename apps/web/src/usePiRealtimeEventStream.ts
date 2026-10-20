@@ -1,5 +1,5 @@
 import { useEffect, useRef, type MutableRefObject } from "react";
-import { isValidPiSessionId, listPiApprovals, supportsPi, type BackendKind, type PiApprovalEvent } from "./api";
+import { isValidPiSessionId, listPiApprovals, type PiApprovalEvent } from "./api";
 import { subscribePiSessionEvents } from "./piEventStream";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { isDefinitivePiApprovalError } from "./piApprovalErrors";
@@ -15,7 +15,6 @@ type EventCursor = { epoch: string; sequence: number; status?: "busy" | "idle" }
 
 type UsePiRealtimeEventStreamOptions = {
   auth: string;
-  backendKind?: BackendKind;
   selectedDeviceId: string;
   selectedSessionId: string;
   selectedDeviceIdRef: MutableRefObject<string>;
@@ -34,7 +33,6 @@ const REPLAY_MAX_BYTES = 1 << 20;
 
 export function usePiRealtimeEventStream({
   auth,
-  backendKind,
   selectedDeviceId,
   selectedSessionId,
   selectedDeviceIdRef,
@@ -60,7 +58,7 @@ export function usePiRealtimeEventStream({
   notifyTaskCompletedRef.current = notifyTaskCompleted;
 
   useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId || !supportsPi(backendKind) || !isValidPiSessionId(selectedSessionId)) return;
+    if (auth !== "authenticated" || !selectedDeviceId || !isValidPiSessionId(selectedSessionId)) return;
 
     let cancelled = false;
     let cursor: EventCursor | undefined;
@@ -459,5 +457,5 @@ export function usePiRealtimeEventStream({
       invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
       stream();
     };
-  }, [auth, backendKind, currentUserId, selectedDeviceId, selectedSessionId, selectedDeviceIdRef, selectedSessionIdRef, setEventState]);
+  }, [auth, currentUserId, selectedDeviceId, selectedSessionId, selectedDeviceIdRef, selectedSessionIdRef, setEventState]);
 }

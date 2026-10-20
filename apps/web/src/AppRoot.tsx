@@ -12,9 +12,7 @@ const InboxPage = lazy(() => import("./InboxPage").then((module) => ({ default: 
 const InboxInteractionPage = lazy(() => import("./InboxInteractionPage").then((module) => ({ default: module.InboxInteractionPage })));
 const SharesPage = lazy(() => import("./SharesPage").then((module) => ({ default: module.SharesPage })));
 const NotificationsPage = lazy(() => import("./NotificationsPage").then((module) => ({ default: module.NotificationsPage })));
-const SessionTodosPage = lazy(() => import("./SessionTodosPage").then((module) => ({ default: module.SessionTodosPage })));
 const ToolDetailPage = lazy(() => import("./ToolDetailPage").then((module) => ({ default: module.ToolDetailPage })));
-const SubAgentPage = lazy(() => import("./SubAgentPage").then((module) => ({ default: module.SubAgentPage })));
 const ProjectListPage = lazy(() => import("./ProjectListPage").then((module) => ({ default: module.ProjectListPage })));
 const RecentDeviceSessionsPage = lazy(() => import("./RecentDeviceSessionsPage").then((module) => ({ default: module.RecentDeviceSessionsPage })));
 const SessionListPage = lazy(() => import("./SessionListPage").then((module) => ({ default: module.SessionListPage })));
@@ -80,9 +78,7 @@ export function Root() {
               <Route path="devices/:deviceId/recent" element={<Suspense fallback={<RouteLoader label="Loading recent sessions..." />}><RecentDeviceSessionsPage /></Suspense>} />
               <Route path="devices/:deviceId/projects/:projectId/sessions" element={<Suspense fallback={<RouteLoader label="Loading sessions..." />}><SessionListPage /></Suspense>} />
               <Route path="devices/:deviceId/projects/:projectId/sessions/:sessionId" element={<Suspense fallback={<RouteLoader label="Loading messages..." />}><ChatPage /></Suspense>} />
-              <Route path="devices/:deviceId/projects/:projectId/sessions/:sessionId/todos" element={<Suspense fallback={<RouteLoader label="Loading..." />}><SessionTodosPage /></Suspense>} />
               <Route path="devices/:deviceId/projects/:projectId/sessions/:sessionId/tools/:messageId/:partId" element={<Suspense fallback={<RouteLoader label="Loading..." />}><ToolDetailPage /></Suspense>} />
-              <Route path="devices/:deviceId/projects/:projectId/sessions/:sessionId/subagents/:subAgentSessionId" element={<Suspense fallback={<RouteLoader label="Loading..." />}><SubAgentPage /></Suspense>} />
               <Route path="sessions/:sessionId/*" element={<LegacySessionRedirect />} />
             </Route>
             <Route path="/admin" element={<RequireAdmin><Suspense fallback={<RouteLoader label="Loading admin..." />}><AdminPage /></Suspense></RequireAdmin>} />

@@ -1,5 +1,5 @@
-import { PendingPermission, PendingQuestion } from "./store";
-import { SessionStatusType } from "./useOpencodeEvents";
+import { PendingPiApproval } from "./store";
+import { SessionStatusType } from "./sessionStatus";
 
 export type ProjectCardStatus = {
   label: string;
@@ -22,11 +22,10 @@ export function aggregateProjectCardStatus(options: {
   deviceId: string;
   projectPath: string;
   runtimeStatuses: Record<string, Record<string, SessionStatusType>>;
-  pendingPermissions: PendingPermission[];
-  pendingQuestions: PendingQuestion[];
+  pendingPiApprovals: PendingPiApproval[];
   runtimeStatusVisible: boolean;
 }): ProjectCardStatus | null {
-  const { deviceId, projectPath, runtimeStatuses, pendingPermissions, pendingQuestions, runtimeStatusVisible } = options;
+  const { deviceId, projectPath, runtimeStatuses, pendingPiApprovals, runtimeStatusVisible } = options;
   if (!deviceId || !projectPath) return null;
 
   const projectKey = `${deviceId}:${projectPath}`;
@@ -39,17 +38,10 @@ export function aggregateProjectCardStatus(options: {
     if (mapped) effective.set(sessionId, higherPrecedence(effective.get(sessionId), mapped));
   }
 
-  for (const permission of pendingPermissions) {
-    if (permission.deviceId !== deviceId || !permission.sessionID) continue;
-    const path = permission.projectPath;
-    if (path !== projectPath) continue;
-    effective.set(permission.sessionID, higherPrecedence(effective.get(permission.sessionID), "attention"));
-  }
-  for (const question of pendingQuestions) {
-    if (question.deviceId !== deviceId || !question.sessionID) continue;
-    const path = question.projectPath;
-    if (path !== projectPath) continue;
-    effective.set(question.sessionID, higherPrecedence(effective.get(question.sessionID), "attention"));
+  for (const approval of pendingPiApprovals) {
+    if (approval.deviceId !== deviceId || !approval.sessionId) continue;
+    if (approval.projectPath !== projectPath) continue;
+    effective.set(approval.sessionId, higherPrecedence(effective.get(approval.sessionId), "attention"));
   }
 
   const attentionIDs: string[] = [];

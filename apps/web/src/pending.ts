@@ -1,4 +1,4 @@
-import { PendingPermission, PendingQuestion, SessionProjectInfo } from "./store";
+import { PendingPiApproval, SessionProjectInfo } from "./store";
 
 export function getDeviceSessionInfo(sessionInfo: SessionProjectInfo | undefined, deviceId: string): SessionProjectInfo | undefined {
   if (!sessionInfo) return undefined;
@@ -42,12 +42,10 @@ export function pendingCountForDeviceSession(
   deviceId: string,
   sessionID: string,
   projectPath: string,
-  permissions: PendingPermission[],
-  questions: PendingQuestion[],
+  approvals: PendingPiApproval[],
 ): number {
   if (!projectPath) return 0;
-  return permissions.filter((permission) => permission.deviceId === deviceId && permission.sessionID === sessionID && permission.projectPath === projectPath).length
-    + questions.filter((question) => question.deviceId === deviceId && question.sessionID === sessionID && question.projectPath === projectPath).length;
+  return approvals.filter((approval) => approval.deviceId === deviceId && approval.sessionId === sessionID && approval.projectPath === projectPath).length;
 }
 
 export function pendingProjectPath(sessionID: string, explicitProjectPath: string | undefined, sessionProjectIndex: Record<string, SessionProjectInfo>, deviceId: string) {

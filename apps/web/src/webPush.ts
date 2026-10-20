@@ -3,7 +3,7 @@ export const PUSH_VERSION = 1;
 // differently (ADR-0039). Interaction notifications (OpenCode permissions and
 // questions, Pi approvals) share the same browser push channel (ADR-0083).
 export const IDLE_SOURCE_PREFIX = "task:";
-export const SOURCE_PREFIXES = [IDLE_SOURCE_PREFIX, "opencode:", "pi:"] as const;
+export const SOURCE_PREFIXES = [IDLE_SOURCE_PREFIX, "pi:"] as const;
 
 export function isPushSourceKey(sourceKey: string): boolean {
   return SOURCE_PREFIXES.some((prefix) => sourceKey.startsWith(prefix));

@@ -1,11 +1,10 @@
 import { MutableRefObject, useEffect } from "react";
 import { isValidPiSessionId, logFrontend } from "./api";
 import { shouldFocusPromptFromKey } from "./appHelpers";
-import { PromptAgent, useWebStore } from "./store";
+import { useWebStore } from "./store";
 
 type UsePromptKeyboardShortcutsOptions = {
   auth: string;
-  changePromptAgent: (agent: PromptAgent) => void;
   promptInputRef: MutableRefObject<HTMLTextAreaElement | null>;
   selectedSessionIdRef: MutableRefObject<string>;
   setPromptDraft: (sessionID: string, draft: string) => void;
@@ -14,27 +13,11 @@ type UsePromptKeyboardShortcutsOptions = {
 
 export function usePromptKeyboardShortcuts({
   auth,
-  changePromptAgent,
   promptInputRef,
   selectedSessionIdRef,
   setPromptDraft,
   setPromptWithoutSession,
 }: UsePromptKeyboardShortcutsOptions) {
-  useEffect(() => {
-    const handleShortcut = (event: KeyboardEvent) => {
-      if (isValidPiSessionId(selectedSessionIdRef.current)) return;
-      if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-      const key = event.key.toLowerCase();
-      if (key !== "j" && key !== "k") return;
-      event.preventDefault();
-      const nextAgent: PromptAgent = key === "j" ? "plan" : "build";
-      changePromptAgent(nextAgent);
-      void logFrontend("info", "prompt agent switched by shortcut", { agent: nextAgent });
-    };
-    window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
-  }, [changePromptAgent, selectedSessionIdRef]);
-
   useEffect(() => {
     if (auth !== "authenticated") return;
     const handlePromptFocusKey = (event: KeyboardEvent) => {

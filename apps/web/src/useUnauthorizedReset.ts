@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { Device, ProjectResource, SessionResource, unauthorizedEventName } from "./api";
 import { BusyAction } from "./appTypes";
-import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
+import { SessionStatusDetail, SessionStatusType } from "./sessionStatus";
 
 type UseUnauthorizedResetOptions = {
   resetAuthForms: () => void;

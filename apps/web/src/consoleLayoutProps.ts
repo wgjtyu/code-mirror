@@ -8,34 +8,29 @@ import {
   MessageBundle,
   ModelInfo,
   PiThinkingLevel,
-  OpencodeProject,
+  DeviceProject,
   ProjectResource,
   ResourceAccessRole,
   Session,
-  supportsOpenCode,
-  Todo,
 } from "./api";
 import { ConsoleLayoutProps } from "./ConsoleLayout";
-import {
-  RegisterSubAgentMessageListener,
-  messageGroupSegments,
-} from "./messageRendering";
+import { messageGroupSegments } from "./messageRendering";
 import {
   InboxHistoryItem,
-  PendingPermission,
-  PendingQuestion,
+  PendingPiApproval,
   PromptAgent,
   SendShortcut,
 } from "./store";
 import { DeletableProject, ProjectListMetrics, ShareableProject } from "./ProjectList";
 import { ProjectCardStatus } from "./projectCardStatus";
-import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
+import { SessionStatusDetail, SessionStatusType } from "./sessionStatus";
 import { sendShortcutLabel } from "./modelUtils";
 import { projectDirectoryName } from "./routes";
 
 type UseConsoleLayoutPropsOptions = {
   abortSelectedSession: () => Promise<void> | void;
   activeDirectory: string;
+  devicePendingPiApprovals: PendingPiApproval[];
   busyAction: BusyAction | null;
   canCreateSession: boolean;
   canManageLegacyDevices: boolean;
@@ -43,18 +38,12 @@ type UseConsoleLayoutPropsOptions = {
   canShareSelectedDevice: boolean;
   canonicalProjectId: string;
   canPrintMessage: (message: MessageBundle) => boolean;
-  changePromptAgent: (agent: PromptAgent) => void;
   changeSessionModel: (modelKey: string | null, thinkingLevel?: PiThinkingLevel) => void;
   createSession: () => Promise<void> | void;
   piModelChangePending: boolean;
   regenerateSessionTitle: (session: Session) => Promise<void> | void;
   regeneratingSessionIds: Set<string>;
-  currentPromptAgent: PromptAgent;
-  currentSessionPermissions: PendingPermission[];
-  currentSessionQuestions: PendingQuestion[];
   inboxHistory: InboxHistoryItem[];
-  devicePendingPermissions: PendingPermission[];
-  devicePendingQuestions: PendingQuestion[];
   devices: Device[];
   devicesRefreshing: boolean;
   eventState: "offline" | "connecting" | "live" | "reconnecting";
@@ -121,8 +110,6 @@ type UseConsoleLayoutPropsOptions = {
   recentIdleSessionIds: Set<string>;
   refreshDevices: () => Promise<void>;
   refreshProjectsAndResources: () => Promise<ProjectResource[]>;
-  registerSubAgentMessageListener: RegisterSubAgentMessageListener;
-  restartCurrentServe: () => Promise<void> | void;
   scrollMessagesToEnd: () => void;
   selectDevice: (deviceId: string) => void;
   selectedDevice?: Device;
@@ -134,7 +121,6 @@ type UseConsoleLayoutPropsOptions = {
   selectedSession?: Session;
   selectedSessionId: string;
   selectedSessionTerminalError: boolean;
-  selectedSessionTodos: Todo[];
   selectedSessionViewOnly: boolean;
   sendPrompt: (event: React.FormEvent) => void;
   sendShortcut: SendShortcut;
@@ -146,9 +132,8 @@ type UseConsoleLayoutPropsOptions = {
   setDeviceModalOpen: (open: boolean) => void;
   setProjectPath: (path: string) => void;
   setPromptAttachments: (files: File[]) => void;
-  onAttachmentError?: (message: string) => void;
   sharedDeviceIds: Set<string>;
-  visibleProjects: OpencodeProject[];
+  visibleProjects: DeviceProject[];
   visibleSessions: Session[];
   sessionResources: import("./api").SessionResource[];
   projectResources: ProjectResource[];
@@ -164,19 +149,14 @@ export function buildConsoleLayoutProps({
   canShareSelectedDevice,
   canonicalProjectId,
   canPrintMessage,
-  changePromptAgent,
   changeSessionModel,
   createSession,
   piModelChangePending,
   regenerateSessionTitle,
   regeneratingSessionIds,
-  currentPromptAgent,
-  currentSessionPermissions,
-  currentSessionQuestions,
   inboxHistory,
-  devicePendingPermissions,
-  devicePendingQuestions,
   devices,
+  devicePendingPiApprovals,
   devicesRefreshing,
   eventState,
   handleOpenProject,
@@ -235,8 +215,6 @@ export function buildConsoleLayoutProps({
   recentIdleSessionIds,
   refreshDevices,
   refreshProjectsAndResources,
-  registerSubAgentMessageListener,
-  restartCurrentServe,
   scrollMessagesToEnd,
   selectDevice,
   selectedDevice,
@@ -248,7 +226,6 @@ export function buildConsoleLayoutProps({
   selectedSession,
   selectedSessionId,
   selectedSessionTerminalError,
-  selectedSessionTodos,
   selectedSessionViewOnly,
   sendPrompt,
   sendShortcut,
@@ -260,7 +237,6 @@ export function buildConsoleLayoutProps({
   setDeviceModalOpen,
   setProjectPath,
   setPromptAttachments,
-  onAttachmentError,
   sharedDeviceIds,
   visibleProjects,
   visibleSessions,
@@ -284,13 +260,11 @@ export function buildConsoleLayoutProps({
   };
   const baseProjectPanelProps = {
     busy: busyAction === "loadSessions",
-    canOpenPath: supportsOpenCode(selectedDevice?.backendKind),
-    canRestartServe,
+    canOpenPath: true,
     currentPath: projectPathInput,
     onPathChange: setProjectPath,
     onBack: onProjectBack,
     onRefreshProjects: refreshProjectsAndResources,
-    onRestartServe: () => void restartCurrentServe(),
     onSelectProject: handleOpenProject,
     onShareProject: openProjectShare,
     onDeleteProject: openProjectDeletion,
@@ -336,8 +310,7 @@ export function buildConsoleLayoutProps({
       activeDirectory,
       canCreateSession,
       createSessionBusy: busyAction === "createSession",
-      devicePendingPermissions,
-      devicePendingQuestions,
+      devicePendingPiApprovals,
       loading: busyAction === "loadSessions",
       refreshing: sessionsRefreshing && busyAction !== "loadSessions",
       hasOlderSessions,
@@ -380,19 +353,14 @@ export function buildConsoleLayoutProps({
     chatPanelProps: {
       busy: busyAction === "sendPrompt",
       approvalHistory: inboxHistory,
-      attachmentsDisabled: piTextOnly || !selectedSessionId || selectedSessionViewOnly || !attachmentsReady,
       contextUsage: selectedContextUsage,
       piContextWindow: selectedPiContextWindow,
-      currentSessionPermissionCount: currentSessionPermissions.length,
-      currentSessionQuestionCount: currentSessionQuestions.length,
       deviceId: selectedDeviceId,
       disabled:
         !selectedSessionId ||
         selectedSessionViewOnly ||
-        (piTextOnly && piModelChangePending) ||
-        (piTextOnly
-          ? !prompt.trim()
-          : (!prompt.trim() && promptAttachments.length === 0) || !attachmentsReady),
+        piModelChangePending ||
+        !prompt.trim(),
       eventState,
       handlePromptKeyDown,
       messageBlocks: (messages: MessageBundle[]) =>
@@ -401,8 +369,6 @@ export function buildConsoleLayoutProps({
           selectedDeviceId,
           sessionProjectId,
           sessionDirectory,
-          true,
-          registerSubAgentMessageListener,
           selectedSessionId,
         ),
       // Every input of the bound `messageBlocks` closure above. Message cards
@@ -426,13 +392,10 @@ export function buildConsoleLayoutProps({
         !selectedSessionId ||
         selectedSessionViewOnly ||
         busyAction === "sendPrompt" ||
-        (piTextOnly && (sessionStatus !== "idle" || piModelChangePending)),
-      modelPickerInspectable: piTextOnly,
+        sessionStatus !== "idle" || piModelChangePending,
+      modelPickerInspectable: true,
       olderMessagesLoading,
       onModelPickerOpen,
-      onAgentChange: changePromptAgent,
-      onAttachmentsChange: setPromptAttachments,
-      onAttachmentError,
       onLoadOlderMessages: () => void loadOlderMessages(),
       onModelChange: changeSessionModel,
       onPrintMessage: printMessage,
@@ -445,10 +408,7 @@ export function buildConsoleLayoutProps({
       deletePendingSessionIds,
       projectId: sessionProjectId,
       prompt,
-      promptAttachments,
-      promptAgent: currentPromptAgent,
       promptInputRef,
-      piTextOnly,
       readOnlyNotice: selectedSessionViewOnly
         ? "You have view-only access to this session."
         : "",
@@ -461,7 +421,6 @@ export function buildConsoleLayoutProps({
       sessionTerminalError: selectedSessionTerminalError,
       stopSessionBusy: busyAction === "abortSession",
       stopSessionDisabled: !selectedSessionId || selectedSessionViewOnly,
-      todos: selectedSessionTodos,
       isMobileConsole,
     },
   };

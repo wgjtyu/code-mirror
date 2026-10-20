@@ -1,4 +1,4 @@
-import { piEventsURL, supportsPi } from "./api";
+import { piEventsURL } from "./api";
 import { subscribeDirectEventStream } from "./directTransport";
 import { useWebStore } from "./store";
 
@@ -188,11 +188,11 @@ export function subscribePiSessionEvents(
     startDirect();
   }
 
-  const backendKind = useWebStore.getState().devices.find((device) => device.id === deviceId)?.backendKind;
+  const device = useWebStore.getState().devices.find((entry) => entry.id === deviceId);
   // 中继是初始来源，保证 WebRTC 建立期间没有事件缺口；直连订阅同时建立，
-  // 就绪后接管。后端不支持 Pi 时不建立直连订阅。
+  // 就绪后接管。设备已撤销时不建立直连订阅。
   startRelay();
-  if (supportsPi(backendKind)) startDirect();
+  if (device && !device.revoked) startDirect();
 
   return () => {
     closed = true;

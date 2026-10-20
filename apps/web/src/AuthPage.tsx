@@ -69,8 +69,8 @@ export function AuthPage({
         <Stack gap="lg">
           <Box>
             <Text className="eyebrow">Code Mirror</Text>
-            <Title order={1} className="hero-title">Remote opencode control plane</Title>
-            <Text c="dimmed" mt="md">Sign in to reach your private Agent tunnel. Raw opencode ports stay local.</Text>
+            <Title order={1} className="hero-title">Remote Pi control plane</Title>
+            <Text c="dimmed" mt="md">Sign in to reach your private Agent tunnel. Local runtimes stay local.</Text>
           </Box>
           {registrationSettings.enabled && (
             <SegmentedControl

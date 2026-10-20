@@ -1,5 +1,12 @@
 import { optionalNumberValue, stringPartValue } from "./messageUtils";
-import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
+export type SessionStatusType = "unknown" | "idle" | "busy" | "retry" | "attention";
+
+export type SessionStatusDetail = {
+  type: SessionStatusType;
+  attempt?: number;
+  message?: string;
+  next?: number;
+};
 
 export function normalizeSessionStatus(value: string): SessionStatusType {
   if (value === "idle" || value === "busy" || value === "retry" || value === "attention") return value;

@@ -20,7 +20,7 @@ import {
   highResNow,
   subscribeToIndexedDbPurgeSignals,
 } from "./indexedDbStorage";
-import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
+import { SessionStatusDetail, SessionStatusType } from "./sessionStatus";
 import { useWebStore } from "./store";
 
 type UseDeviceResourcesOptions = {

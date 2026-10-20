@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
+import { SessionStatusDetail, SessionStatusType } from "./sessionStatus";
 
 export function useSessionStatusState() {
   const [sessionStatus, setSessionStatusValue] = useState<SessionStatusType>("unknown");

@@ -4,29 +4,21 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Anchor, Badge, Box, Button, Card, Code, Group, Modal, Progress, Stack, Text, UnstyledButton } from "@mantine/core";
 import { IconCheck, IconChevronRight, IconCircleDashed, IconDownload, IconMessage, IconRobot, IconX } from "@tabler/icons-react";
-import { MessageBundle, attachmentPreviewURL, attachmentTokenPreviewURL, attachmentDownloadURL, isAttachmentImage, type CodeMirrorAttachmentEnvelope } from "./api";
-import { extractAttachmentEnvelopes, formatAttachmentSize } from "./attachmentTokens";
+import { MessageBundle } from "./api";
 import { formatTokenCount } from "./contextUsage";
 import { booleanPartValue, formatCompletedTime, formatJSON, formattedPartValue, normalizeTokens, numberValue, optionalNumberValue, partText, safeParts, shortPath, shortSessionID, stringPartValue, tokenTotal, toolTitle, truncateText } from "./messageUtils";
 import { useConsoleContext } from "./ConsoleContext";
-import { useSubAgentMessages } from "./useSubAgentMessages";
-import type { RegisterSubAgentMessageListener } from "./useSubAgentMessages";
-import { subAgentMessageListenerKey } from "./messagePartLookup";
-import { toolDetailPath, subAgentPath } from "./routes";
-import { MessageBlobViewer, extractMessageBlobEntries, type MessageBlobLocation } from "./MessageBlobViewer";
-import { SubAgentMessageView } from "./SubAgentMessageView";
+import { toolDetailPath } from "./routes";
 import { ToolDetailContent } from "./ToolDetailContent";
 
-export type { SubAgentMessageListener, RegisterSubAgentMessageListener } from "./useSubAgentMessages";
-export { subAgentMessageListenerKey };
 
 // Every tool call collapses to a one-line summary and batches with its
 // neighbors like Codex. Exclusions keep their own blocks: `task` opens the
 // interactive sub-agent view, and the upload tools render attachment cards.
 const NON_COMPACT_TOOL_NAMES = new Set(["task", "upload_local_file", "code-mirror_upload_local_file"]);
 
-export function messageBlocks(message: MessageBundle, deviceId: string, projectId: string, projectPath: string, registerSubAgentMessageListener: RegisterSubAgentMessageListener, sessionId = "") {
-  return messageGroupSegments([message], deviceId, projectId, projectPath, true, registerSubAgentMessageListener, sessionId).map((segment) => segment.node);
+export function messageBlocks(message: MessageBundle, deviceId: string, projectId: string, projectPath: string, sessionId = "") {
+  return messageGroupSegments([message], deviceId, projectId, projectPath, sessionId).map((segment) => segment.node);
 }
 
 type MessagePartItem = { messageId: string; part: MessageBundle["parts"][number]; completedTime: string };
@@ -35,7 +27,11 @@ type MessagePartItem = { messageId: string; part: MessageBundle["parts"][number]
 // the messages of one assistant group, because agent transcripts usually carry
 // a single tool call per assistant message; any visible non-tool part ends the
 // run so text and other cards keep their position.
-export function messageGroupSegments(messages: MessageBundle[], deviceId: string, projectId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, sessionId = "") {
+type ToolLocation = { deviceId: string; projectPath: string; sessionId: string; messageId: string; partId: string };
+
+function ImagePreviewPlaceholder() { return null; }
+
+export function messageGroupSegments(messages: MessageBundle[], deviceId: string, projectId: string, projectPath: string, sessionId = "") {
   const items: MessagePartItem[] = [];
   for (const message of messages) {
     const completedTime = formatCompletedTime(message.info.completedTime);
@@ -43,7 +39,7 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
   }
   const segments: Array<{ messageId: string; node: React.ReactNode }> = [];
   let batch: Array<MessagePartItem & { index: number }> = [];
-  const render = (item: MessagePartItem, index: number, detailsExpanded = false) => renderPartBlock(item.part, index, deviceId, projectId, projectPath, allowSubAgentModal, registerSubAgentMessageListener, item.messageId, sessionId, item.completedTime, detailsExpanded);
+  const render = (item: MessagePartItem, index: number, detailsExpanded = false) => renderPartBlock(item.part, index, deviceId, projectId, projectPath, item.messageId, sessionId, item.completedTime, detailsExpanded);
   const flushBatch = () => {
     if (batch.length === 1) segments.push({ messageId: batch[0].messageId, node: render(batch[0], batch[0].index) });
     // Batch contents open already expanded: the batch itself is the single
@@ -90,19 +86,14 @@ function nextVisiblePartIsBatchedTool(items: MessagePartItem[], start: number) {
   return false;
 }
 
-function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, messageId: string, sessionId: string, completedTime = "", compactDetailsExpanded = false) {
+function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, messageId: string, sessionId: string, completedTime = "", compactDetailsExpanded = false) {
   const type = stringPartValue(part.type);
   if (type === "step-start") return null;
   if (type === "reasoning" && !partText(part).trim()) return null;
   if (type === "step-finish") return <StepFinishBlock key={partKey(part, index)} part={part} completedTime={completedTime} />;
-  if (type === "patch") return <BlobAwarePart key={partKey(part, index)} part={part} content={<PatchBlock part={part} />} deviceId={deviceId} projectPath={projectPath} sessionId={sessionId} messageId={messageId} />;
+  if (type === "patch") return <PatchBlock key={partKey(part, index)} part={part} />;
   if (type === "tool") {
-    const tool = stringPartValue(part.tool);
-    const subAgentSessionId = subAgentTaskSessionId(part);
-    if (allowSubAgentModal && tool === "task" && subAgentSessionId) {
-      return <SubAgentTaskBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} part={part} projectPath={projectPath} registerSubAgentMessageListener={registerSubAgentMessageListener} messageId={messageId} parentSessionId={sessionId} />;
-    }
-     return <ToolBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} projectPath={projectPath} part={part} messageId={messageId} sessionId={sessionId} defaultCompactExpanded={compactDetailsExpanded} />;
+    return <ToolBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} projectPath={projectPath} part={part} messageId={messageId} sessionId={sessionId} defaultCompactExpanded={compactDetailsExpanded} />;
   }
   if (type === "file") return <FileBlock key={partKey(part, index)} deviceId={deviceId} part={part} />;
   if (type === "subtask") return <SubtaskBlock key={partKey(part, index)} part={part} />;
@@ -115,11 +106,7 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
   const text = partText(part);
   if (type === "text" && !text.trim()) return null;
   if (text.trim()) return <MarkdownBlock key={partKey(part, index)} text={text} muted={type === "reasoning"} />;
-  return <BlobAwarePart key={partKey(part, index)} part={part} content={<UnknownPartBlock part={part} />} deviceId={deviceId} projectPath={projectPath} sessionId={sessionId} messageId={messageId} />;
-}
-
-function BlobAwarePart({ part, content, deviceId, projectPath, sessionId, messageId }: { part: Record<string, unknown>; content: React.ReactNode; deviceId: string; projectPath: string; sessionId: string; messageId: string }) {
-  return <><>{content}</><MessageBlobViewer metadata={part} location={{ deviceId, projectPath, sessionId, messageId, partId: stringPartValue(part.id) }} rootLabel="" /></>;
+  return <UnknownPartBlock key={partKey(part, index)} part={part} />;
 }
 
 function MarkdownBlock({ text, muted = false }: { text: string; muted?: boolean }) {
@@ -141,13 +128,11 @@ function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionI
   const blobSource = isObject(part) ? part : {};
   const title = stringPartValue(state.title) || toolTitle(tool, input);
   const failed = status === "failed" || status === "error";
-  const hasDetails = Boolean(output) || Object.keys(input).length > 0 || extractMessageBlobEntries(blobSource, "").length > 0;
+  const hasDetails = Boolean(output) || Object.keys(input).length > 0;
   const [detailsOpen, setDetailsOpen] = useState(false);
   const { isMobileConsole } = useConsoleContext();
   const navigate = useNavigate();
   const partId = stringPartValue(part.id);
-  const isCodeMirrorMCP = tool === "upload_local_file" || tool === "code-mirror_upload_local_file";
-  const attachments = isCodeMirrorMCP ? extractAttachmentEnvelopes(rawOutput) : [];
 
   const handleDetails = () => {
     if (isMobileConsole && deviceId && projectId && sessionId && messageId && partId) {
@@ -157,7 +142,7 @@ function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionI
     setDetailsOpen(true);
   };
 
-  if (!NON_COMPACT_TOOL_NAMES.has(tool)) {
+  if (true) {
     return (
       <CompactToolCard
         failed={failed}
@@ -196,13 +181,6 @@ function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionI
             <Badge color={failed ? "red" : "green"} variant="light">{status}</Badge>
           </Group>
         </Group>
-        {attachments.length > 0 && (
-          <Stack gap="xs" mt="sm">
-            {attachments.map((att, i) => (
-              <AttachmentCard key={`${att.token}-${i}`} deviceId={deviceId} sessionId={sessionId} attachment={att} />
-            ))}
-          </Stack>
-        )}
       </Card>
       <ToolDetailsModal
         input={input}
@@ -270,7 +248,7 @@ function ToolBatchBlock({ entries }: { entries: { index: number; part: MessageBu
 // Codex-style compact tool card: a one-line summary that stays collapsed until
 // the reader expands it. Mobile taps keep opening the detail route instead,
 // which is the existing small-screen behavior.
-function CompactToolCard({ failed, hasDetails, input, location, metadata, output, status, title, tool, defaultExpanded = false }: { failed: boolean; hasDetails: boolean; input: Record<string, unknown>; location: MessageBlobLocation & { projectId: string }; metadata: Record<string, unknown>; output: string; status: string; title: string; tool: string; defaultExpanded?: boolean }) {
+function CompactToolCard({ failed, hasDetails, input, location, metadata, output, status, title, tool, defaultExpanded = false }: { failed: boolean; hasDetails: boolean; input: Record<string, unknown>; location: ToolLocation & { projectId: string }; metadata: Record<string, unknown>; output: string; status: string; title: string; tool: string; defaultExpanded?: boolean }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const { isMobileConsole } = useConsoleContext();
   const navigate = useNavigate();
@@ -316,55 +294,14 @@ function CompactToolCard({ failed, hasDetails, input, location, metadata, output
       )}
       {expanded && !navigatesToDetail && (
         <Box className="tool-card-expanded" id={bodyId}>
-          <ToolDetailContent input={input} output={output} status={status} tool={tool} showHeader={false}>
-            <MessageBlobViewer metadata={metadata} location={location} rootLabel="" />
-          </ToolDetailContent>
+          <ToolDetailContent input={input} output={output} status={status} tool={tool} showHeader={false} />
         </Box>
       )}
     </Card>
   );
 }
 
-function AttachmentCard({ deviceId, sessionId, attachment }: { deviceId: string; sessionId: string; attachment: CodeMirrorAttachmentEnvelope }) {
-  const isImage = isAttachmentImage(attachment.mime);
-  const downloadHref = attachmentDownloadURL(deviceId, sessionId, attachment.token);
-  if (isImage) {
-    const previewURL = attachmentTokenPreviewURL(deviceId, sessionId, attachment.token);
-    return (
-      <ImagePreview
-        filename={attachment.filename}
-        sizeLabel={formatAttachmentSize(attachment.size)}
-        previewURL={previewURL}
-        downloadHref={downloadHref}
-        nested
-      />
-    );
-  }
-  return (
-    <Box className="attachment-download-inner">
-      <Group justify="space-between" gap="xs" wrap="nowrap">
-        <Box className="attachment-meta">
-          <Text fw={700} size="sm" className="attachment-filename" title={attachment.filename}>{attachment.filename}</Text>
-          <Text size="xs" c="dimmed">{attachment.mime} · {formatAttachmentSize(attachment.size)}</Text>
-        </Box>
-        <Group gap="xs" wrap="nowrap">
-          <Anchor href={downloadHref} size="xs" target="_blank" rel="noreferrer" download={attachment.filename}>
-            Download
-          </Anchor>
-          <Badge color="teal" variant="light">file</Badge>
-        </Group>
-      </Group>
-    </Box>
-  );
-}
-
-type ImagePreviewProps = {
-  filename: string;
-  sizeLabel?: string;
-  previewURL: string;
-  downloadHref?: string;
-  nested?: boolean;
-};
+type ImagePreviewProps = { filename: string; sizeLabel?: string; previewURL: string; downloadHref?: string; nested?: boolean };
 
 function ImagePreview({ filename, sizeLabel, previewURL, downloadHref, nested = false }: ImagePreviewProps) {
   const [previewFailed, setPreviewFailed] = useState(false);
@@ -454,224 +391,12 @@ function ImagePreview({ filename, sizeLabel, previewURL, downloadHref, nested = 
   );
 }
 
-function ToolDetailsModal({ input, opened, onClose, output, status, title, tool, metadata = {}, location, rootLabel = "metadata" }: { input: Record<string, unknown>; opened: boolean; onClose: () => void; output: string; status: string; title: string; tool: string; metadata?: Record<string, unknown>; location?: MessageBlobLocation; rootLabel?: string }) {
+function ToolDetailsModal({ input, opened, onClose, output, status, title, tool, metadata = {}, location, rootLabel = "metadata" }: { input: Record<string, unknown>; opened: boolean; onClose: () => void; output: string; status: string; title: string; tool: string; metadata?: Record<string, unknown>; location?: ToolLocation; rootLabel?: string }) {
     return (
         <Modal opened={opened} onClose={onClose} title={title} size="xl" centered closeButtonProps={{ "aria-label": `Close ${title} details` }}>
-            <ToolDetailContent input={input} output={output} status={status} tool={tool}>
-                {location && <MessageBlobViewer metadata={metadata} location={location} rootLabel={rootLabel} />}
-            </ToolDetailContent>
+            <ToolDetailContent input={input} output={output} status={status} tool={tool} />
         </Modal>
     );
-}
-
-function SubAgentTaskBlock({ deviceId, projectId, part, projectPath, registerSubAgentMessageListener, messageId, parentSessionId }: { deviceId: string; projectId: string; part: MessageBundle["parts"][number]; projectPath: string; registerSubAgentMessageListener?: RegisterSubAgentMessageListener; messageId: string; parentSessionId: string }) {
-  const state = isObject(part.state) ? part.state : {};
-  const input = isObject(state.input) ? state.input : isObject(part.input) ? part.input : {};
-  const metadata = isObject(state.metadata) ? state.metadata : {};
-  const status = stringPartValue(state.status) || "running";
-  const output = formattedPartValue(state.output ?? part.output);
-  const title = stringPartValue(state.title) || stringPartValue(input.description) || "Sub-agent task";
-  const subagentType = stringPartValue(input.subagent_type) || stringPartValue(input.subagentType) || "sub-agent";
-  const sessionId = subAgentTaskSessionId(part);
-  const parentSessionIdFromMetadata = stringPartValue(metadata.parentSessionId) || stringPartValue(metadata.parentSessionID) || stringPartValue(metadata.parent_session_id);
-  const effectiveParentSessionId = parentSessionId || parentSessionIdFromMetadata;
-  const model = isObject(metadata.model) ? metadata.model : {};
-  const modelLabel = [stringPartValue(model.providerID), stringPartValue(model.modelID) || stringPartValue(model.id)].filter(Boolean).join(" / ");
-  const failed = status === "failed" || status === "error";
-  const completed = status === "completed";
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const { isMobileConsole } = useConsoleContext();
-  const navigate = useNavigate();
-  const partId = stringPartValue(part.id);
-
-  const [modalOpened, setModalOpened] = useState(false);
-  const { messages: subMessages, loading, error } = useSubAgentMessages({
-    active: !isMobileConsole && modalOpened,
-    deviceId,
-    projectPath,
-    sessionId: sessionId || "",
-    registerSubAgentMessageListener,
-  });
-  const subAgentViewportRef = useRef<HTMLDivElement | null>(null);
-  const subAgentStickToBottomRef = useRef(true);
-  const subAgentScrollFrameRef = useRef<number | null>(null);
-
-  const statusClass = failed ? "status-failed" : completed ? "status-completed" : "status-running";
-  const statusLabel = failed ? "Failed" : completed ? "Completed" : "Running";
-
-  function scrollSubAgentToBottom() {
-    if (subAgentScrollFrameRef.current !== null) window.cancelAnimationFrame(subAgentScrollFrameRef.current);
-    subAgentScrollFrameRef.current = window.requestAnimationFrame(() => {
-      subAgentScrollFrameRef.current = null;
-      const viewport = subAgentViewportRef.current;
-      if (viewport) viewport.scrollTop = viewport.scrollHeight;
-    });
-  }
-
-  useEffect(() => {
-    const viewport = subAgentViewportRef.current;
-    if (!viewport || !modalOpened) return;
-    const handleScroll = () => {
-      subAgentStickToBottomRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 80;
-    };
-    viewport.addEventListener("scroll", handleScroll, { passive: true });
-    if (subAgentStickToBottomRef.current) scrollSubAgentToBottom();
-    return () => viewport.removeEventListener("scroll", handleScroll);
-  }, [modalOpened, subMessages.length > 0]);
-
-  useEffect(() => {
-    if (modalOpened && subAgentStickToBottomRef.current) scrollSubAgentToBottom();
-  }, [modalOpened, subMessages]);
-
-  useEffect(() => () => {
-    if (subAgentScrollFrameRef.current !== null) window.cancelAnimationFrame(subAgentScrollFrameRef.current);
-  }, []);
-
-  const handleViewMessages = () => {
-    if (isMobileConsole && deviceId && projectId && effectiveParentSessionId && sessionId) {
-      navigate(subAgentPath(deviceId, projectId, effectiveParentSessionId, sessionId));
-      return;
-    }
-    setModalOpened(true);
-  };
-
-  const handleDetails = () => {
-    if (isMobileConsole && deviceId && projectId && effectiveParentSessionId && messageId && partId) {
-      navigate(toolDetailPath(deviceId, projectId, effectiveParentSessionId, messageId, partId));
-      return;
-    }
-    setDetailsOpen(true);
-  };
-
-  const StatusIcon = failed ? IconX : completed ? IconCheck : IconCircleDashed;
-
-  return (
-    <Card className="tool-card sub-agent-task-card" withBorder role="region" aria-label={`Sub-agent task: ${title}`}>
-      <Group justify="space-between" gap="xs" wrap="nowrap" align="flex-start">
-        <Box className="sub-agent-task-head" style={{ flex: "1 1 auto", minWidth: 0 }}>
-          <Box className="sub-agent-eyebrow">
-            <span className="sub-agent-eyebrow-icon">
-              <IconRobot size={12} stroke={2.4} />
-            </span>
-            Sub-agent execution
-          </Box>
-          <Text className="sub-agent-task-title" title={title}>{title}</Text>
-          <Box className="sub-agent-status-row">
-            <span className={`sub-agent-status-dot ${statusClass}`} aria-hidden="true" />
-            <span className={`sub-agent-status-icon ${statusClass}`} aria-hidden="true">
-              <StatusIcon size={12} stroke={2.2} />
-            </span>
-            <span className={`sub-agent-status-text ${statusClass}`}>{statusLabel}</span>
-          </Box>
-        </Box>
-      </Group>
-
-      <Box className="sub-agent-meta-chips">
-        <span className="sub-agent-meta-chip">
-          <span className="sub-agent-meta-chip-label">Agent</span>
-          <span className="sub-agent-meta-chip-value" title={subagentType}>{subagentType}</span>
-        </span>
-        {sessionId && (
-          <span className="sub-agent-meta-chip">
-            <span className="sub-agent-meta-chip-label">Session</span>
-            <span className="sub-agent-meta-chip-value" title={sessionId}>{shortSessionID(sessionId)}</span>
-          </span>
-        )}
-        {modelLabel && (
-          <span className="sub-agent-meta-chip">
-            <span className="sub-agent-meta-chip-label">Model</span>
-            <span className="sub-agent-meta-chip-value" title={modelLabel}>{modelLabel.split(" / ").pop() || modelLabel}</span>
-          </span>
-        )}
-      </Box>
-
-      {!completed && !failed && (
-        <Progress
-          className="sub-agent-task-progress"
-          aria-hidden="true"
-          animated
-          color="blue"
-          radius="xl"
-          size="xs"
-          striped
-          value={100}
-        />
-      )}
-
-      <Group className="sub-agent-task-actions" gap="xs">
-        <Button
-          className="sub-agent-view-btn"
-          size="xs"
-          leftSection={<IconMessage size={14} stroke={2} />}
-          onClick={handleViewMessages}
-          aria-label="View sub-agent messages"
-        >
-          View messages
-        </Button>
-        {(output || Object.keys(input).length > 0 || extractMessageBlobEntries(metadata).length > 0) && (
-          <Button
-            size="xs"
-            variant="subtle"
-            color="gray"
-            onClick={handleDetails}
-            aria-label="View sub-agent task details"
-          >
-            Details
-          </Button>
-        )}
-      </Group>
-
-      <ToolDetailsModal
-        input={input}
-        opened={detailsOpen && !isMobileConsole}
-        onClose={() => setDetailsOpen(false)}
-        output={output}
-        status={status}
-        title={title}
-        tool={subagentType}
-        metadata={part}
-        location={{ deviceId, projectPath, sessionId: effectiveParentSessionId, messageId, partId }}
-        rootLabel=""
-      />
-
-      <Modal
-        opened={modalOpened && !isMobileConsole}
-        onClose={() => setModalOpened(false)}
-        title={
-          <Box style={{ minWidth: 0 }}>
-            <Box className="sub-agent-eyebrow" style={{ marginBottom: 4 }}>
-              <span className="sub-agent-eyebrow-icon">
-                <IconRobot size={12} stroke={2.4} />
-              </span>
-              Sub-agent execution
-            </Box>
-            <Text className="sub-agent-modal-title" title={title}>{title}</Text>
-          </Box>
-        }
-        size="auto"
-        centered
-        closeButtonProps={{ "aria-label": `Close sub-agent execution: ${title}` }}
-        classNames={{
-          content: "sub-agent-modal-content",
-          header: "sub-agent-modal-header",
-          body: "sub-agent-modal-body",
-          title: "sub-agent-modal-title",
-        }}
-        radius="lg"
-      >
-        <SubAgentMessageView
-          error={error}
-          loading={loading}
-          messages={subMessages}
-          renderBlocks={(messages) => messageGroupSegments(messages, deviceId, projectId, projectPath, false, undefined, sessionId || "")}
-          sessionId={sessionId}
-          status={{ label: statusLabel, tone: failed ? "failed" : completed ? "completed" : "running" }}
-          viewportClassName="sub-agent-modal-viewport"
-          viewportRef={subAgentViewportRef}
-        />
-      </Modal>
-    </Card>
-  );
 }
 
 function subAgentTaskSessionId(part: MessageBundle["parts"][number]) {
@@ -750,22 +475,12 @@ function FileBlock({ deviceId, part }: { deviceId: string; part: MessageBundle["
 
   if (isImage) {
     const isDataImage = url.startsWith("data:image/");
-    const isFileImage = url.startsWith("file://") && Boolean(deviceId) && Boolean(sessionID);
     if (isDataImage) {
       return (
         <ImagePreview
           filename={filename}
           previewURL={url}
           downloadHref={url}
-        />
-      );
-    }
-    if (isFileImage) {
-      const previewURL = attachmentPreviewURL(deviceId, sessionID, url);
-      return (
-        <ImagePreview
-          filename={filename}
-          previewURL={previewURL}
         />
       );
     }

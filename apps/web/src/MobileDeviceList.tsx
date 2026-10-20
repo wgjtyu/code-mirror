@@ -7,7 +7,7 @@ import {
   IconRefresh,
   IconTrash,
 } from "@tabler/icons-react";
-import { Device, Session, supportsOpenCode, supportsPi } from "./api";
+import { Device, Session } from "./api";
 
 export type MobilePane = "devices" | "projects" | "sessions" | "messages";
 
@@ -90,12 +90,7 @@ export function MobileDeviceList({
                          <Text size="xs" c="dimmed">
                            {status}
                          </Text>
-                         {supportsOpenCode(device.backendKind) && (
-                           <Badge color="teal" variant="light" size="xs">OpenCode</Badge>
-                         )}
-                         {supportsPi(device.backendKind) && (
-                           <Badge color="violet" variant="light" size="xs">Pi</Badge>
-                         )}
+                         <Badge color="violet" variant="light" size="xs">Pi</Badge>
                        </Group>
                      </Box>
                   </Group>

@@ -1,7 +1,7 @@
 import { type MouseEvent, type RefObject, useEffect, useRef, useState } from "react";
 import { notifications } from "@mantine/notifications";
 import { type CreateCloudNotification, isValidPiSessionId, logFrontend, Session } from "./api";
-import { NotificationTarget, PendingPermission, PendingPiApproval, PendingQuestion, useWebStore } from "./store";
+import { NotificationTarget, PendingPiApproval, useWebStore } from "./store";
 import { interactionCompositeKeyForItem } from "./interactionIdentity";
 import { getPiChatCursor } from "./piChatCache";
 
@@ -9,7 +9,6 @@ export type BrowserNotificationPermission = NotificationPermission | "unsupporte
 
 export function useNotifications({
   notifiedPermissionIdsRef,
-  notifiedQuestionIdsRef,
   resolveNotificationContext,
   resolveSessionTitle,
   openNotificationTarget,
@@ -19,7 +18,6 @@ export function useNotifications({
   createCloudNotification,
 }: {
   notifiedPermissionIdsRef: RefObject<Set<string>>;
-  notifiedQuestionIdsRef: RefObject<Set<string>>;
   resolveNotificationContext: (sessionID: string, explicitProjectPath?: string) => { projectName?: string; sessionName?: string };
   resolveSessionTitle: (sessionID: string) => string;
   openNotificationTarget?: (target: NotificationTarget) => void;
@@ -147,21 +145,6 @@ function piCompletionNotificationTitle(subject: string) {
   return `${bounded.trimEnd() || "Session"}${suffix}`;
 }
 
-  function notifyPermissionRequested(permission: PendingPermission) {
-    const key = interactionCompositeKeyForItem("permission", permission);
-    if (notifiedPermissionIdsRef.current.has(key)) return;
-    notifiedPermissionIdsRef.current.add(key);
-    const title = permission.title || permission.type || "Permission requested";
-    const context = resolveNotificationContext(permission.sessionID, permission.projectPath);
-    const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs approval.`;
-    const target = notificationTarget({ deviceId: permission.deviceId, projectPath: permission.projectPath, sessionID: permission.sessionID, messageID: permission.messageID });
-    // 本地立即提示；同时写入 Cloud 通知历史，以触发 ServerChan³ 手机推送（ADR-0082）。
-    // Cloud 按 sourceKey 去重，多页面同时打开不会重复推送。
-    const payload: CreateCloudNotification = { sourceKey: sourceKey(key), kind: "warning", title: "opencode needs approval", message, color: "orange", target };
-    presentNotification(payload);
-    void createCloudNotification?.(payload, { suppressPresent: true });
-  }
-
   function notifyPiApprovalRequested(approval: PendingPiApproval) {
     const key = interactionCompositeKeyForItem("pi-approval", approval);
     if (notifiedPermissionIdsRef.current.has(key)) return;
@@ -171,20 +154,6 @@ function piCompletionNotificationTitle(subject: string) {
     const target = notificationTarget({ deviceId: approval.deviceId, projectPath: approval.projectPath, sessionID: approval.sessionId });
     // 本地立即提示；同时写入 Cloud 通知历史，以触发 ServerChan³ 手机推送（ADR-0082）。
     const payload: CreateCloudNotification = { sourceKey: sourceKey(key), kind: "warning", title: "Pi needs approval", message, color: "orange", target };
-    presentNotification(payload);
-    void createCloudNotification?.(payload, { suppressPresent: true });
-  }
-
-  function notifyQuestionRequested(question: PendingQuestion) {
-    const key = interactionCompositeKeyForItem("question", question);
-    if (notifiedQuestionIdsRef.current.has(key)) return;
-    notifiedQuestionIdsRef.current.add(key);
-    const title = question.questions[0]?.header || "Question requested";
-    const context = resolveNotificationContext(question.sessionID, question.projectPath);
-    const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs your input.`;
-    const target = notificationTarget({ deviceId: question.deviceId, projectPath: question.projectPath, sessionID: question.sessionID, messageID: question.tool?.messageID });
-    // 本地立即提示；同时写入 Cloud 通知历史，以触发 ServerChan³ 手机推送（ADR-0082）。
-    const payload: CreateCloudNotification = { sourceKey: sourceKey(key), kind: "warning", title: "opencode needs input", message, color: "orange", target };
     presentNotification(payload);
     void createCloudNotification?.(payload, { suppressPresent: true });
   }
@@ -284,7 +253,7 @@ function piCompletionNotificationTitle(subject: string) {
     // 来自直连事件还是 Cloud 历史，都允许页面自己显示原生通知。
     const directPiCompletion = item.sourceKey?.startsWith("task:pi-notify:") ?? false;
     const cloudPushHandled = !item.directDelivery && !directPiCompletion && !!item.sourceKey
-      && (item.sourceKey.startsWith("task:") || item.sourceKey.startsWith("opencode:") || item.sourceKey.startsWith("pi:"));
+      && (item.sourceKey.startsWith("task:") || item.sourceKey.startsWith("pi:"));
     if (cloudPushHandled) {
       const pushActive = isPushSubscriptionActive ? await isPushSubscriptionActive() : false;
       if (pushActive) return;
@@ -296,9 +265,7 @@ function piCompletionNotificationTitle(subject: string) {
 
   return {
     notificationPermission,
-    notifyPermissionRequested,
     notifyPiApprovalRequested,
-    notifyQuestionRequested,
     notifyTaskCompleted,
     playAlertSound,
     presentNotification,

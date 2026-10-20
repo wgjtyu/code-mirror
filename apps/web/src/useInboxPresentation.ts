@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useWebStore, PendingPermission, PendingPiApproval, PendingQuestion } from "./store";
+import { useWebStore, PendingPiApproval } from "./store";
 import { AccessRole } from "./accessRoles";
 import { Device, ProjectResource, SessionResource } from "./api";
 import { InboxInteraction, InboxInteractionKind, inboxInteractionKeyForItem, interactionProjectPath, interactionSessionId, queueInteractions, resolveInboxOperability, sortInboxInteractions } from "./inboxPresentation";
@@ -8,9 +8,7 @@ import { logPiApprovalDiagnostic } from "./piApprovalDiagnostics";
 export type InboxPresentationDecision = { active: InboxInteraction | null; next: InboxInteraction[]; activeKey: string | null };
 
 export function useInboxPresentation({ selectedDeviceId, selectedRole, devices = [], projectResources = [], sessionResources = [], accessResourcesReady = false }: { selectedDeviceId: string; selectedRole?: AccessRole; devices?: readonly Device[]; projectResources?: readonly ProjectResource[]; sessionResources?: readonly SessionResource[]; accessResourcesReady?: boolean }) {
-  const pendingPermissions = useWebStore((state) => state.pendingPermissions);
   const pendingPiApprovals = useWebStore((state) => state.pendingPiApprovals);
-  const pendingQuestions = useWebStore((state) => state.pendingQuestions);
   const deferredKeys = useWebStore((state) => state.deferredInboxKeys);
   const markDeferred = useWebStore((state) => state.markInboxInteractionDeferred);
   const [hydrated, setHydrated] = useState(() => useWebStore.persist.hasHydrated());
@@ -26,7 +24,7 @@ export function useInboxPresentation({ selectedDeviceId, selectedRole, devices =
     return unsubscribe;
   }, [hydrated]);
 
-  const discover = useCallback((kind: InboxInteractionKind, item: PendingPermission | PendingPiApproval | PendingQuestion) => {
+  const discover = useCallback((kind: InboxInteractionKind, item: PendingPiApproval) => {
     const key = inboxInteractionKeyForItem({ kind, item } as InboxInteraction);
     const duplicate = discoveredRef.current.includes(key);
     if (kind === "pi-approval") {
@@ -46,13 +44,11 @@ export function useInboxPresentation({ selectedDeviceId, selectedRole, devices =
   }, []);
 
   const lookup = useMemo(() => {
-    const items: InboxInteraction[] = [
-      ...pendingPermissions.map((item) => ({ kind: "permission" as const, item })),
-      ...pendingPiApprovals.map((item) => ({ kind: "pi-approval" as const, item })),
-      ...pendingQuestions.map((item) => ({ kind: "question" as const, item })),
-    ];
-    return new Map(items.map((item) => [inboxInteractionKeyForItem(item), item]));
-  }, [pendingPermissions, pendingPiApprovals, pendingQuestions]);
+    return new Map(pendingPiApprovals.map((item) => {
+      const interaction: InboxInteraction = { kind: "pi-approval", item };
+      return [inboxInteractionKeyForItem(interaction), interaction] as const;
+    }));
+  }, [pendingPiApprovals]);
 
   const decision = useMemo<InboxPresentationDecision>(() => {
     if (!hydrated || !accessResourcesReady) return { active: null, next: [], activeKey: null };

@@ -1,4 +1,4 @@
-import { SessionStatusType } from "./useOpencodeEvents";
+import { SessionStatusType } from "./sessionStatus";
 
 export type SessionCardStatus = {
   label: "Needs input" | "Retry" | "Busy" | "Idle";

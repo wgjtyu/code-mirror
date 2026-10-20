@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { deleteSessionResource } from "./api";
 import { errorMessage } from "./appHelpers";
 import { ResourceAccessRole } from "./api";
-import { SessionStatusType } from "./useOpencodeEvents";
+import { SessionStatusType } from "./sessionStatus";
 
 export type SessionDeletionTarget = {
   id: string;

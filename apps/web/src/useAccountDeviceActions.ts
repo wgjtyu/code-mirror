@@ -1,12 +1,12 @@
 import { FormEvent, useState } from "react";
 import { notifications } from "@mantine/notifications";
-import type { BackendKind, ProjectResource, SessionResource } from "./api";
+import type { ProjectResource, SessionResource } from "./api";
 import { logFrontend, registerDevice } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage } from "./appHelpers";
 import { clearAllPromptAttachmentDrafts } from "./promptAttachmentDraftDb";
 import { useWebStore } from "./store";
-import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
+import { SessionStatusDetail, SessionStatusType } from "./sessionStatus";
 
 type UseAccountDeviceActionsOptions = {
   clearLocalAuth: () => void;
@@ -46,7 +46,6 @@ export function useAccountDeviceActions({
   signOut,
 }: UseAccountDeviceActionsOptions) {
   const [deviceName, setDeviceName] = useState("");
-  const [deviceBackendKind, setDeviceBackendKind] = useState<BackendKind>("opencode");
   const [newDeviceId, setNewDeviceId] = useState("");
   const [newDeviceToken, setNewDeviceToken] = useState("");
   const setDevices = useWebStore((state) => state.setDevices);
@@ -112,11 +111,10 @@ export function useAccountDeviceActions({
     setBusyAction("registerDevice");
     setError("");
     try {
-      const data = await registerDevice(deviceName, deviceBackendKind);
+      const data = await registerDevice(deviceName);
       setNewDeviceId(data.device.id);
       setNewDeviceToken(data.token);
       setDeviceName("");
-      setDeviceBackendKind("opencode");
       await refreshDevices({ silent: true });
       setSelectedDeviceId(data.device.id);
     } catch (err) {
@@ -126,5 +124,5 @@ export function useAccountDeviceActions({
     }
   }
 
-  return { deviceName, deviceBackendKind, newDeviceId, newDeviceToken, resetRegisteredDevice, setDeviceName, setDeviceBackendKind, submitDevice, submitLogout };
+  return { deviceName, newDeviceId, newDeviceToken, resetRegisteredDevice, setDeviceName, submitDevice, submitLogout };
 }

@@ -120,7 +120,7 @@ code_mirror_log_key=replace-with-log-key
 
 Override `code_mirror_log_enabled=false` to disable remote forwarding while keeping local file logs. Keep `code_mirror_log_key` in ignored inventory or Ansible Vault.
 
-Use the project opencode subagent `agent-log-investigator` for production LogMansion log queries.
+Use the project subagent `agent-log-investigator` for production LogMansion log queries.
 
 Keep `code_mirror_log_backend` with a trailing slash, for example `https://log.atsuas.cn/`. The LogMansion client concatenates this value with `api/log/new2`.
 

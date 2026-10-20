@@ -79,7 +79,7 @@ export type DirectPayload = {
 };
 // 直连数据面目前的实际目标是 OpenCode；控制消息带 target 字段，Agent 侧按它
 // 分发，Pi 的那条分支作为后续扩展点保留（ADR-0094）。
-export type DirectTarget = "opencode" | "pi";
+export type DirectTarget = "pi";
 export type DirectTransportState = "unavailable" | "warming" | "ready" | "closed";
 // 租约等级：只读租约只放行读请求，可写租约才放行与中继相同范围的写入。
 export type DirectLevel = "readOnly" | "writable";
@@ -602,7 +602,7 @@ class Transport {
       if (generation === this.generation) this.close("message_error");
     }
   }
-  async subscribe(subscriptionId: string, target: DirectTarget = "opencode", query = ""): Promise<DirectEnvelope> {
+  async subscribe(subscriptionId: string, target: DirectTarget = "pi", query = ""): Promise<DirectEnvelope> {
     return this.control({ type: "subscribe", subscriptionId, target, ...(query ? { query } : {}) });
   }
   unsubscribe(subscriptionId: string) {
@@ -904,7 +904,7 @@ function scheduleDirectEventRetry(deviceId: string, subscription: DirectEventSub
 }
 // 每个（设备, target）只有一个事件订阅，因此首次订阅确定该订阅的后端。
 // 不同 target 各自维护订阅与重试，互不影响。
-export function subscribeDirectEventStream(deviceId: string, options: DirectEventOptions, target: DirectTarget = "opencode", query = "") {
+export function subscribeDirectEventStream(deviceId: string, options: DirectEventOptions, target: DirectTarget = "pi", query = "") {
   const subscriptionKey = `${deviceId}\u0000${target}`;
   let subscription = eventSubscriptions.get(subscriptionKey);
   if (!subscription) {
@@ -936,18 +936,6 @@ export function subscribeDirectEventStream(deviceId: string, options: DirectEven
     subscription!.cleanup.forEach((cleanup) => cleanup()); eventSubscriptions.delete(subscriptionKey);
   };
 }
-export async function tryDirectOpencode(deviceId: string, payload: DirectPayload, signal?: AbortSignal): Promise<DirectEnvelope | null> {
-  const transport = get(deviceId);
-  if (!isEligibleDirectRequest("opencode", payload, transport.level)) return null;
-  if (transport.state !== "ready") {
-    warmDirectTransport(deviceId);
-    return null;
-  }
-  return transport.request("opencode", payload, signal);
-}
-
-// tryDirectPi 把一条已构造好的 Pi Agent 命令（cwd + nativeId）送到直连数据面。
-// 返回 null 表示当前连接不可用，调用方必须回退到中继（ADR-0097）。
 export async function tryDirectPi(deviceId: string, payload: DirectPayload, signal?: AbortSignal): Promise<DirectEnvelope | null> {
   const transport = get(deviceId);
   if (!isEligibleDirectRequest("pi", payload, transport.level)) return null;
@@ -974,7 +962,7 @@ const PI_DIRECT_WRITE_OPERATIONS = new Set(["chat.prompt", "chat.cancel", "model
 // 观察的写入始终留给中继（ADR-0028、ADR-0094）。
 export function isEligibleDirectRequest(target: DirectTarget, payload: DirectPayload, level: DirectLevel): boolean {
   if (target === "pi") return isEligibleDirectPiRequest(payload, level);
-  if (target !== "opencode" || !canonicalDirectPayload(payload)) return false;
+  if (target !== "pi") return false;
   if (payload.method === "GET") return isEligibleDirectReadPath(payload.path);
   if (level === "readOnly") return false;
   return isEligibleDirectWritePath(payload.method, payload.path);

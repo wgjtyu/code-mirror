@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OpencodeProject } from "./api";
+import { DeviceProject } from "./api";
 import { promoteIdleProjects } from "./idleProjectPromotion";
 
 const metrics = { viewportHeight: 160, cardHeight: 80, visibleCount: 2 };
@@ -38,6 +38,6 @@ describe("promoteIdleProjects", () => {
   });
 });
 
-function project(id: string): OpencodeProject {
+function project(id: string): DeviceProject {
   return { id, worktree: `/workspace/${id}` };
 }

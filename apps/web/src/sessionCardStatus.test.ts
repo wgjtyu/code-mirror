@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getSessionCardStatus } from "./sessionCardStatus";
-import { SessionStatusType } from "./useOpencodeEvents";
+import { SessionStatusType } from "./sessionStatus";
 
 type StatusCase = [SessionStatusType | undefined, number, string | null];
 

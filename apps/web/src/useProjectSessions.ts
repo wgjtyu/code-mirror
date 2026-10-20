@@ -5,7 +5,7 @@ import {
   isValidPiSessionId,
   MessageBundle,
   ModelLimits,
-  OpencodeProject,
+  DeviceProject,
   RequestError,
   Session,
   SessionPreference,
@@ -15,19 +15,14 @@ import {
   listPiProjects,
   listProjectSessionCatalog,
   logFrontend,
-  opencode,
-  opencodeWithMeta,
   piProjectWorkspaceKey,
-  supportsOpenCode,
-  supportsPi,
   updateSessionPreference,
 } from "./api";
 import { capturePiChatRequest, commitPiChatHistoryResult, fetchPiChatHistoryDelta, getPiChatCursor, isPiChatScopeCurrent } from "./piChatCache";
 import { getCachedSessionMessages } from "./messageCacheDb";
-import type { RefreshPendingPermissionsOptions } from "./usePendingInteractions";
 import { useWebStore } from "./store";
-import { normalizeSession, normalizeTodos } from "./opencodeEventParser";
-import { SessionStatusType } from "./useOpencodeEvents";
+import { normalizeSession, normalizeTodos } from "./sessionNormalization";
+import { SessionStatusType } from "./sessionStatus";
 import { displaySessions } from "./sessionFilters";
 import {
   canonicalMessageOrder,
@@ -134,7 +129,6 @@ export function useProjectSessions({
   setError,
   setMessagesLoading,
   setSessionStatus,
-  refreshPendingPermissions,
   currentUserId,
   onSessionPreferenceCommitted,
   preferenceUserId,
@@ -151,9 +145,6 @@ export function useProjectSessions({
   setError: (value: string) => void;
   setMessagesLoading: (value: boolean) => void;
   setSessionStatus: (value: SessionStatusType) => void;
-  refreshPendingPermissions: (
-    options?: RefreshPendingPermissionsOptions,
-  ) => Promise<boolean>;
   currentUserId?: string;
   onSessionPreferenceCommitted?: () => void | Promise<void>;
   preferenceUserId?: string;
@@ -350,7 +341,6 @@ export function useProjectSessions({
       ++messageRequestIdRef.current;
       ++olderMessagesRequestIdRef.current;
       ++projectsRequestIdRef.current;
-      ++modelLimitsRequestIdRef.current;
       ++todoRequestIdRef.current;
       sessionLoadPendingRef.current = false;
       sessionRevalidationPendingRef.current = false;
@@ -538,7 +528,6 @@ export function useProjectSessions({
   }
   preferenceReplayRef.current = () => { void replayPendingPreferenceRevision(); };
   const projectsRequestIdRef = useRef(0);
-  const modelLimitsRequestIdRef = useRef(0);
   const todoRequestIdRef = useRef(0);
   const currentUserIdRef = useRef(currentUserId || "");
   currentUserIdRef.current = currentUserId || "";
@@ -605,47 +594,16 @@ export function useProjectSessions({
     });
     setProjectsRefreshing(true);
     try {
-      const backendKind = useWebStore.getState().devices.find(
-        (device) => device.id === deviceId,
-      )?.backendKind;
-      const openCodeEnabled = supportsOpenCode(backendKind);
-      const piEnabled = supportsPi(backendKind);
-      let openCodeFailed = false;
-      let piFailed = false;
-      const [opencodeProjects, piProjects] = await Promise.all([
-        openCodeEnabled
-          ? opencode<unknown>(deviceId, { method: "GET", path: "/project" }, { signal }).catch((err) => {
-              if (isAbortError(err) || !piEnabled) throw err;
-              openCodeFailed = true;
-              void logFrontend("warn", "OpenCode project discovery failed on hybrid device", { deviceID: deviceId, error: errorMessage(err) });
-              return [];
-            })
-          : Promise.resolve([]),
-        piEnabled
-          ? listPiProjects(deviceId, { signal }).catch((err) => {
-              if (isAbortError(err) || !openCodeEnabled) throw err;
-              piFailed = true;
-              void logFrontend("warn", "Pi project discovery failed on hybrid device", { deviceID: deviceId, error: errorMessage(err) });
-              return [];
-            })
-          : Promise.resolve([]),
-      ]);
-      const projects = [
-        ...normalizeProjects(opencodeProjects),
-        ...piProjects.map((project) => ({
-          id: project.id,
-          worktree: piProjectWorkspaceKey(project.id),
-          title: project.title,
-          ...(project.updatedAt ? {
-            time: { initialized: Date.parse(project.updatedAt) || undefined },
-          } : {}),
-          accessRole: project.accessRole,
-        })),
-        ...normalizeProjects(useWebStore.getState().projectsByDeviceId[deviceId] || []).filter((project) =>
-          (openCodeFailed && !isPiProjectWorkspaceKey(project.worktree)) ||
-          (piFailed && isPiProjectWorkspaceKey(project.worktree)),
-        ),
-      ];
+      const piProjects = await listPiProjects(deviceId, { signal });
+      const projects = piProjects.map((project) => ({
+        id: project.id,
+        worktree: piProjectWorkspaceKey(project.id),
+        title: project.title,
+        ...(project.updatedAt ? {
+          time: { initialized: Date.parse(project.updatedAt) || undefined },
+        } : {}),
+        accessRole: project.accessRole,
+      }));
       if (generation !== projectsRequestIdRef.current || !mountedRef.current)
         return;
       const nextProjects = sortProjectsByActivity(normalizeProjects(projects));
@@ -729,17 +687,6 @@ export function useProjectSessions({
       bindSelectedSession(requestDeviceId, "");
       setMessages([]);
     }
-    const requestBackendKind = useWebStore
-      .getState()
-      .devices.find((device) => device.id === requestDeviceId)?.backendKind;
-    if (supportsOpenCode(requestBackendKind) && !requestPiProjectId) {
-      void refreshPendingPermissions({
-        deviceId: requestDeviceId,
-        projectPath: requestDirectory,
-        reason: "project_open",
-        signal,
-      });
-    }
     if (pathOverride !== undefined) setProjectPath(requestDirectory);
     const key = projectKey(requestDeviceId, requestDirectory);
     const store = useWebStore.getState();
@@ -805,13 +752,6 @@ export function useProjectSessions({
             );
           },
         );
-        if (!isValidPiSessionId(cachedSessionId)) {
-          void loadTodos(cachedSessionId, {
-            deviceId: requestDeviceId,
-            requestDirectory,
-            signal,
-          });
-        }
       }
       void logFrontend("info", "frontend project sessions cache restored", {
         count: cachedSessions.length,
@@ -860,19 +800,7 @@ export function useProjectSessions({
               updatedAt: session.modifiedAt,
               createdAt: session.createdAt,
             }))
-        : await opencode<Session[]>(
-            requestDeviceId,
-            {
-              method: "GET",
-              path: "/session",
-              query: new URLSearchParams({
-                directory: requestDirectory,
-                cmLimit: String(SESSION_PAGE_LIMIT),
-              }).toString(),
-              projectPath: requestDirectory,
-            },
-            { signal },
-          );
+        : []
       if (
         !isCurrentSessionLoad(
           generation,
@@ -998,10 +926,6 @@ export function useProjectSessions({
           recordCatalogRevision(catalog, requestDeviceId, requestProjectResourceId, normalizedCurrentUserId);
       }
       setBusyAction(null);
-      void refreshModelLimits(requestDirectory, {
-        deviceId: requestDeviceId,
-        signal,
-      });
     } catch (err) {
       if (isAbortError(err) || signal?.aborted) {
         void logFrontend("info", "frontend project sessions refresh aborted", {
@@ -1173,19 +1097,7 @@ export function useProjectSessions({
     });
     setSessionsRefreshing(true);
     try {
-      const data = await opencode<Session[]>(
-        requestDeviceId,
-        {
-          method: "GET",
-          path: "/session",
-          query: new URLSearchParams({
-            directory: requestDirectory,
-            cmLimit: String(SESSION_PAGE_LIMIT),
-          }).toString(),
-          projectPath: requestDirectory,
-        },
-        { signal },
-      );
+      const data: Session[] = [];
       if (
         !isCurrentSessionRevalidation(
           generation,
@@ -1226,10 +1138,6 @@ export function useProjectSessions({
         )
       )
         return;
-      void refreshModelLimits(requestDirectory, {
-        deviceId: requestDeviceId,
-        signal,
-      });
       if (
         cacheSelectedSessionId &&
         !nextSessions.some((session) => session.id === cacheSelectedSessionId)
@@ -1340,16 +1248,7 @@ export function useProjectSessions({
         : undefined;
       const data = catalog
         ? catalog.items
-        : await opencode<Session[]>(
-            requestDeviceId,
-            {
-              method: "GET",
-              path: "/session",
-              query,
-              projectPath: requestDirectory,
-            },
-            { signal },
-          );
+        : []
       if (
         !isCurrentPaginationRequest(
           generation,
@@ -1967,70 +1866,6 @@ export function useProjectSessions({
   }
   refreshSessionPreferencesRef.current = refreshSessionPreferences;
 
-  async function refreshModelLimits(
-    requestDirectory = activeDirectory || projectPathInput.trim(),
-    options: { deviceId?: string; signal?: AbortSignal } = {},
-  ) {
-    const requestDeviceId = options.deviceId || selectedDeviceId;
-    if (!requestDeviceId || !requestDirectory) return;
-    const generation = ++modelLimitsRequestIdRef.current;
-    const requestBackendKind = useWebStore
-      .getState()
-      .devices.find((device) => device.id === requestDeviceId)?.backendKind;
-    if (
-      !supportsOpenCode(requestBackendKind) ||
-      isPiProjectWorkspaceKey(requestDirectory) ||
-      isValidPiSessionId(useWebStore.getState().selectedSessionId)
-    ) {
-      setModelLimits({});
-      return;
-    }
-    const signal = requestSignal(options.signal);
-    if (signal?.aborted) return;
-    void logFrontend("info", "model limits refresh started", {
-      deviceID: requestDeviceId,
-      requestDirectory,
-      selectedSessionID: selectedSessionId,
-    });
-    try {
-      const limits = await opencode<ModelLimits>(
-        requestDeviceId,
-        {
-          method: "GET",
-          path: "/cm/model-limits",
-          projectPath: requestDirectory,
-        },
-        { signal },
-      );
-      if (generation !== modelLimitsRequestIdRef.current) return;
-      if (!mountedRef.current) return;
-      const currentState = useWebStore.getState();
-      if (
-        !identityMatches(currentState.selectedDeviceId, requestDeviceId) ||
-        isValidPiSessionId(currentState.selectedSessionId) ||
-        (requestDirectory &&
-          !identityMatches(currentState.activeProjectPath, requestDirectory))
-      )
-        return;
-      setModelLimits(limits || {});
-      void logFrontend("info", "model limits refresh loaded", {
-        deviceID: requestDeviceId,
-        requestDirectory,
-        modelLimitCount: Object.keys(limits || {}).length,
-        selectedSessionID: selectedSessionId,
-      });
-    } catch (err) {
-      if (isAbortError(err) || signal?.aborted) return;
-      if (generation !== modelLimitsRequestIdRef.current) return;
-      void logFrontend("warn", "model limits refresh failed", {
-        deviceID: requestDeviceId,
-        requestDirectory,
-        selectedSessionID: selectedSessionId,
-        error: errorMessage(err),
-      });
-    }
-  }
-
   function restoreMemoryMessages(deviceId: string, sessionId: string) {
     return safeMessages(
       useWebStore.getState().messagesBySessionKey[
@@ -2182,13 +2017,6 @@ export function useProjectSessions({
       requestAnchor,
       sessionID: sessionId,
     });
-    if (!isValidPiSessionId(sessionId)) {
-      void loadTodos(sessionId, {
-        deviceId: requestDeviceId,
-        requestDirectory,
-        signal,
-      });
-    }
     const isSilent = Boolean(options.silent);
     const shouldShowMessageLoading = !isSilent && !hadCache;
     setMessagesLoading(shouldShowMessageLoading);
@@ -2219,131 +2047,7 @@ export function useProjectSessions({
         if (options.realtimeSnapshot) return cursor;
         return;
       }
-      const result = await opencodeWithMeta<MessageBundle[]>(
-        requestDeviceId,
-        {
-          method: "GET",
-          path: `/session/${sessionId}/message`,
-          query,
-          projectPath: requestDirectory,
-          headers: options.realtimeSnapshot ? { "X-Code-Mirror-Realtime-Snapshot": "true" } : undefined,
-        },
-        { signal },
-      );
-      if (
-        !isCurrentMessageRequest(
-          generation,
-          requestDeviceId,
-          requestDirectory,
-          sessionId,
-          signal,
-        )
-      )
-        return;
-      const data = result.body;
-      if (!Array.isArray(data)) {
-        void logFrontend("warn", "message response was not an array", {
-          deviceID: requestDeviceId,
-          sessionID: sessionId,
-          responseType: data === null ? "null" : typeof data,
-        });
-      }
-      const nextMessages = normalizeMessageBundles(data);
-      const currentState = useWebStore.getState();
-      const exactActive =
-        currentState.selectedDeviceId === requestDeviceId &&
-        currentState.selectedSessionId === sessionId;
-      const currentMessages = exactActive
-        ? currentState.messages
-        : safeMessages(currentState.messagesBySessionKey[key]);
-      void logFrontend("info", "frontend session messages loaded", {
-        currentActiveProjectPath: currentState.activeProjectPath,
-        currentSelectedSessionID: currentState.selectedSessionId,
-        deviceID: requestDeviceId,
-        requestDirectory,
-        returnedCount: nextMessages.length,
-        returnedFirstMessageID: firstMessageID(nextMessages),
-        returnedLastMessageID: lastMessageID(nextMessages),
-        returnedLastRole: lastMessageRole(nextMessages),
-        sessionID: sessionId,
-      });
-      const anchorFound = isMessageAnchorFound(result.headers);
-      const nextAnchor = nextMessageSyncAnchor(
-        requestAnchor,
-        nextMessages,
-        anchorFound,
-      );
-      setMessageSyncAnchor(key, nextAnchor);
-      const mergedMessages = anchorFound
-        ? mergeMessageDelta(currentMessages, nextMessages)
-        : rebaseMessageBundles(
-            currentMessages,
-            nextMessages,
-            cachedRestore.baseline,
-          );
-      void logFrontend("info", "frontend session messages merged", {
-        currentCount: currentMessages.length,
-        currentLastMessageID: lastMessageID(currentMessages),
-        currentLastRole: lastMessageRole(currentMessages),
-        deviceID: requestDeviceId,
-        mergedCount: mergedMessages.length,
-        mergedLastMessageID: lastMessageID(mergedMessages),
-        mergedLastRole: lastMessageRole(mergedMessages),
-        nextAnchor,
-        requestAnchor,
-        requestDirectory,
-        returnedCount: nextMessages.length,
-        returnedLastMessageID: lastMessageID(nextMessages),
-        returnedLastRole: lastMessageRole(nextMessages),
-        sessionID: sessionId,
-      });
-      const nextCursor = nextMessageCursor(result.headers);
-      void logFrontend("info", "frontend session messages cursor saved", {
-        deviceID: requestDeviceId,
-        hasNextCursor: Boolean(nextCursor),
-        nextCursor,
-        requestDirectory,
-        sessionID: sessionId,
-      });
-      setSessionMessageCache(key, mergedMessages);
-      if (!anchorFound) setSessionMessageNextCursor(key, nextCursor);
-      if (
-        !identityMatches(currentState.selectedDeviceId, requestDeviceId) ||
-        !identityMatches(currentState.selectedSessionId, sessionId) ||
-        (requestDirectory &&
-          !identityMatches(currentState.activeProjectPath, requestDirectory))
-      ) {
-        void logFrontend("info", "frontend session messages load ignored", {
-          currentActiveProjectPath: currentState.activeProjectPath,
-          currentSelectedSessionID: currentState.selectedSessionId,
-          deviceID: requestDeviceId,
-          reason:
-            currentState.selectedSessionId !== sessionId
-              ? "session_changed"
-              : "project_changed",
-          requestDirectory,
-          sessionID: sessionId,
-        });
-        return;
-      }
-      setMessages(mergedMessages);
-      if (!anchorFound)
-        setOlderMessagesAvailable(
-          sessionId,
-          Boolean(nextCursor) || nextMessages.length >= MESSAGE_TAIL_LIMIT,
-        );
-      setSessionStatus("unknown");
-      void logFrontend("info", "frontend session messages applied", {
-        deviceID: requestDeviceId,
-        messageCount: mergedMessages.length,
-        lastMessageID: lastMessageID(mergedMessages),
-        lastRole: lastMessageRole(mergedMessages),
-        requestDirectory,
-        sessionID: sessionId,
-      });
-      if (options.scrollToEnd !== false) scrollMessagesToEnd();
-      if (options.realtimeSnapshot)
-        return realtimeSnapshotBoundary(result.headers);
+      return;
     } catch (err) {
       if (isAbortError(err) || signal?.aborted) return;
       if (generation !== messageRequestIdRef.current) return;
@@ -2363,214 +2067,9 @@ export function useProjectSessions({
     }
   }
 
-  async function loadOlderMessages(
-    sessionId = selectedSessionId,
-    options: {
-      deviceId?: string;
-      requestDirectory?: string;
-      signal?: AbortSignal;
-    } = {},
-  ) {
-    const requestDeviceId = options.deviceId || selectedDeviceId;
-    const initialState = useWebStore.getState();
-    const requestSessionKey = sessionKey(requestDeviceId, sessionId);
-    const exactActive =
-      initialState.selectedDeviceId === requestDeviceId &&
-      initialState.selectedSessionId === sessionId;
-    const currentMessages = exactActive
-      ? initialState.messages
-      : safeMessages(initialState.messagesBySessionKey[requestSessionKey]);
-    const cursor =
-      useWebStore.getState().messageNextCursorBySessionKey[requestSessionKey] ||
-      "";
-    const oldestMessageId = currentMessages[0]?.info?.id || "";
-    if (
-      !requestDeviceId ||
-      !sessionId ||
-      !oldestMessageId ||
-      olderMessagesLoading ||
-      !hasOlderMessages
-    )
-      return;
-    const signal = requestSignal(options.signal);
-    if (signal?.aborted) return;
-    const generation = ++olderMessagesRequestIdRef.current;
-    setOlderMessagesLoading(true);
-    setError("");
-    try {
-      const query = cursor
-        ? new URLSearchParams({
-            cmLimit: String(MESSAGE_PAGE_LIMIT),
-            cmCursor: cursor,
-          }).toString()
-        : new URLSearchParams({
-            cmLimit: String(MESSAGE_PAGE_LIMIT),
-            cmBefore: oldestMessageId,
-            cmWindow: String(currentMessages.length + MESSAGE_PAGE_LIMIT),
-          }).toString();
-      void logFrontend("info", "frontend older messages request prepared", {
-        currentCount: currentMessages.length,
-        deviceID: requestDeviceId,
-        hasCursor: Boolean(cursor),
-        oldestMessageID: oldestMessageId,
-        query,
-        sessionID: sessionId,
-        usedFallback: !cursor,
-      });
-      const result = await opencodeWithMeta<MessageBundle[]>(
-        requestDeviceId,
-        {
-          method: "GET",
-          path: `/session/${sessionId}/message`,
-          query,
-          projectPath:
-            options.requestDirectory ||
-            activeDirectory ||
-            projectPathInput.trim(),
-        },
-        { signal },
-      );
-      const currentState = useWebStore.getState();
-      if (
-        generation !== olderMessagesRequestIdRef.current ||
-        !mountedRef.current ||
-        signal?.aborted ||
-        !identityMatches(currentState.selectedDeviceId, requestDeviceId) ||
-        !identityMatches(currentState.selectedSessionId, sessionId)
-      )
-        return;
-      const data = result.body;
-      if (!Array.isArray(data)) {
-        void logFrontend("warn", "older message response was not an array", {
-          deviceID: requestDeviceId,
-          sessionID: sessionId,
-          beforeMessageID: oldestMessageId,
-          responseType: data === null ? "null" : typeof data,
-        });
-      }
-      const olderMessages = normalizeMessageBundles(data);
-      const key = requestSessionKey;
-      const active =
-        currentState.selectedDeviceId === requestDeviceId &&
-        currentState.selectedSessionId === sessionId;
-      const existingMessages = active
-        ? currentState.messages
-        : safeMessages(currentState.messagesBySessionKey[key]);
-      const mergedMessages = prependUniqueMessages(
-        olderMessages,
-        existingMessages,
-      );
-      const nextCursor = nextMessageCursor(result.headers);
-      void logFrontend("info", "frontend older messages cursor saved", {
-        deviceID: requestDeviceId,
-        hasNextCursor: Boolean(nextCursor),
-        nextCursor,
-        returnedCount: olderMessages.length,
-        sessionID: sessionId,
-        usedFallback: !cursor,
-      });
-      preserveMessagesScrollPosition();
-      setSessionMessageCache(key, mergedMessages);
-      setMessages(mergedMessages);
-      setSessionMessageNextCursor(key, nextCursor);
-      setOlderMessagesAvailable(
-        sessionId,
-        Boolean(nextCursor) ||
-          (!cursor && olderMessages.length >= MESSAGE_PAGE_LIMIT),
-      );
-    } catch (err) {
-      if (isAbortError(err) || signal?.aborted) return;
-      if (generation !== olderMessagesRequestIdRef.current) return;
-      setError(errorMessage(err));
-    } finally {
-      if (
-        generation === olderMessagesRequestIdRef.current &&
-        mountedRef.current
-      ) {
-        setOlderMessagesLoading(false);
-      }
-    }
+  async function loadOlderMessages() {
+    setOlderMessagesAvailable(selectedSessionId, false);
   }
-
-  async function loadTodos(
-    sessionId: string,
-    options: {
-      deviceId?: string;
-      requestDirectory?: string;
-      signal?: AbortSignal;
-    } = {},
-  ) {
-    const requestDeviceId = options.deviceId || selectedDeviceId;
-    if (!requestDeviceId || !sessionId) return;
-    const requestDirectory =
-      options.requestDirectory || activeDirectory || projectPathInput.trim();
-    const signal = requestSignal(options.signal);
-    if (signal?.aborted) return;
-    const generation = ++todoRequestIdRef.current;
-    try {
-      const data = await opencode<Todo[]>(
-        requestDeviceId,
-        {
-          method: "GET",
-          path: `/session/${sessionId}/todo`,
-          projectPath: requestDirectory,
-        },
-        { signal },
-      );
-      const currentState = useWebStore.getState();
-      if (
-        generation !== todoRequestIdRef.current ||
-        !mountedRef.current ||
-        signal?.aborted ||
-        !identityMatches(currentState.selectedDeviceId, requestDeviceId) ||
-        !identityMatches(currentState.activeProjectPath, requestDirectory) ||
-        !identityMatches(currentState.selectedSessionId, sessionId)
-      )
-        return;
-      setSessionTodos(
-        sessionKey(requestDeviceId, sessionId),
-        normalizeTodos(data),
-      );
-    } catch (err) {
-      if (isAbortError(err) || signal?.aborted) return;
-      void logFrontend("warn", "todo refresh failed", {
-        deviceID: requestDeviceId,
-        sessionID: sessionId,
-        error: errorMessage(err),
-      });
-    }
-  }
-
-  return {
-    hasOlderMessages,
-    loadMessages,
-    loadMoreSessions,
-    loadOlderMessages,
-    messagesRefreshing,
-    loadSessions,
-    hasOlderSessions,
-    archivedCount,
-    archivedSessions,
-    archivedExpanded,
-    archivedLoading,
-    hasOlderArchivedSessions,
-    incompleteActive,
-    incompleteArchived,
-    activePreferenceRevision: activePreferenceRevisionRef.current,
-    loadMoreArchivedSessions: () => loadArchivedSessions({ more: true }),
-    toggleArchived,
-    setSessionPreference,
-    preferencePendingSessionIds,
-    olderMessagesLoading,
-    olderSessionsLoading,
-    projectsRefreshing,
-    recentProjects,
-    refreshModelLimits,
-    refreshSessionPreferences,
-    refreshProjects,
-    revalidateSessions,
-    sessionsRefreshing,
-  };
 
   function isCurrentSessionLoad(
     generation: number,
@@ -2746,6 +2245,36 @@ export function useProjectSessions({
       );
     }
   }
+
+  return {
+    hasOlderMessages,
+    loadMessages,
+    loadMoreSessions,
+    loadOlderMessages,
+    messagesRefreshing,
+    loadSessions,
+    hasOlderSessions,
+    archivedCount,
+    archivedSessions,
+    archivedExpanded,
+    archivedLoading,
+    hasOlderArchivedSessions,
+    incompleteActive,
+    incompleteArchived,
+    activePreferenceRevision: activePreferenceRevisionRef.current,
+    loadMoreArchivedSessions: () => loadArchivedSessions({ more: true }),
+    toggleArchived,
+    setSessionPreference,
+    preferencePendingSessionIds,
+    olderMessagesLoading,
+    olderSessionsLoading,
+    projectsRefreshing,
+    recentProjects,
+    refreshSessionPreferences,
+    refreshProjects,
+    revalidateSessions,
+    sessionsRefreshing,
+  };
 }
 
 function appendUniqueSessions(
@@ -2874,13 +2403,13 @@ function normalizeCatalogSessions(value: unknown): Session[] {
   );
 }
 
-function normalizeProjects(value: unknown): OpencodeProject[] {
+function normalizeProjects(value: unknown): DeviceProject[] {
   if (!Array.isArray(value)) return [];
   return value
     .filter(isObject)
     .map((project, index) => {
       const time = isObject(project.time) ? project.time : {};
-      const normalized: OpencodeProject = {
+      const normalized: DeviceProject = {
         id: stringValue(project.id, `project_${index}`),
         worktree: stringValue(
           project.worktree,

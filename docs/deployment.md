@@ -165,8 +165,8 @@ See ADR-0060. Stage records contain no exception text or process output.
 - Cloud accepts browser traffic over HTTPS.
 - Agent connects outbound to Cloud over a persistent tunnel.
 - Cloud never opens inbound connections to productivity devices.
-- Agent calls local opencode only through `127.0.0.1`.
-- Raw opencode ports must not be published through Caddy, Nginx, firewall rules, or tunnel products.
+- The Agent runs the Pi SDK sidecar locally and reaches Cloud only through the outbound tunnel.
+- Do not publish local Pi runtime ports or workspaces through Caddy, Nginx, firewall rules, or tunnel products.
 
 ## Direct Transport STUN
 

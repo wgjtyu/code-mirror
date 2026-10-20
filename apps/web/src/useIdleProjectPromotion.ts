@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { OpencodeProject, logFrontend } from "./api";
+import { DeviceProject, logFrontend } from "./api";
 import { promoteIdleProjects } from "./idleProjectPromotion";
 import type { ProjectListMetrics } from "./ProjectList";
 
@@ -7,7 +7,7 @@ type UseIdleProjectPromotionOptions = {
   enabled: boolean;
   idleProjectTimes: Map<string, number>;
   projectListMetrics: ProjectListMetrics;
-  recentProjects: OpencodeProject[];
+  recentProjects: DeviceProject[];
   reorderDeviceProjects: (deviceId: string, orderedProjectKeys: string[]) => void;
   selectedDeviceId: string;
 };

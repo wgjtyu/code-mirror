@@ -1,24 +1,14 @@
-import { InboxHistoryItem, PendingPermission, PendingPiApproval, PendingQuestion } from "./store";
+import { InboxHistoryItem, PendingPiApproval } from "./store";
 import { canOperate, effectiveAccessRole, AccessRole } from "./accessRoles";
 import { Device, PiApprovalHistoryItem, ProjectResource, SessionResource } from "./api";
 import { interactionCompositeKey, interactionCompositeKeyForItem } from "./interactionIdentity";
 
-export type InboxInteractionKind = "permission" | "pi-approval" | "question";
+export type InboxInteractionKind = "pi-approval";
 
-export type InboxInteraction =
-  | { kind: "permission"; item: PendingPermission }
-  | { kind: "pi-approval"; item: PendingPiApproval }
-  | { kind: "question"; item: PendingQuestion };
+export type InboxInteraction = { kind: "pi-approval"; item: PendingPiApproval };
 
 export function inboxInteractionKey(kind: InboxInteractionKind, deviceId: string, interactionId: string, projectPath = "", sessionId = ""): string {
-  return interactionCompositeKey({
-    backend: kind === "pi-approval" ? "pi" : "opencode",
-    deviceId,
-    projectPath,
-    sessionId,
-    kind,
-    id: interactionId,
-  });
+  return interactionCompositeKey({ backend: "pi", deviceId, projectPath, sessionId, kind, id: interactionId });
 }
 
 export function interactionIdentity(kind: InboxInteractionKind, deviceId: string, interactionId: string): string {
@@ -31,28 +21,19 @@ export function inboxInteractionKeyForItem(interaction: InboxInteraction): strin
 
 export function sortInboxInteractions(items: InboxInteraction[]): InboxInteraction[] {
   return [...items].sort((left, right) => {
-    const leftCreatedAt = interactionCreatedAt(left);
-    const rightCreatedAt = interactionCreatedAt(right);
+    const leftCreatedAt = Date.parse(left.item.createdAt) || 0;
+    const rightCreatedAt = Date.parse(right.item.createdAt) || 0;
     if (leftCreatedAt !== rightCreatedAt) return leftCreatedAt - rightCreatedAt;
-    const leftKey = inboxInteractionKeyForItem(left);
-    const rightKey = inboxInteractionKeyForItem(right);
-    if (!leftKey && !rightKey) return 0;
-    if (!leftKey) return -1;
-    if (!rightKey) return 1;
-    return leftKey.localeCompare(rightKey);
+    return inboxInteractionKeyForItem(left).localeCompare(inboxInteractionKeyForItem(right));
   });
 }
 
 export function interactionSessionId(interaction: InboxInteraction): string {
-  return interaction.kind === "pi-approval" ? interaction.item.sessionId : interaction.item.sessionID;
+  return interaction.item.sessionId;
 }
 
 export function interactionProjectPath(interaction: InboxInteraction): string {
   return interaction.item.projectPath;
-}
-
-function interactionCreatedAt(interaction: InboxInteraction): number {
-  return interaction.kind === "pi-approval" ? Date.parse(interaction.item.createdAt) || 0 : interaction.item.createdAt;
 }
 
 export type QueueBuildResult<T> = {
@@ -82,9 +63,7 @@ export function queueInteractions<T extends { key: string }>(
   let active: T | null = null;
   const queue: T[] = [];
   let skippedAlreadyActive = 0;
-  if (eligible.length === 0) {
-    return { queue, active, skippedDeferred, skippedAlreadyActive };
-  }
+  if (eligible.length === 0) return { queue, active, skippedDeferred, skippedAlreadyActive };
   if (activeKey) {
     const matchIndex = eligible.findIndex((candidate) => candidate.key === activeKey);
     if (matchIndex >= 0) {
@@ -133,30 +112,11 @@ export function resolveInboxOperability({ selectedDeviceId, itemDeviceId, sessio
   };
 }
 
-export function annotateInboxInteractions(
-  permissions: PendingPermission[],
-  questions: PendingQuestion[],
-  piApprovals: PendingPiApproval[] = [],
-): InboxInteraction[] {
-  const interactions: InboxInteraction[] = [];
-  for (const permission of permissions) {
-    interactions.push({ kind: "permission", item: permission });
-  }
-  for (const question of questions) {
-    interactions.push({ kind: "question", item: question });
-  }
-  for (const approval of piApprovals) {
-    interactions.push({ kind: "pi-approval", item: approval });
-  }
-  return sortInboxInteractions(interactions);
+export function annotateInboxInteractions(piApprovals: PendingPiApproval[] = []): InboxInteraction[] {
+  return sortInboxInteractions(piApprovals.map((approval) => ({ kind: "pi-approval", item: approval })));
 }
 
-// 已处理的历史条目复用同一审批弹窗：把历史记录还原为 InboxInteraction。
-// 权限和提问的历史保留完整条目；Pi 审批历史只保留摘要，补齐渲染必需字段后
-// 仅供只读展示，不会用于响应。
 export function historyInteraction(entry: InboxHistoryItem): InboxInteraction {
-  if (entry.kind === "permission") return { kind: "permission", item: entry.item };
-  if (entry.kind === "question") return { kind: "question", item: entry.item };
   return {
     kind: "pi-approval",
     item: {
@@ -177,28 +137,14 @@ export type InboxHistorySettlement = {
   respondedAt: number;
 };
 
-// 历史弹窗顶部展示的已处理结论；提问额外展示当时选择的答案。
 export function historySettlement(entry: InboxHistoryItem): InboxHistorySettlement {
-  if (entry.kind === "question") {
-    const answers = (entry.answers || []).map((values) => values.join(", ")).filter(Boolean).join(" | ");
-    return {
-      label: entry.rejected ? "Rejected" : "Answered",
-      detail: entry.rejected ? undefined : answers || undefined,
-      rejected: Boolean(entry.rejected),
-      respondedAt: entry.respondedAt,
-    };
-  }
   if (entry.response === "once") return { label: "Allowed once", rejected: false, respondedAt: entry.respondedAt };
-  if (entry.response === "always") return { label: "Always allowed", rejected: false, respondedAt: entry.respondedAt };
   if (entry.response === "session") return { label: "Allowed for session", rejected: false, respondedAt: entry.respondedAt };
   return { label: "Rejected", rejected: true, respondedAt: entry.respondedAt };
 }
 
-// 审批历史匹配的时间窗口：本地记录时间与 Agent 判定时间的时钟偏差应在此范围内。
 const PI_APPROVAL_MATCH_WINDOW_MS = 10 * 60 * 1000;
 
-// 将 Inbox 历史记录与 Agent 审批历史匹配：同一工具、同一结论，且判定时间
-// 与本地记录时间最接近。超出窗口或时间无效时不匹配，避免串到另一次审批。
 export function matchPiApprovalHistory(
   items: readonly PiApprovalHistoryItem[],
   entry: Extract<InboxHistoryItem, { kind: "pi-approval" }>,

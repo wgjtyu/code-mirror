@@ -33,7 +33,7 @@ describe("validatePushPayload", () => {
   });
 
   it("accepts interaction source keys (ADR-0083)", () => {
-    for (const sourceKey of ["opencode:dev_1:ses_1:permission:per_1", "pi:dev_1:pi-approval:appr_1"]) {
+    for (const sourceKey of ["pi:dev_1:pi-approval:appr_1"]) {
       expect(validatePushPayload({ v: PUSH_VERSION, notificationId: "n", sourceKey, title: "t", body: "", url: "/" })).toMatchObject({ sourceKey });
     }
   });

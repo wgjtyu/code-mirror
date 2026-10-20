@@ -2,17 +2,16 @@ import { useEffect, useRef } from "react";
 import { interactionEventsURL, isPiProjectWorkspaceKey, listPiApprovals, piProjectIdFromWorkspaceKey } from "./api";
 import { interactionCompositeKeyForItem, parseInteractionCompositeKey } from "./interactionIdentity";
 import { logPiApprovalDiagnostic } from "./piApprovalDiagnostics";
-import { parseOpencodeEvent } from "./opencodeEventParser";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { getSessionProjectInfo, sessionProjectIndexKey } from "./pending";
 import { type PendingPiApproval, useWebStore } from "./store";
-import type { OpencodeEvent, SessionStatusType } from "./useOpencodeEvents";
+import type { SessionStatusType } from "./sessionStatus";
 import { prunePiChatScopes } from "./piChatCache";
 import { publishPiSessionActivity } from "./piSessionActivity";
 import { isPiPromptSubmissionInFlight } from "./piPromptTracking";
 import { addAccountInteractionCoverage, clearAccountInteractionCoverage, removeAccountInteractionCoverage } from "./accountInteractionCoverage";
 
-type AccountInteractionBackend = "opencode" | "pi";
+type AccountInteractionBackend = "pi";
 
 type InteractionSource = {
     backend: AccountInteractionBackend;
@@ -25,7 +24,6 @@ type InteractionSource = {
 
 type UseAccountInteractionEventsOptions = {
     auth: string;
-    applyOpencodeInteractionEvent: (event: OpencodeEvent, updateSelectedStatus?: boolean, discover?: boolean) => boolean;
     notifyPiApprovalRequested: (approval: PendingPiApproval) => void;
     onApprovalDiscovered?: (approval: PendingPiApproval) => void;
 };
@@ -33,8 +31,6 @@ type UseAccountInteractionEventsOptions = {
 const eventTypes = [
     "connected",
     "scope_replaced",
-    "opencode_interaction",
-    "opencode_interaction_snapshot",
     "pi_approval_index",
     "pi_approval",
     "pi_session_status",
@@ -47,15 +43,12 @@ const eventTypes = [
 
 export function useAccountInteractionEvents({
     auth,
-    applyOpencodeInteractionEvent,
     notifyPiApprovalRequested,
     onApprovalDiscovered,
 }: UseAccountInteractionEventsOptions): void {
     const currentUserId = useWebStore((state) => state.currentUserId);
-    const applyRef = useRef(applyOpencodeInteractionEvent);
     const notifyRef = useRef(notifyPiApprovalRequested);
     const discoveredRef = useRef(onApprovalDiscovered);
-    applyRef.current = applyOpencodeInteractionEvent;
     notifyRef.current = notifyPiApprovalRequested;
     discoveredRef.current = onApprovalDiscovered;
 
@@ -77,7 +70,6 @@ export function useAccountInteractionEvents({
         let scopes: InteractionSource[] = [];
         let scopeRevision = 0;
         let cancelled = false;
-        let opencodeTail = Promise.resolve();
         const isCurrent = () => !cancelled && useWebStore.getState().currentUserId === trustedUserId;
         const invalidatePiRefreshes = (targetDeviceId?: string, preserveBaseline = false) => {
             for (const [key, controller] of refreshControllers) {
@@ -265,59 +257,6 @@ export function useAccountInteractionEvents({
                 refs.delete(key);
             }
         });
-        listen("opencode_interaction", (frame) => {
-            const trustedDeviceId = frameString(frame, "deviceId");
-            if (!trustedDeviceId) return;
-            opencodeTail = opencodeTail.then(async () => {
-                const event = await parseOpencodeEvent(JSON.stringify(frame));
-                if (!event || !isCurrent()) return;
-                event.deviceId = trustedDeviceId;
-                event.projectPath = frameString(frame, "projectPath") || event.projectPath;
-                event.sessionID ||= frameString(frame, "sessionId", "sessionID");
-                if (!scopes.some((scope) => scopeContains(scope, interactionSourceForOpencodeEvent(event)))) return;
-                rememberEventSource(event);
-                applyRef.current(event);
-            }).catch(() => undefined);
-        });
-        listen("opencode_interaction_snapshot", (frame) => {
-            const revision = scopeRevision;
-            opencodeTail = opencodeTail.then(async () => {
-                const deviceId = frameString(frame, "deviceId");
-                const projectId = frameString(frame, "projectId", "projectID");
-                const projectPath = frameString(frame, "projectPath");
-                const values = Array.isArray(frame.interactions) ? frame.interactions : null;
-                if (!deviceId || !projectPath || !values) return;
-                if (revision !== scopeRevision || !scopes.some((scope) => scope.backend === "opencode" && scope.deviceId === deviceId)) return;
-                const keys = new Set<string>();
-                for (const value of values) {
-                    if (!isRecord(value)) continue;
-                    const event = await parseOpencodeEvent(JSON.stringify({ ...value, deviceId, projectId, projectPath }));
-                    if (!event || !isCurrent() || revision !== scopeRevision) return;
-                    event.deviceId = deviceId;
-                    event.projectID ||= projectId;
-                    event.projectPath ||= projectPath;
-                    const target = interactionSourceForOpencodeEvent(event);
-                    if (!scopes.some((scope) => scopeContains(scope, target))) continue;
-                    if (event.permission) keys.add(interactionCompositeKeyForItem("permission", { ...event.permission, deviceId, projectPath }));
-                    if (event.question) keys.add(interactionCompositeKeyForItem("question", { ...event.question, deviceId, projectPath }));
-                    rememberEventSource(event);
-                    applyRef.current(event, false, false);
-                }
-                if (!isCurrent() || revision !== scopeRevision) return;
-                useWebStore.setState((store) => ({
-                    pendingPermissions: store.pendingPermissions.filter((item) => item.deviceId !== deviceId || item.projectPath !== projectPath || !scopes.some((scope) => scopeContains(scope, interactionSourceForPending("opencode", item.deviceId, item.projectID, item.projectPath, item.sessionID))) || keys.has(interactionCompositeKeyForItem("permission", item))),
-                    pendingQuestions: store.pendingQuestions.filter((item) => item.deviceId !== deviceId || item.projectPath !== projectPath || !scopes.some((scope) => scopeContains(scope, interactionSourceForPending("opencode", item.deviceId, item.projectID, item.projectPath, item.sessionID))) || keys.has(interactionCompositeKeyForItem("question", item))),
-                    deferredInboxKeys: store.deferredInboxKeys.filter((key) => {
-                        const identity = parseInteractionCompositeKey(key);
-                        return !identity
-                            || identity.backend !== "opencode"
-                            || identity.deviceId !== deviceId
-                            || identity.projectPath !== projectPath
-                            || keys.has(key);
-                    }),
-                }));
-            }).catch(() => undefined);
-        });
         listen("pi_approval_index", (frame) => {
             const nextRefs = parsePiApprovalRefs(frame).filter((ref) => scopes.some((scope) => scopeContains(scope, ref)));
             const deviceId = frameString(frame, "deviceId");
@@ -436,7 +375,6 @@ export function useAccountInteractionEvents({
         });
         listen("source_ready", (frame) => {
             const target = parseSource(frame);
-            if (target?.backend === "opencode") addAccountInteractionCoverage("opencode", target.deviceId);
             if (target?.backend === "pi" && scopes.some((scope) => scope.backend === "pi" && scope.deviceId === target.deviceId)) {
                 publishPiSessionActivity({ userId: trustedUserId, deviceId: target.deviceId, reset: true });
             }
@@ -487,22 +425,6 @@ export function useAccountInteractionEvents({
 
 function replaceScope(scopes: InteractionSource[]) {
     const store = useWebStore.getState();
-    const pendingPermissions = store.pendingPermissions.filter((item) => scopes.some((scope) => scopeContains(scope, {
-        backend: "opencode",
-        deviceId: item.deviceId,
-        projectId: item.projectID || getSessionProjectInfo(store.sessionProjectIndex, item.sessionID, item.deviceId)?.projectID || "",
-        projectPath: item.projectPath,
-        sessionId: item.sessionID,
-        fullDevice: false,
-    })));
-    const pendingQuestions = store.pendingQuestions.filter((item) => scopes.some((scope) => scopeContains(scope, {
-        backend: "opencode",
-        deviceId: item.deviceId,
-        projectId: item.projectID || getSessionProjectInfo(store.sessionProjectIndex, item.sessionID, item.deviceId)?.projectID || "",
-        projectPath: item.projectPath,
-        sessionId: item.sessionID,
-        fullDevice: false,
-    })));
     const pendingPiApprovals = store.pendingPiApprovals.filter((item) => scopes.some((scope) => scopeContains(scope, {
         backend: "pi",
         deviceId: item.deviceId,
@@ -521,7 +443,7 @@ function replaceScope(scopes: InteractionSource[]) {
         if (!projectID) return true;
         return matchingSources.some((scope) => scope.projectId === projectID);
     });
-    useWebStore.setState({ pendingPermissions, pendingQuestions, pendingPiApprovals, deferredInboxKeys });
+    useWebStore.setState({ pendingPiApprovals, deferredInboxKeys });
 }
 
 type PiSessionStatusSource = InteractionSource & { status: "busy" | "idle" };
@@ -699,11 +621,10 @@ function parsePiApprovalRefs(frame: Record<string, unknown>): InteractionSource[
 }
 
 function parseSource(frame: Record<string, unknown>, fallbackBackend?: AccountInteractionBackend): InteractionSource | undefined {
-    const backendValue = frameString(frame, "backend", "source");
-    const backend = backendValue === "opencode" || backendValue === "pi" ? backendValue : fallbackBackend;
+    const backend = "pi" as const;
     const deviceId = frameString(frame, "deviceId");
     const sessionId = frameString(frame, "sessionId", "sessionID");
-    if (!backend || !deviceId) return undefined;
+    if (!deviceId) return undefined;
     return {
         backend,
         deviceId,
@@ -732,28 +653,6 @@ function sameSource(left: InteractionSource, right: InteractionSource) {
 
 function sourceKey(source: InteractionSource) {
     return [source.backend, source.deviceId, source.projectId, source.projectPath, source.sessionId].map(encodeURIComponent).join(":");
-}
-
-function rememberEventSource(event: OpencodeEvent) {
-    const deviceId = event.deviceId;
-    const sessionID = event.sessionID;
-    if (!deviceId || !sessionID || (!event.projectID && !event.projectPath)) return;
-    useWebStore.setState((store) => {
-        const previous = getSessionProjectInfo(store.sessionProjectIndex, sessionID, deviceId);
-        const info = {
-            ...previous,
-            deviceId,
-            projectID: event.projectID || previous?.projectID,
-            projectPath: event.projectPath || previous?.projectPath || "",
-        };
-        const sessionProjectIndex = { ...store.sessionProjectIndex, [sessionProjectIndexKey(deviceId, sessionID)]: info };
-        if (!store.sessionProjectIndex[sessionID] || store.sessionProjectIndex[sessionID].deviceId === deviceId) sessionProjectIndex[sessionID] = info;
-        return { sessionProjectIndex };
-    });
-}
-
-function interactionSourceForOpencodeEvent(event: OpencodeEvent): InteractionSource {
-    return interactionSourceForPending("opencode", event.deviceId || "", event.projectID, event.projectPath, event.sessionID || "");
 }
 
 function interactionSourceForPending(backend: AccountInteractionBackend, deviceId: string, projectId: string | undefined, projectPath: string | undefined, sessionId: string): InteractionSource {

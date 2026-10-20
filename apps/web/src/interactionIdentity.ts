@@ -1,7 +1,7 @@
-export type InteractionKind = "permission" | "pi-approval" | "question";
+export type InteractionKind = "pi-approval";
 
 export type InteractionIdentity = {
-    backend: "opencode" | "pi";
+    backend: "pi";
     deviceId: string;
     projectPath: string;
     sessionId: string;
@@ -19,7 +19,7 @@ export type InteractionIdentityItem = {
 
 export function interactionIdentityForItem(kind: InteractionKind, item: InteractionIdentityItem): InteractionIdentity {
     return {
-        backend: kind === "pi-approval" ? "pi" : "opencode",
+        backend: "pi",
         deviceId: item.deviceId,
         projectPath: item.projectPath,
         sessionId: item.sessionId || item.sessionID || "",
@@ -52,10 +52,9 @@ export function parseInteractionCompositeKey(key: string): InteractionIdentity |
     if (parts.length !== 6) return undefined;
     try {
         const [backend, deviceId, projectPath, sessionId, kind, id] = parts.map(decodeURIComponent);
-        if ((backend !== "opencode" && backend !== "pi")
-            || (kind !== "permission" && kind !== "pi-approval" && kind !== "question")
+        if (backend !== "pi"
+            || kind !== "pi-approval"
             || !deviceId || deviceId === "_" || !id || id === "_") return undefined;
-        if ((backend === "pi") !== (kind === "pi-approval")) return undefined;
         return {
             backend,
             deviceId,

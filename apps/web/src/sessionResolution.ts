@@ -1,6 +1,5 @@
 import { MutableRefObject } from "react";
 import { ProjectResource, SessionResource, logFrontend } from "./api";
-import { PendingPermission } from "./store";
 import { Session } from "./api";
 import { shortSessionID } from "./messageUtils";
 import { projectName } from "./appHelpers";
@@ -12,28 +11,10 @@ type SessionResolutionDeps = {
   pendingTaskSessionsRef: MutableRefObject<Record<string, { title?: string; projectPath?: string; createdAt?: number }>>;
   sessionResourcesRef: MutableRefObject<SessionResource[]>;
   projectResourcesRef: MutableRefObject<ProjectResource[]>;
-  loggedPermissionIdsRef: MutableRefObject<Set<string>>;
 };
 
 export function createSessionResolution(deps: SessionResolutionDeps) {
-  const { sessionsRef, pendingTaskSessionsRef, sessionResourcesRef, projectResourcesRef, loggedPermissionIdsRef } = deps;
-
-  function logPermissionRequested(permission: PendingPermission) {
-    const identity = `${encodeURIComponent(permission.deviceId || "_")}:${encodeURIComponent(permission.id || "_")}`;
-    if (loggedPermissionIdsRef.current.has(identity)) return;
-    loggedPermissionIdsRef.current.add(identity);
-    const metadataKeys = permission.metadata ? Object.keys(permission.metadata) : [];
-    void logFrontend("warn", "permission requested", {
-      permissionID: permission.id,
-      sessionID: permission.sessionID,
-      messageID: permission.messageID,
-      callID: permission.callID,
-      type: permission.type,
-      metadataKeys,
-      hasMetadata: metadataKeys.length > 0,
-      detailReason: metadataKeys.length > 0 ? "metadata_present" : "metadata_missing_permission_details_unavailable",
-    });
-  }
+  const { sessionsRef, pendingTaskSessionsRef, sessionResourcesRef, projectResourcesRef } = deps;
 
   function resolveSessionTitle(sessionID: string) {
     if (!sessionID) return "Session";
@@ -80,7 +61,7 @@ export function createSessionResolution(deps: SessionResolutionDeps) {
     };
   }
 
-  return { logPermissionRequested, resolveSessionTitle, resolveNotificationContext };
+  return { resolveSessionTitle, resolveNotificationContext };
 }
 
 // Builds a sessionID -> title lookup for Inbox display fallbacks. Entries are

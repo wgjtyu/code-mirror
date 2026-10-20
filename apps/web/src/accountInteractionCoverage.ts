@@ -1,4 +1,4 @@
-export type AccountInteractionBackend = "opencode" | "pi";
+export type AccountInteractionBackend = "pi";
 
 const coveredSources = new Set<string>();
 
