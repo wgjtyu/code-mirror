@@ -14,6 +14,7 @@ export function mergeProjectResources(projects: DeviceProject[], resources: Proj
     resourceOnlyProjects.push({
       id: resource.id,
       worktree: resource.directory,
+      title: resource.title,
       vcs: resource.vcs,
       lastActivityAt: resource.lastSessionAt,
       lastActivityTime: lastSessionTime || undefined,

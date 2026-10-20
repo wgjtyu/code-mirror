@@ -5,6 +5,7 @@ type UseConsoleBootstrapOptions = {
   auth: string;
   refreshDevices: () => Promise<void>;
   refreshMyShares: () => Promise<void>;
+  refreshProjects: (deviceId?: string) => Promise<void>;
   refreshProjectResources: () => Promise<unknown>;
   refreshSessionResources: () => Promise<void>;
   selectedDeviceId: string;
@@ -17,6 +18,7 @@ export function useConsoleBootstrap({
   auth,
   refreshDevices,
   refreshMyShares,
+  refreshProjects,
   refreshProjectResources,
   refreshSessionResources,
   selectedDeviceId,
@@ -34,6 +36,8 @@ export function useConsoleBootstrap({
     if (auth !== "authenticated" || !selectedDeviceId) return;
     let cancelled = false;
     void (async () => {
+      await refreshProjects(selectedDeviceId);
+      if (cancelled) return;
       await refreshProjectResources();
       if (cancelled) return;
       await refreshSessionResources();
