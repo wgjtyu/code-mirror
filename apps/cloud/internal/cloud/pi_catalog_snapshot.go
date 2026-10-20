@@ -237,6 +237,11 @@ FROM pi_sessions WHERE device_id = ? AND project_id = ?`, deviceID, project.ID)
 			LastActivityTime: updated.UnixMilli(),
 		})
 	}
+	// 快照里没有该项目的会话时不能当成权威空结果：索引可能尚未完成首次扫描，
+	// 或者推送链路暂时为空。回退到隧道读取，避免项目目录错误显示为空。
+	if len(cards) == 0 {
+		return nil, "", false
+	}
 	sort.SliceStable(cards, func(i, j int) bool {
 		if cards[i].LastActivityTime != cards[j].LastActivityTime {
 			return cards[i].LastActivityTime > cards[j].LastActivityTime

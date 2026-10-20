@@ -106,3 +106,23 @@ func TestPiResetClearsCatalogSnapshot(t *testing.T) {
 		t.Fatal("snapshot survived a runtime reset")
 	}
 }
+
+func TestPiCatalogSnapshotDoesNotServeEmptyProject(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	device := createDeviceForTest(t, server, cookie, "pi").Device
+	meta := insertPiEventSession(t, server, device, owner.ID, "/work/proj", "catalog_native")
+	pushPiCatalogIndex(t, server, device, owner, meta.NativeID, meta.Cwd, "Pushed title", 1)
+
+	// 同一快照下创建一个没有会话的项目；空快照不能替代隧道读取。
+	emptyProjectID := server.resources.projectMetadataID(device.ID, "/work/empty")
+	if _, err := server.resources.db.Exec(`INSERT INTO projects (id, device_id, owner_user_id, directory, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		emptyProjectID, device.ID, owner.ID, "/work/empty", "empty", time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	recorder := listProjectSessionsRequest(t, server, cookie, emptyProjectID, device.ID)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("empty snapshot served without tunnel: status = %d body = %s", recorder.Code, recorder.Body.String())
+	}
+}
