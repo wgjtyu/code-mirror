@@ -2,10 +2,6 @@ export type AgentConfig = {
    cloudUrl: string;
    deviceId: string;
    deviceToken: string;
-   backendKind: "opencode" | "pi" | "hybrid";
-   opencodePath: string;
-   opencodeHost: string;
-   portBase: number;
    workspaceRoots: string[];
    updateUrl: string;
    autoUpdate: boolean;
@@ -34,22 +30,6 @@ export type UpdateProgress = {
   percent: number;
   speed: number;
   error?: string;
-};
-
-export type OpencodeServe = {
-  serveRoot?: string;
-  projectPath: string;
-  baseURL: string;
-  host: string;
-  port: number;
-  running: boolean;
-  pid?: number;
-  restored?: boolean;
-  runtimeStatus?: "unknown" | "idle" | "busy" | "retry" | "error";
-  busySessionCount?: number;
-  lastRequestAt?: string;
-  lastEventAt?: string;
-  statusError?: string;
 };
 
 export type PiRuntimeStatus = {
@@ -85,11 +65,9 @@ export type AgentStatus = {
    deviceId?: string;
    hasDeviceToken?: boolean;
    workspaceRoots?: string[];
-   backendKind?: string;
    configured?: boolean;
    connectionStatus?: ConnectionStatus;
    runtimeAvailable?: boolean;
-   opencodeServes?: OpencodeServe[];
    piRuntime?: PiRuntimeStatus;
  };
 

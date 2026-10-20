@@ -557,12 +557,12 @@ func (u PiContextUsage) Validate() error {
 // 息；chat.resync 不携带消息，要求客户端重新拉取。chat.replaced 仅为兼容
 // 旧版 bridge 的整窗替换。Cursor identity 只在 sidecar 进程生命周期内稳定。
 type PiChatEvent struct {
-	Type      string          `json:"type"`
-	SessionID string          `json:"sessionId"`
-	Cwd       string          `json:"cwd,omitempty"`
-	Epoch     string          `json:"epoch"`
-	Sequence  uint64          `json:"sequence"`
-	Status    string          `json:"status"`
+	Type      string `json:"type"`
+	SessionID string `json:"sessionId"`
+	Cwd       string `json:"cwd,omitempty"`
+	Epoch     string `json:"epoch"`
+	Sequence  uint64 `json:"sequence"`
+	Status    string `json:"status"`
 	// BaseMessageID 是上一次已发送窗口的最后一条消息 id，仅用于 chat.delta。
 	BaseMessageID string `json:"baseMessageId,omitempty"`
 	// Messages 在 chat.delta 中是新增或内容变化的子集；在 chat.replaced 中是整窗。

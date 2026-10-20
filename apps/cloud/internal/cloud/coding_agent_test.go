@@ -61,7 +61,7 @@ func newTestServerWithDB(t *testing.T) *Server {
 
 func createTestPiDevice(t *testing.T, server *Server) *Device {
 	t.Helper()
-	dev, _, err := server.devices.createWithBackendKind("usr_owner", "pi-device", string(protocol.BackendKindPi))
+	dev, _, err := server.devices.create("usr_owner", "pi-device")
 	if err != nil {
 		t.Fatalf("create pi device: %v", err)
 	}
@@ -70,24 +70,11 @@ func createTestPiDevice(t *testing.T, server *Server) *Device {
 
 func createTestOpencodeDevice(t *testing.T, server *Server) *Device {
 	t.Helper()
-	dev, _, err := server.devices.createWithBackendKind("usr_owner", "opencode-device", string(protocol.BackendKindOpencode))
+	dev, _, err := server.devices.create("usr_owner", "opencode-device")
 	if err != nil {
 		t.Fatalf("create opencode device: %v", err)
 	}
 	return dev
-}
-
-func TestCodingAgentRejectsWrongBackend(t *testing.T) {
-	server := newTestServerWithDB(t)
-	dev := createTestOpencodeDevice(t, server)
-	cookie := login(t, server)
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"project.list"}`))
-	req.AddCookie(cookie)
-	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403", rec.Code)
-	}
 }
 
 func TestCodingAgentRequiresAuth(t *testing.T) {
@@ -245,12 +232,12 @@ func TestCodingAgentCreateRequiresProject(t *testing.T) {
 func TestCodingAgentCrossDeviceProjectRejected(t *testing.T) {
 	server := newTestServerWithDB(t)
 	dev := createTestPiDevice(t, server)
-	otherDev, _, err := server.devices.createWithBackendKind("usr_owner", "other", string(protocol.BackendKindPi))
+	otherDev, _, err := server.devices.create("usr_owner", "other")
 	if err != nil {
 		t.Fatalf("create other device: %v", err)
 	}
 	cookie := login(t, server)
-	otherProjectID := server.resources.projectMetadataID(otherDev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/other/cwd")
+	otherProjectID := server.resources.projectMetadataID(otherDev.ID, "/other/cwd")
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.list","projectId":"`+otherProjectID+`"}`))
 	req.AddCookie(cookie)
@@ -263,7 +250,7 @@ func TestCodingAgentCrossDeviceProjectRejected(t *testing.T) {
 func TestCodingAgentApprovalWrongDeviceSessionIsNotFound(t *testing.T) {
 	server := newTestServerWithDB(t)
 	dev := createTestPiDevice(t, server)
-	otherDev, _, err := server.devices.createWithBackendKind("usr_owner", "other", string(protocol.BackendKindPi))
+	otherDev, _, err := server.devices.create("usr_owner", "other")
 	if err != nil {
 		t.Fatalf("create other device: %v", err)
 	}
@@ -311,9 +298,9 @@ func TestCodingAgentOperatorCanCreateSession(t *testing.T) {
 	server := newTestServerWithDB(t)
 	dev := createTestPiDevice(t, server)
 	adminCookie := login(t, server)
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/work/proj")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, string(protocol.BackendKindPi), "usr_owner", "/work/proj", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(dev.ID, "/work/proj")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, "usr_owner", "/work/proj", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 	rec := httptest.NewRecorder()
@@ -332,7 +319,7 @@ func TestCodingAgentViewerCannotCreateSession(t *testing.T) {
 		t.Fatalf("create user: %v", err)
 	}
 	memberCookie := loginWithCredentials(t, server, "member_user", "member_pass", http.StatusOK)
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/work/proj")
+	projectID := server.resources.projectMetadataID(dev.ID, "/work/proj")
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.create","projectId":"`+projectID+`"}`))
 	req.AddCookie(memberCookie)
@@ -342,22 +329,9 @@ func TestCodingAgentViewerCannotCreateSession(t *testing.T) {
 	}
 }
 
-func TestOpencodeRouteRejectsPiDevice(t *testing.T) {
-	server := newTestServerWithDB(t)
-	dev := createTestPiDevice(t, server)
-	cookie := login(t, server)
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/opencode", strings.NewReader(`{"id":"oc-1","method":"GET","path":"/global/health"}`))
-	req.AddCookie(cookie)
-	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403", rec.Code)
-	}
-}
-
 func TestRPCRouteNarrowedToDiagnostics(t *testing.T) {
 	server := newTestServerWithDB(t)
-	dev := createTestOpencodeDevice(t, server)
+	dev := createTestPiDevice(t, server)
 	cookie := login(t, server)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/rpc", strings.NewReader(`{"id":"rpc-1","method":"GET","path":"/session"}`))
@@ -370,7 +344,7 @@ func TestRPCRouteNarrowedToDiagnostics(t *testing.T) {
 
 func TestRPCRouteRejectsDiagnosticsWithBody(t *testing.T) {
 	server := newTestServerWithDB(t)
-	dev := createTestOpencodeDevice(t, server)
+	dev := createTestPiDevice(t, server)
 	cookie := login(t, server)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/rpc", strings.NewReader(`{"id":"rpc-1","method":"GET","path":"/global/health","body":"{}"}`))
@@ -383,7 +357,7 @@ func TestRPCRouteRejectsDiagnosticsWithBody(t *testing.T) {
 
 func TestRPCRouteAllowsExactDiagnosticsNoTunnel(t *testing.T) {
 	server := newTestServerWithDB(t)
-	dev := createTestOpencodeDevice(t, server)
+	dev := createTestPiDevice(t, server)
 	cookie := login(t, server)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/rpc", strings.NewReader(`{"id":"rpc-1","method":"GET","path":"/global/health"}`))
@@ -527,9 +501,9 @@ func TestPiSessionGrantAcceptance(t *testing.T) {
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
 	dev := createTestPiDevice(t, server)
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/work/proj")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, string(protocol.BackendKindPi), admin.ID, "/work/proj", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(dev.ID, "/work/proj")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/work/proj", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 	sessionID := PiSessionID(dev.ID, "/work/proj", "native_grant_test", "test-secret")
@@ -754,9 +728,9 @@ func TestCodingAgentInvalidTitleChars(t *testing.T) {
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
 
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/opt/cm-root/titles")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, string(protocol.BackendKindPi), admin.ID, "/opt/cm-root/titles", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/titles")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/titles", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 	cases := []struct {
@@ -802,9 +776,9 @@ func TestCodingAgentSidecarNonNullArrays(t *testing.T) {
 	waitForTunnel(t, server, dev.ID)
 
 	// projectID for the session.list case.
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/opt/cm-root/nullarrays")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, string(protocol.BackendKindPi), "usr_owner", "/opt/cm-root/nullarrays", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/nullarrays")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, "usr_owner", "/opt/cm-root/nullarrays", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 
@@ -934,82 +908,6 @@ func TestPiApprovalAgentResponsesAreStrictAndCanonical(t *testing.T) {
 	}
 }
 
-// TestPiSessionIDNamespaceNoPrivilegeEscalation verifies that a reserved Pi
-// canonical id ("pis_") never resolves through the OpenCode session table, so
-// an attacker OpenCode device that reports a victim Pi id cannot manage or
-// upgrade the victim's grant, nor steer share-mutation locking to the wrong
-// device (req #1).
-func TestPiSessionIDNamespaceNoPrivilegeEscalation(t *testing.T) {
-	server := newTestServerWithDB(t)
-	adminCookie := login(t, server)
-	admin := currentUser(t, server, adminCookie)
-
-	// Victim: a Pi device with a seeded Pi session.
-	victimDev := createTestPiDevice(t, server)
-	projectID := server.resources.projectMetadataID(victimDev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/work/victim")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, victimDev.ID, string(protocol.BackendKindPi), admin.ID, "/work/victim", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
-		t.Fatalf("insert project: %v", err)
-	}
-	victimSessionID := PiSessionID(victimDev.ID, "/work/victim", "native_victim", "test-secret")
-	now := time.Now().UTC()
-	victimRow := &piSessionRow{ID: victimSessionID, DeviceID: victimDev.ID, ProjectID: projectID, OwnerUserID: admin.ID, NativeID: "native_victim", Cwd: "/work/victim", Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now}
-	if err := server.upsertPiSession(victimRow); err != nil {
-		t.Fatalf("upsert victim session: %v", err)
-	}
-
-	// Attacker: an OpenCode device owned by a different member.
-	attacker := createUser(t, server, adminCookie, `{"username":"attacker","password":"password123","role":"member"}`)
-	attackerCookie := loginWithCredentials(t, server, "attacker", "password123", http.StatusOK)
-	attackerDev := createTestOpencodeDevice(t, server)
-
-	// Attacker tries to persist an OpenCode session row whose id collides with
-	// the victim Pi session id. The OpenCode persistence path must refuse to
-	// create a "pis_" row (defense in depth).
-	server.resources.upsertSessions(attackerDev.ID, attackerDev.ID, string(protocol.BackendKindPi), "/work/victim",
-		json.RawMessage(`[{"id":"`+victimSessionID+`","title":"collide","directory":"/work/victim","updatedAt":"2026-01-01T00:00:00Z","lastActivityTime":0}]`))
-	var collideCount int
-	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM opencode_sessions WHERE id = ?", victimSessionID).Scan(&collideCount); err != nil {
-		t.Fatalf("count collide rows: %v", err)
-	}
-	if collideCount != 0 {
-		t.Fatalf("expected no opencode_sessions row with reserved pi id, got %d", collideCount)
-	}
-
-	// Admin creates a grant on the victim Pi session for the attacker.
-	grant := shareResourceForTest(t, server, adminCookie, resourceTypeSession, victimSessionID, attacker.ID, resourceRoleOperator)
-
-	// The attacker must NOT be able to manage/upgrade the victim's grant: the
-	// victim Pi session is owned by admin, not the attacker.
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPatch, "/api/shares/"+grant.ID, strings.NewReader(`{"role":"`+resourceRoleViewer+`"}`))
-	req.AddCookie(attackerCookie)
-	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("attacker upgrade grant status = %d, want 403 (body: %s)", rec.Code, rec.Body.String())
-	}
-
-	// The attacker must NOT be able to delete the victim's grant.
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodDelete, "/api/shares/"+grant.ID, nil)
-	req.AddCookie(attackerCookie)
-	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("attacker delete grant status = %d, want 403 (body: %s)", rec.Code, rec.Body.String())
-	}
-
-	// The grant must still resolve to the victim PI device, not the attacker's
-	// OpenCode device, so share-mutation locking targets the right device.
-	gotDeviceID := server.grantDeviceID(ResourceGrant{ResourceType: resourceTypeSession, ResourceID: victimSessionID})
-	if gotDeviceID != victimDev.ID {
-		t.Fatalf("grantDeviceID = %q, want victim device %q (attacker device %q)", gotDeviceID, victimDev.ID, attackerDev.ID)
-	}
-}
-
-// TestAdminDisableSerializesWithInFlightCodingAgent verifies that an admin
-// disable of a user blocks behind an in-flight coding-agent operation of that
-// user (per-user operation lock), so the operation finishes first and a later
-// operation fails because the user is disabled (req #2).
 func TestAdminDisableSerializesWithInFlightCodingAgent(t *testing.T) {
 	server := newTestServerWithDB(t)
 	adminCookie := login(t, server)
@@ -1018,7 +916,7 @@ func TestAdminDisableSerializesWithInFlightCodingAgent(t *testing.T) {
 	victim := createUser(t, server, adminCookie, `{"username":"victim","password":"password123","role":"member"}`)
 	victimCookie := loginWithCredentials(t, server, "victim", "password123", http.StatusOK)
 	// Create a Pi device owned by victim.
-	piDev, _, err := server.devices.createWithBackendKind(victim.ID, "victim-pi", string(protocol.BackendKindPi))
+	piDev, _, err := server.devices.create(victim.ID, "victim-pi")
 	if err != nil {
 		t.Fatalf("create pi device: %v", err)
 	}
@@ -1097,72 +995,6 @@ func TestAdminDisableSerializesWithInFlightCodingAgent(t *testing.T) {
 	}
 }
 
-// TestGenericRoutesFilterPiProjects verifies that Pi backend projects are
-// filtered from generic OpenCode project routes while the shared session
-// catalog endpoint remains available for Pi Recent Sessions.
-func TestGenericRoutesFilterPiProjects(t *testing.T) {
-	server := newTestServerWithDB(t)
-	adminCookie := login(t, server)
-	admin := currentUser(t, server, adminCookie)
-
-	dev := createTestPiDevice(t, server)
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/work/pi-proj")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, string(protocol.BackendKindPi), admin.ID, "/work/pi-proj", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
-		t.Fatalf("insert project: %v", err)
-	}
-
-	// The shared session catalog route reaches the Pi backend; without an agent
-	// it reports the backend availability error rather than hiding the project.
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/resources/projects/"+projectID+"/sessions?deviceId="+dev.ID, nil)
-	req.AddCookie(adminCookie)
-	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("GET /projects/{id}/sessions status = %d, want 503 (body: %s)", rec.Code, rec.Body.String())
-	}
-
-	// The generic resolve route must also return 404 for a Pi project.
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/api/resources/projects/"+projectID, nil)
-	req.AddCookie(adminCookie)
-	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("GET /projects/{id} status = %d, want 404 (body: %s)", rec.Code, rec.Body.String())
-	}
-
-	// The list route includes Pi projects with an opaque workspace key so Recent
-	// Sessions can discover them without exposing the native workspace path.
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/api/resources/projects", nil)
-	req.AddCookie(adminCookie)
-	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /projects status = %d, want 200", rec.Code)
-	}
-	var listResp struct {
-		Projects []struct {
-			ID string `json:"id"`
-		} `json:"projects"`
-	}
-	if err := json.NewDecoder(rec.Body).Decode(&listResp); err != nil {
-		t.Fatalf("decode projects: %v", err)
-	}
-	foundPi := false
-	for _, p := range listResp.Projects {
-		if p.ID == projectID {
-			foundPi = true
-		}
-	}
-	if !foundPi {
-		t.Fatalf("Pi project %s missing from resource project list", projectID)
-	}
-}
-
-// oversizedReplyAgent returns a project.list with many small projects. The raw
-// body stays under MaxSessionCatalogBodyBytes (8 MiB), but the expanded public
-// JSON — which adds a canonical id, title and deviceId per item — exceeds the
-// bounded response writer limit, exercising the preflight size check (req #4).
 type oversizedReplyAgent struct {
 	done chan struct{}
 }
@@ -1193,9 +1025,9 @@ func TestCodingAgentProjectListOversizedResponse(t *testing.T) {
 	admin := currentUser(t, server, adminCookie)
 
 	dev := createTestPiDevice(t, server)
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/opt/cm-root/oversize")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, string(protocol.BackendKindPi), admin.ID, "/opt/cm-root/oversize", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/oversize")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/oversize", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 
@@ -1226,7 +1058,7 @@ func TestCodingAgentProjectListOversizedResponse(t *testing.T) {
 
 	// No project rows outside the one we pre-seeded should have been persisted.
 	var count int
-	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM opencode_projects WHERE device_id = ?", dev.ID).Scan(&count); err != nil {
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM projects WHERE device_id = ?", dev.ID).Scan(&count); err != nil {
 		t.Fatalf("count projects: %v", err)
 	}
 	if count != 1 {
@@ -1306,9 +1138,9 @@ func TestCodingAgentProjectListRejectsDuplicateCanonicalID(t *testing.T) {
 	admin := currentUser(t, server, adminCookie)
 
 	dev := createTestPiDevice(t, server)
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/opt/cm-root/dup")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, string(protocol.BackendKindPi), admin.ID, "/opt/cm-root/dup", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/dup")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/dup", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 
@@ -1337,7 +1169,7 @@ func TestCodingAgentProjectListRejectsDuplicateCanonicalID(t *testing.T) {
 		t.Fatalf("duplicate project.list status = %d, want 502 (body: %s)", rec.Code, rec.Body.String())
 	}
 	var count int
-	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM opencode_projects WHERE device_id = ?", dev.ID).Scan(&count); err != nil {
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM projects WHERE device_id = ?", dev.ID).Scan(&count); err != nil {
 		t.Fatalf("count projects: %v", err)
 	}
 	if count != 1 {
@@ -1357,7 +1189,7 @@ func TestAdminDemotionSerializesWithInFlightCodingAgent(t *testing.T) {
 	// victim is a non-default admin who owns a Pi device.
 	victim := createUser(t, server, adminCookie, `{"username":"victim","password":"password123","role":"admin"}`)
 	victimCookie := loginWithCredentials(t, server, "victim", "password123", http.StatusOK)
-	piDev, _, err := server.devices.createWithBackendKind(victim.ID, "victim-pi", string(protocol.BackendKindPi))
+	piDev, _, err := server.devices.create(victim.ID, "victim-pi")
 	if err != nil {
 		t.Fatalf("create pi device: %v", err)
 	}
@@ -1455,7 +1287,7 @@ func TestCodingAgentDisableInPreLockGap(t *testing.T) {
 	// victim is a member who owns a Pi device.
 	victim := createUser(t, server, adminCookie, `{"username":"victim2","password":"password123","role":"member"}`)
 	victimCookie := loginWithCredentials(t, server, "victim2", "password123", http.StatusOK)
-	piDev, _, err := server.devices.createWithBackendKind(victim.ID, "victim2-pi", string(protocol.BackendKindPi))
+	piDev, _, err := server.devices.create(victim.ID, "victim2-pi")
 	if err != nil {
 		t.Fatalf("create pi device: %v", err)
 	}
@@ -1557,14 +1389,14 @@ func TestAdminDemotionRacingSessionClose(t *testing.T) {
 	// victim is a non-default admin who owns a Pi device with a seeded session.
 	victim := createUser(t, server, adminCookie, `{"username":"victim3","password":"password123","role":"admin"}`)
 	victimCookie := loginWithCredentials(t, server, "victim3", "password123", http.StatusOK)
-	piDev, _, err := server.devices.createWithBackendKind(victim.ID, "victim3-pi", string(protocol.BackendKindPi))
+	piDev, _, err := server.devices.create(victim.ID, "victim3-pi")
 	if err != nil {
 		t.Fatalf("create pi device: %v", err)
 	}
 
-	projectID := server.resources.projectMetadataID(piDev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/work/proj")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, piDev.ID, string(protocol.BackendKindPi), victim.ID, "/work/proj", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(piDev.ID, "/work/proj")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, piDev.ID, victim.ID, "/work/proj", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 
@@ -1666,9 +1498,9 @@ func TestCodingAgentShareRevokeBeforeDeviceLock(t *testing.T) {
 	admin := currentUser(t, server, adminCookie)
 
 	dev := createTestPiDevice(t, server)
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/work/proj")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, string(protocol.BackendKindPi), admin.ID, "/work/proj", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(dev.ID, "/work/proj")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/work/proj", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 
@@ -1793,7 +1625,7 @@ func TestAdminResetPasswordSerializesWithInFlightCodingAgent(t *testing.T) {
 
 	victim := createUser(t, server, adminCookie, `{"username":"victim-rp","password":"password123","role":"member"}`)
 	victimCookie := loginWithCredentials(t, server, "victim-rp", "password123", http.StatusOK)
-	piDev, _, err := server.devices.createWithBackendKind(victim.ID, "victim-rp-pi", string(protocol.BackendKindPi))
+	piDev, _, err := server.devices.create(victim.ID, "victim-rp-pi")
 	if err != nil {
 		t.Fatalf("create pi device: %v", err)
 	}

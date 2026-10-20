@@ -115,23 +115,19 @@ type Server struct {
 	grantEvents           *grantEventHub
 	preferenceEvents      *sessionPreferenceEventHub
 	sessionDeletionEvents *sessionDeletionEventHub
-	eventBridges          *deviceEventBridges
 	piEventBridges        *deviceEventBridges
 	directLeases          *directLeaseRegistry
 	directSettings        *directSettingsStore
 	directCloseQueue      chan directCloseJob
 	// piNotify 支撑 ADR-0099：presence 登记表与提示发起者记录。
-	piNotifyPresence       *piPresenceRegistry
-	piPromptActors         *piPromptActorStore
-	pushDB                 *sql.DB
-	promptWatchStore       *promptWatchStore
-	promptWatchCoordinator *promptWatchCoordinator
-	pushDispatcher         *pushDispatcher
-	serverChan             *serverChanStore
-	serverChanDispatcher   *serverChanDispatcher
-	serverChanInteractions *serverChanInteractionCoordinator
-	deviceLifecycleMu      sync.Mutex
-	deviceLocks            *deviceLockRegistry
+	piNotifyPresence     *piPresenceRegistry
+	piPromptActors       *piPromptActorStore
+	pushDB               *sql.DB
+	pushDispatcher       *pushDispatcher
+	serverChan           *serverChanStore
+	serverChanDispatcher *serverChanDispatcher
+	deviceLifecycleMu sync.Mutex
+	deviceLocks       *deviceLockRegistry
 	// piCatalogMu 保护 piCatalog。快照让项目目录直接从设备推送结果组装，
 	// 不再逐次经隧道读取设备（ADR-0113）。
 	piCatalogMu sync.RWMutex
@@ -206,7 +202,6 @@ func newServer(config Config, directCloseWorkers int) *Server {
 		grantEvents:           newGrantEventHub(),
 		preferenceEvents:      newSessionPreferenceEventHub(),
 		sessionDeletionEvents: newSessionDeletionEventHub(),
-		eventBridges:          newDeviceEventBridges(),
 		piEventBridges:        newPiEventBridges(),
 		directLeases:          newDirectLeaseRegistry(),
 		directSettings:        newDirectSettingsStore(db),
@@ -214,7 +209,6 @@ func newServer(config Config, directCloseWorkers int) *Server {
 		piNotifyPresence:      newPiPresenceRegistry(),
 		piPromptActors:        newPiPromptActorStore(),
 		pushDB:                db,
-		promptWatchStore:      newPromptWatchStore(db),
 		serverChan:            newServerChanStore(db),
 		deviceLocks:           newDeviceLockRegistry(),
 		piOperationLocks:      newDeviceLockRegistry(),
@@ -223,28 +217,19 @@ func newServer(config Config, directCloseWorkers int) *Server {
 		deliveryLocks:         newPushDeliveryRegistry(),
 		startupErr:            startupErr,
 	}
-	server.promptWatchCoordinator = newPromptWatchCoordinator(server)
 	server.pushDispatcher = newPushDispatcher(server)
 	server.serverChanDispatcher = newServerChanDispatcher(server)
-	server.serverChanInteractions = newServerChanInteractionCoordinator(server)
 	auth.sessionPushInvalidator = server.invalidateSessionAndPush
 	auth.userPushInvalidatorTx = server.invalidateUserPushStateTx
 	for range directCloseWorkers {
 		go server.runDirectCloseWorker()
 	}
 	if db != nil {
-		if err := server.discardUnconfirmedPromptWatchesOnStartup(); err != nil && startupErr == nil {
-			startupErr = err
-		}
-		server.promptWatchCoordinator.start()
 		if server.pushDispatcher != nil {
 			server.pushDispatcher.start()
 		}
 		if server.serverChanDispatcher != nil {
 			server.serverChanDispatcher.start()
-		}
-		if server.serverChanInteractions != nil {
-			server.serverChanInteractions.start()
 		}
 	}
 	server.routes()
@@ -334,13 +319,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/devices/{id}/rpc", s.requireAuth(s.handleDeviceRPC))
 	s.mux.HandleFunc("POST /api/devices/{id}/coding-agent", s.requireAuth(s.handleDeviceCodingAgent))
 	s.mux.HandleFunc("GET /api/devices/{id}/coding-agent/events", s.requireAuth(s.handleDevicePiEvents))
-	s.mux.HandleFunc("POST /api/devices/{id}/attachments", s.requireAuth(s.handleDeviceAttachments))
-	s.mux.HandleFunc("GET /api/devices/{id}/attachments/preview", s.requireAuth(s.handleDeviceAttachmentPreview))
-	s.mux.HandleFunc("GET /api/devices/{id}/attachments/download", s.requireAuth(s.handleDeviceAttachmentDownload))
-	s.mux.HandleFunc("POST /api/devices/{id}/opencode", s.requireAuth(s.handleDeviceOpencode))
-	s.mux.HandleFunc("GET /api/devices/{id}/opencode/events", s.requireAuth(s.handleDeviceOpencodeEvents))
-	s.mux.HandleFunc("GET /api/devices/{id}/opencode/events/ws", s.requireAuth(s.handleDeviceOpencodeEventsWS))
-	s.mux.HandleFunc("GET /api/devices/{id}/control/events/ws", s.requireAuth(s.handleDeviceControlEventsWS))
 	s.mux.HandleFunc("GET /api/devices/{id}/direct/config", s.requireAuth(s.handleDirectConfig))
 	s.mux.HandleFunc("POST /api/devices/{id}/direct/offer", s.requireAuth(s.handleDirectOffer))
 	s.mux.HandleFunc("POST /api/devices/{id}/direct/renew", s.requireAuth(s.handleDirectRenew))
@@ -735,20 +713,10 @@ func bestResourceRole(current string, next string) string {
 	return current
 }
 
-// isPiBackendProject reports whether the project's own backend provenance is
-// Pi. Such projects are persisted in opencode_projects by the Pi coding-agent
-// path but must not surface through generic OpenCode project routes, because
-// those routes would forward them to OpenCode. Classification now uses the
-// project's persisted backend_kind rather than the device's, so a hybrid device
-// can host both OpenCode and Pi projects for the same directory.
-func (s *Server) isPiBackendProject(project projectResource) bool {
-	return project.BackendKind == string(protocol.BackendKindPi)
-}
-
 // isPiSessionID reports whether the ID carries the reserved Pi canonical
 // session prefix. Pi session IDs occupy a separate namespace from OpenCode
 // session IDs ("ses_"), and any ID with this prefix must resolve to a Pi
-// session exclusively — never to an opencode_sessions row.
+// session exclusively.
 func isPiSessionID(id string) bool {
 	return strings.HasPrefix(id, protocol.PiSessionIDPrefix)
 }
@@ -766,11 +734,9 @@ func (s *Server) handleListResourceProjects(w http.ResponseWriter, r *http.Reque
 	}
 	visible := make([]projectResource, 0, len(projects))
 	for _, project := range projects {
-		if s.isPiBackendProject(project) {
-			// Recent Sessions discovers projects from this resource list. Keep Pi
-			// projects visible there, but never expose their native workspace path.
-			project.Directory = "pi-project:" + project.ID
-		}
+		// Recent Sessions discovers projects from this resource list. Keep the
+		// project visible there, but never expose its native workspace path.
+		project.Directory = "pi-project:" + project.ID
 		project.AccessRole = s.projectAccessRole(user, project)
 		if project.AccessRole != "" {
 			visible = append(visible, project)
@@ -788,11 +754,6 @@ func (s *Server) handleResolveProject(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("id")
 	project, err := s.resources.projectByID(projectID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "project_not_found", "project not found")
-		return
-	}
-	// A Pi project must not be resolvable through the generic OpenCode route.
-	if s.isPiBackendProject(project) {
 		writeError(w, http.StatusNotFound, "project_not_found", "project not found")
 		return
 	}
@@ -954,7 +915,7 @@ func (s *Server) handleListResourceSessions(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	sessions, err := s.resources.listSessionsAll()
+	sessions, err := s.resources.listPiSessions()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "sessions_list_failed", err.Error())
 		return
@@ -1006,7 +967,7 @@ func (s *Server) canManageResource(user User, resourceType string, resourceID st
 	}
 	if resourceType == resourceTypeSession {
 		// A reserved Pi canonical ID must authorize against the Pi session
-		// exclusively, never against an opencode_sessions row that happens to
+		// exclusively.
 		// collide (req #1).
 		if isPiSessionID(resourceID) {
 			piSession, err := s.piSessionByID(resourceID)
@@ -1053,18 +1014,16 @@ func (s *Server) handleListMyShares(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "shares_list_failed", err.Error())
 		return
 	}
-	sessions, err := s.resources.listOwnedSharedSessionsAll(user.ID)
+	sessions, err := s.resources.listOwnedSharedPiSessions(user.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "shares_list_failed", err.Error())
 		return
 	}
 	for i := range projects {
-		if s.isPiBackendProject(projects[i]) {
-			if strings.TrimSpace(projects[i].Title) == "" || strings.ContainsAny(projects[i].Title, `/\\`) {
-				projects[i].Title = piProjectTitle(projects[i].Directory)
-			}
-			projects[i].Directory = ""
+		if strings.TrimSpace(projects[i].Title) == "" || strings.ContainsAny(projects[i].Title, `/\\`) {
+			projects[i].Title = piProjectTitle(projects[i].Directory)
 		}
+		projects[i].Directory = ""
 	}
 	for i := range sessions {
 		if isPiSessionID(sessions[i].ID) {
@@ -1251,7 +1210,7 @@ func (s *Server) grantDeviceID(grant ResourceGrant) string {
 		}
 	case resourceTypeSession:
 		// A reserved Pi canonical ID must resolve to a Pi session
-		// exclusively. Tying the lookup to opencode_sessions first would let a
+		// exclusively. Tying the lookup to another table first would let a
 		// stale or malicious opencode row with a colliding id steer share
 		// mutation locking to the wrong device (req #1).
 		if isPiSessionID(grant.ResourceID) {
@@ -1514,7 +1473,7 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	device, token, err := s.devices.createWithBackendKind(user.ID, request.Name, request.BackendKind)
+	device, token, err := s.devices.create(user.ID, request.Name)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_device", err.Error())
 		return
@@ -1611,7 +1570,6 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "device_delete_failed", "could not delete device")
 		return
 	}
-	s.removeWatchesForDevice(id)
 	notified := make(map[string]struct{}, len(grants))
 	for _, grant := range grants {
 		if grant.UserID == "" {

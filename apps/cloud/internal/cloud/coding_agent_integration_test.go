@@ -430,7 +430,7 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 	projectCwd := "/opt/cm-root/proj1"
 
 	var projectRows int
-	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM opencode_projects WHERE id = ?", projectID).Scan(&projectRows); err != nil {
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM projects WHERE id = ?", projectID).Scan(&projectRows); err != nil {
 		t.Fatalf("count projects: %v", err)
 	}
 	if projectRows != 1 {
@@ -503,14 +503,7 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 	if promptRecorder.Code != http.StatusOK {
 		t.Fatalf("chat.prompt status = %d, body: %s", promptRecorder.Code, promptRecorder.Body.String())
 	}
-	// ADR-0099：Pi 提示不再挂提示观察，只记录发起用户供完成通知反查。
-	var watchCount int
-	if err := server.pushDB.QueryRow(`SELECT COUNT(1) FROM prompt_watches WHERE device_id = ?`, dev.ID).Scan(&watchCount); err != nil {
-		t.Fatalf("count Pi prompt watches: %v", err)
-	}
-	if watchCount != 0 {
-		t.Fatalf("Pi prompt watches = %d, want 0", watchCount)
-	}
+	// ADR-0099：Pi 提示只记录发起用户供完成通知反查。
 	if actor := server.piPromptActors.lookup(dev.ID, sessionID); actor != currentUser(t, server, adminCookie).ID {
 		t.Fatalf("Pi prompt actor = %q", actor)
 	}
@@ -742,9 +735,9 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
 
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/opt/cm-root/proj1")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, string(protocol.BackendKindPi), admin.ID, "/opt/cm-root/proj1", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/proj1")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/proj1", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 	seededNative := "native_grant_seed"
@@ -1373,7 +1366,7 @@ func TestCodingAgentDeleteWaitsForInFlightOperation(t *testing.T) {
 	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE device_id = ?", dev.ID).Scan(&piCount); err != nil || piCount != 0 {
 		t.Fatalf("pi_session orphans: %d (err %v)", piCount, err)
 	}
-	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM opencode_projects WHERE device_id = ?", dev.ID).Scan(&projCount); err != nil || projCount != 0 {
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM projects WHERE device_id = ?", dev.ID).Scan(&projCount); err != nil || projCount != 0 {
 		t.Fatalf("project orphans: %d (err %v)", projCount, err)
 	}
 	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM resource_grants g JOIN pi_sessions ps ON ps.id = g.resource_id WHERE ps.device_id = ?", dev.ID).Scan(&grantCount); err != nil || grantCount != 0 {
@@ -1396,9 +1389,9 @@ func TestCodingAgentGrantRevocationDuringCreate(t *testing.T) {
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
 
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/opt/cm-root/revoke")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, string(protocol.BackendKindPi), admin.ID, "/opt/cm-root/revoke", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/revoke")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/revoke", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 
@@ -1487,9 +1480,9 @@ func TestCodingAgentProjectNonDisclosure(t *testing.T) {
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
 
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/opt/cm-root/nodisclose")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, string(protocol.BackendKindPi), admin.ID, "/opt/cm-root/nodisclose", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/nodisclose")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/nodisclose", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 	seededNative := "native_disclose"
@@ -1549,9 +1542,9 @@ func TestCodingAgentSessionStateReconciliation(t *testing.T) {
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
 
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/opt/cm-root/reconcile")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, string(protocol.BackendKindPi), admin.ID, "/opt/cm-root/reconcile", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/reconcile")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/reconcile", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 
@@ -1621,9 +1614,9 @@ func TestCodingAgentEmptyListReconciliation(t *testing.T) {
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
 
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/opt/cm-root/empty")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, string(protocol.BackendKindPi), admin.ID, "/opt/cm-root/empty", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/empty")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/empty", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 	now := time.Now().UTC()
@@ -1677,9 +1670,9 @@ func TestCodingAgentReconcileRollback(t *testing.T) {
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
 
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/opt/cm-root/rollback")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, string(protocol.BackendKindPi), admin.ID, "/opt/cm-root/rollback", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/rollback")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/rollback", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 

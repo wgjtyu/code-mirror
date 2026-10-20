@@ -33,6 +33,15 @@ type PiApprovalStore struct {
 	db *sql.DB
 }
 
+// StateDBPath returns the Agent's shared state database path.
+func StateDBPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "code-mirror-agent", "state.db"), nil
+}
+
 // OpenPiApprovalStore opens the Agent's shared state database and applies the
 // Pi approval migration without changing tables owned by other stores.
 func OpenPiApprovalStore() (*PiApprovalStore, error) {

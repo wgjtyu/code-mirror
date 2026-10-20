@@ -2,29 +2,18 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"code-mirror/apps/agent/internal/agent"
 	agentlog "code-mirror/apps/agent/internal/logging"
-	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
 )
 
 var Environment = "development"
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "mcp" {
-		if err := agent.RunMCPServer(os.Stdin, os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "mcp fatal: %v\n", err)
-			os.Exit(1)
-		}
-		return
-	}
-
 	loggerInfo, err := agentlog.NewAgentLogger(Environment)
 	if err != nil {
 		panic(err)
@@ -38,11 +27,6 @@ func main() {
 	if err := agent.ValidateConfig(config); err != nil {
 		logger.Fatal("agent config invalid; tunnel disabled", zap.Error(err))
 		return
-	}
-
-	// MCP registration occurs whenever OpenCode is supported (opencode or hybrid).
-	if protocol.SupportsOpencode(protocol.BackendKind(config.BackendKind)) {
-		agent.EnsureMCPRegistered()
 	}
 
 	logger.Info("code-mirror agent ready", zap.String("cloudURL", config.CloudURL), zap.String("logPath", loggerInfo.Path))
@@ -89,13 +73,12 @@ func main() {
 		}
 	}
 
-	logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.String("backendKind", config.BackendKind), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
+	logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
 
 	tunnel := agent.TunnelClient{
 		CloudURL:          config.CloudURL,
 		DeviceID:          config.DeviceID,
 		DeviceToken:       config.DeviceToken,
-		BackendKind:       config.BackendKind,
 		AgentVersion:      agent.Version,
 		AgentPlatform:     agent.AgentPlatform(),
 		DiagnosticEmitter: diagnostics,

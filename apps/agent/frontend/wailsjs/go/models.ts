@@ -4,10 +4,6 @@ export namespace agent {
 	    cloudUrl: string;
 	    deviceId: string;
 	    deviceToken: string;
-	    backendKind: string;
-	    opencodePath: string;
-	    opencodeHost: string;
-	    portBase: number;
 	    workspaceRoots: string[];
 	    updateUrl: string;
 	    autoUpdate: boolean;
@@ -28,10 +24,6 @@ export namespace agent {
 	        this.cloudUrl = source["cloudUrl"];
 	        this.deviceId = source["deviceId"];
 	        this.deviceToken = source["deviceToken"];
-	        this.backendKind = source["backendKind"];
-	        this.opencodePath = source["opencodePath"];
-	        this.opencodeHost = source["opencodeHost"];
-	        this.portBase = source["portBase"];
 	        this.workspaceRoots = source["workspaceRoots"];
 	        this.updateUrl = source["updateUrl"];
 	        this.autoUpdate = source["autoUpdate"];

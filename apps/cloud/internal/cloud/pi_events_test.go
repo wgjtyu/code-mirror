@@ -22,7 +22,7 @@ import (
 func TestDevicePiEventsRequiresAuthAndCanonicalSession(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	adminCookie := login(t, server)
-	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", string(protocol.BackendKindPi)).Device
+	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", "").Device
 
 	for _, test := range []struct {
 		name   string
@@ -53,7 +53,7 @@ func TestCanonicalPiApprovalEventIsStrictAndSessionScoped(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
-	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", string(protocol.BackendKindPi)).Device
+	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", "").Device
 	meta := insertPiEventSession(t, server, device, admin.ID, "/workspace/pi", "native_session")
 
 	validEnvelope := piEventEnvelope("pi-approval", piApprovalReplacementEvent(meta.NativeID, "pia_valid", "/outside/file.txt"))
@@ -123,7 +123,7 @@ func TestCanonicalPiChatEventUsesTupleScope(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
-	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", string(protocol.BackendKindPi)).Device
+	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", "").Device
 	meta := insertPiEventSession(t, server, device, admin.ID, "/workspace/pi", "native_session")
 	insertPiEventSession(t, server, device, admin.ID, "/workspace/pi-other", meta.NativeID)
 
@@ -201,7 +201,7 @@ func TestDevicePiEventsAuthorizesViewerCanonicalizesAndTearsDown(t *testing.T) {
 	admin := currentUser(t, server, adminCookie)
 	viewer := createUser(t, server, adminCookie, `{"username":"viewer","password":"password123","role":"member"}`)
 	viewerCookie := loginWithCredentials(t, server, "viewer", "password123", http.StatusOK)
-	created := createDeviceForTestBackend(t, server, adminCookie, "pi-device", string(protocol.BackendKindPi))
+	created := createDeviceForTestBackend(t, server, adminCookie, "pi-device", "")
 	meta := insertPiEventSession(t, server, created.Device, admin.ID, "/workspace/pi", "native_session")
 
 	denied := httptest.NewRecorder()
@@ -254,13 +254,6 @@ func TestDevicePiEventsAuthorizesViewerCanonicalizesAndTearsDown(t *testing.T) {
 	if queueCapacity != 64 {
 		t.Fatalf("subscriber queue capacity = %d, want 64", queueCapacity)
 	}
-	server.eventBridges.mu.Lock()
-	opencodeBridge := server.eventBridges.bridges[created.Device.ID]
-	server.eventBridges.mu.Unlock()
-	if opencodeBridge != nil {
-		t.Fatal("Pi stream reused the OpenCode event bridge")
-	}
-
 	upstreamEvents <- piEventEnvelope("pi", piReplacementEvent("other_native", "do-not-forward"))
 	upstreamEvents <- piEventEnvelope("pi", piReplacementEvent(meta.NativeID, "ephemeral-secret-transcript"))
 	data := readNamedSSEData(t, reader, "pi")
@@ -322,10 +315,10 @@ func TestDevicePiEventsAuthorizesViewerCanonicalizesAndTearsDown(t *testing.T) {
 
 func insertPiEventSession(t *testing.T, server *Server, device Device, ownerUserID, cwd, nativeID string) *piSessionRow {
 	t.Helper()
-	projectID := server.resources.projectMetadataID(device.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), cwd)
+	projectID := server.resources.projectMetadataID(device.ID, cwd)
 	now := time.Now().UTC()
-	if _, err := server.resources.db.Exec(`INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, device.ID, string(protocol.BackendKindPi), ownerUserID, cwd, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+	if _, err := server.resources.db.Exec(`INSERT INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, device.ID, ownerUserID, cwd, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
 		t.Fatalf("insert Pi project: %v", err)
 	}
 	meta := &piSessionRow{

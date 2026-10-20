@@ -219,10 +219,6 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
-	if !protocol.SupportsPi(s.devices.backendKind(deviceID)) {
-		writeError(w, http.StatusForbidden, "unsupported_backend", "coding-agent works only for Pi backends")
-		return
-	}
 
 	operation, body, err := decodePiPublicRequest(r)
 	if err != nil {
@@ -283,7 +279,7 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if !s.devices.active(deviceID) || !protocol.SupportsPi(s.devices.backendKind(deviceID)) {
+	if !s.devices.active(deviceID) {
 		unlockDevice()
 		unlockPiOperation()
 		unlockUser()
@@ -831,7 +827,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			return ctx, piForbidden("projectId is required")
 		}
 		project, err := s.resources.projectByID(projectID)
-		if err != nil || project.DeviceID != deviceID || project.BackendKind != string(protocol.BackendKindPi) {
+		if err != nil || project.DeviceID != deviceID {
 			// Wrong backend (e.g. an OpenCode project id on a hybrid device)
 			// returns the same non-disclosing 404 as a nonexistent/wrong-device
 			// id: the Pi coding-agent only operates on Pi-backed projects.
@@ -864,9 +860,6 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 		project, err := s.getProjectAndAuthorize(user, deviceID, projectID, resourceRoleOperator)
 		if err != nil {
 			return ctx, err
-		}
-		if project.BackendKind != string(protocol.BackendKindPi) {
-			return ctx, piNotFound("project not found")
 		}
 		ctx.projectID = project.ID
 		ctx.projectPath = project.Directory
@@ -1243,24 +1236,22 @@ func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user
 	}
 	validated := make([]validatedProject, 0, len(results.Projects))
 	seen := make(map[string]struct{}, len(results.Projects))
-	deviceBackend := string(s.devices.backendKind(deviceID))
-	piBackend := string(protocol.BackendKindPi)
 	for _, p := range results.Projects {
 		if err := p.Validate(); err != nil {
 			writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid project")
 			return nil
 		}
 		cwd := cleanDirectory(p.Cwd)
-		// Resolve the actual persisted id for the (device, backend_kind=pi,
-		// directory) tuple BEFORE authorization, filtering and emission.
+		// Resolve the actual persisted id for the (device, directory) tuple BEFORE
+		// authorization, filtering and emission.
 		// Migration 025 preserves arbitrary pre-existing Pi project ids, so we
 		// must use the stored id (via projectByDirectory) when a row already
 		// exists and only fall back to the deterministic derived id for fresh
 		// discovery. Using the derived id here would emit a ghost that
 		// mismatches the persisted row and breaks both the response and later
 		// authorization.
-		resolvedID := s.resources.projectMetadataID(deviceID, deviceBackend, piBackend, cwd)
-		existing, err := s.resources.projectByDirectory(deviceID, deviceBackend, piBackend, cwd)
+		resolvedID := s.resources.projectMetadataID(deviceID, cwd)
+		existing, err := s.resources.projectByDirectory(deviceID, cwd)
 		switch {
 		case err == nil:
 			resolvedID = existing.ID

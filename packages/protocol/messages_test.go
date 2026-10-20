@@ -11,7 +11,6 @@ func TestRouteTargetValidValues(t *testing.T) {
 		want   bool
 	}{
 		{RouteTargetAgent, true},
-		{RouteTargetOpencode, true},
 		{RouteTargetPi, true},
 		{"", false},
 		{"bogus", false},
@@ -32,7 +31,6 @@ func TestEnvelopeTargetRoundTrip(t *testing.T) {
 		target RouteTarget
 	}{
 		{"agent", RouteTargetAgent},
-		{"opencode", RouteTargetOpencode},
 		{"pi", RouteTargetPi},
 	}
 	for _, tc := range cases {
@@ -79,9 +77,9 @@ func TestEnvelopeTargetOmittedWhenEmpty(t *testing.T) {
 
 func TestEnvelopeTargetInvalidRejected(t *testing.T) {
 	cases := []string{
-		`{"id":"1","type":"opencode.request","target":"bogus"}`,
-		`{"id":"1","type":"opencode.request","target":"OPENCODE"}`,
-		`{"id":"1","type":"opencode.request","target":""}`,
+		`{"id":"1","type":"agent.request","target":"bogus"}`,
+		`{"id":"1","type":"agent.request","target":"OPENCODE"}`,
+		`{"id":"1","type":"agent.request","target":""}`,
 	}
 	for _, body := range cases {
 		var env Envelope
@@ -113,7 +111,7 @@ func TestEnvelopePreservesAllFields(t *testing.T) {
 		Error:          "",
 		TimeoutMS:      5000,
 		CloudOrigin:    true,
-		Target:         RouteTargetOpencode,
+		Target:         RouteTargetPi,
 	}
 	data, err := json.Marshal(env)
 	if err != nil {

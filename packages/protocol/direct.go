@@ -11,17 +11,17 @@ import (
 )
 
 const (
-	DirectProtocolVersion       uint8 = 1
-	DirectDataChannelLabel            = "code-mirror-direct-v1"
-	DirectOfferPath                   = "/internal/direct/offer"
-	DirectClosePath                   = "/internal/direct/close"
-	DirectRenewPath                   = "/internal/direct/renew"
-	DirectFallbackHeader              = "X-Code-Mirror-Direct-Fallback"
-	RealtimeSnapshotHeader            = "X-Code-Mirror-Realtime-Snapshot"
-	OpencodeEventEpochHeader          = "X-Code-Mirror-Event-Epoch"
-	OpencodeEventSequenceHeader       = "X-Code-Mirror-Event-Sequence"
-	MaxDirectFramePayload             = 16 << 10
-	DirectFrameHeaderSize             = 20
+	DirectProtocolVersion  uint8 = 1
+	DirectDataChannelLabel       = "code-mirror-direct-v1"
+	DirectOfferPath              = "/internal/direct/offer"
+	DirectClosePath              = "/internal/direct/close"
+	DirectRenewPath              = "/internal/direct/renew"
+	DirectFallbackHeader         = "X-Code-Mirror-Direct-Fallback"
+	RealtimeSnapshotHeader       = "X-Code-Mirror-Realtime-Snapshot"
+	EventEpochHeader             = "X-Code-Mirror-Event-Epoch"
+	EventSequenceHeader          = "X-Code-Mirror-Event-Sequence"
+	MaxDirectFramePayload        = 16 << 10
+	DirectFrameHeaderSize        = 20
 	// A direct lease is long-lived because the Browser keeps one connection per
 	// device for the whole console session and renews it while in use. Cloud
 	// re-decides on every renewal, so lease length is not the revocation

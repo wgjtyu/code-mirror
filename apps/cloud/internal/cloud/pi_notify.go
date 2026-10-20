@@ -163,10 +163,6 @@ func (s *Server) handlePiNotify(deviceID string, raw json.RawMessage) {
 	if s == nil || len(raw) > piNotifyMaxRawBytes {
 		return
 	}
-	// 以设备记录的后端类型为准，不信任隧道自报。
-	if !protocol.SupportsPi(protocol.BackendKind(s.devices.backendKind(deviceID))) {
-		return
-	}
 	var event protocol.PiNotifyEvent
 	if err := json.Unmarshal(raw, &event); err != nil || event.Validate() != nil {
 		zap.L().Warn("pi notify event rejected", zap.String("deviceID", deviceID))

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"code-mirror/apps/agent/internal/agent"
-	"code-mirror/packages/protocol"
 )
 
 func TestRuntimeStateFor(t *testing.T) {
@@ -23,32 +22,14 @@ func TestRuntimeStateFor(t *testing.T) {
 		wantConnect bool
 	}{
 		{
-			name:        "invalid backend",
-			config:      agent.Config{BackendKind: "bogus", CloudURL: "https://x", DeviceID: "d", DeviceToken: "t"},
-			wantStatus:  "invalid_config",
-			wantConnect: true,
-		},
-		{
 			name:        "incomplete config",
-			config:      agent.Config{BackendKind: "opencode"},
+			config:      agent.Config{},
 			wantStatus:  "not_configured",
 			wantConnect: true,
 		},
 		{
-			name:        "opencode connects",
-			config:      agent.Config{BackendKind: "opencode", CloudURL: "https://x", DeviceID: "d", DeviceToken: "t"},
-			wantStatus:  "connecting",
-			wantConnect: true,
-		},
-		{
-			name:        "pi connects (backend supported)",
-			config:      agent.Config{BackendKind: "pi", CloudURL: "https://x", DeviceID: "d", DeviceToken: "t"},
-			wantStatus:  "connecting",
-			wantConnect: true,
-		},
-		{
-			name:        "hybrid connects",
-			config:      agent.Config{BackendKind: "hybrid", CloudURL: "https://x", DeviceID: "d", DeviceToken: "t"},
+			name:        "pi connects",
+			config:      agent.Config{CloudURL: "https://x", DeviceID: "d", DeviceToken: "t"},
 			wantStatus:  "connecting",
 			wantConnect: true,
 		},
@@ -70,7 +51,6 @@ func TestReviewerOnlyChange(t *testing.T) {
 	// Only the Pi approval reviewer is applied to the live runtime, so a change
 	// limited to those fields must not restart the tunnel and Pi runtime.
 	base := agent.Config{
-		BackendKind:                      "pi",
 		CloudURL:                         "https://cloud.example",
 		DeviceID:                         "device",
 		DeviceToken:                      "token",
@@ -105,7 +85,6 @@ func TestReviewerOnlyChange(t *testing.T) {
 		{name: "reviewer limits", previous: base, next: cfg(func(c *agent.Config) { c.PiApprovalReviewerMaxConcurrent = 4; c.PiApprovalReviewerMaxQueued = 8 }), wantOnly: true},
 		{name: "cloud url", previous: base, next: cfg(func(c *agent.Config) { c.CloudURL = "https://other.example" }), wantOnly: false},
 		{name: "device token", previous: base, next: cfg(func(c *agent.Config) { c.DeviceToken = "other-token" }), wantOnly: false},
-		{name: "backend kind", previous: base, next: cfg(func(c *agent.Config) { c.BackendKind = "hybrid" }), wantOnly: false},
 		{name: "workspace roots", previous: base, next: cfg(func(c *agent.Config) { c.WorkspaceRoots = []string{"/tmp/workspace", "/tmp/other"} }), wantOnly: false},
 		{name: "sensitive log upload", previous: base, next: cfg(func(c *agent.Config) { c.AllowSensitiveLogUpload = true }), wantOnly: false},
 		{name: "cleared workspace roots", previous: base, next: cfg(func(c *agent.Config) { c.WorkspaceRoots = nil }), wantOnly: false},
@@ -126,78 +105,21 @@ func TestReviewerOnlyChange(t *testing.T) {
 	}
 }
 
-func TestRuntimeAvailableForHybrid(t *testing.T) {
-	pi := agent.Config{BackendKind: string(protocol.BackendKindPi)}
-	oc := agent.Config{BackendKind: string(protocol.BackendKindOpencode)}
-	hybrid := agent.Config{BackendKind: string(protocol.BackendKindHybrid)}
-
-	// Opencode-supported modes (opencode, hybrid) are available regardless of Pi
-	// readiness because the OpenCode manager exists.
-	if got := runtimeAvailableForHybrid(oc, true, false, true); got != true {
-		t.Fatalf("opencode-supported should be available: got %v want true", got)
-	}
-	if got := runtimeAvailableForHybrid(hybrid, true, false, true); got != true {
-		t.Fatalf("hybrid (opencode supported) should be available: got %v want true", got)
-	}
-	// Pi-only, not ready -> false.
-	if got := runtimeAvailableForHybrid(pi, true, false, false); got != false {
-		t.Fatalf("pi not ready should be false: got %v want false", got)
-	}
-	// Pi-only, ready -> true.
-	if got := runtimeAvailableForHybrid(pi, false, true, false); got != true {
-		t.Fatalf("pi ready should be true: got %v want true", got)
-	}
-	// Pi-only preserves defaultAvailable when piReady is false.
-	if got := runtimeAvailableForHybrid(pi, false, false, false); got != false {
-		t.Fatalf("pi not ready should preserve default false: got %v want false", got)
-	}
-}
-
-func TestStatusLockedRuntimeAvailableHybrid(t *testing.T) {
+func TestStatusLockedRuntimeAvailable(t *testing.T) {
 	tests := []struct {
 		name          string
-		config        agent.Config
 		setRouter     bool
 		wantAvailable bool
 	}{
-		{
-			// Before any router exists, a Pi device has no usable backend yet,
-			// so it is unavailable. (The pre-connect "connecting" window is
-			// handled by the caller before statusLocked is emitted.)
-			name:          "no router yet unavailable for pi",
-			config:        agent.Config{BackendKind: string(protocol.BackendKindPi), PiBridgePath: "/x"},
-			setRouter:     false,
-			wantAvailable: false,
-		},
-		{
-			// Pi-only with a router but no live sidecar: Pi is not ready, so
-			// unavailable. (A live sidecar is required to make Pi ready.)
-			name:          "pi-only unready unavailable",
-			config:        agent.Config{BackendKind: string(protocol.BackendKindPi), PiBridgePath: "/x"},
-			setRouter:     true,
-			wantAvailable: false,
-		},
-		{
-			// Hybrid is available via OpenCode support even though Pi has no
-			// live sidecar and is therefore not ready.
-			name:          "hybrid available via opencode even when pi unready",
-			config:        agent.Config{BackendKind: string(protocol.BackendKindHybrid), PiBridgePath: "/x"},
-			setRouter:     true,
-			wantAvailable: true,
-		},
-		{
-			// Opencode-only is available because the manager exists.
-			name:          "opencode-only available",
-			config:        agent.Config{BackendKind: string(protocol.BackendKindOpencode)},
-			setRouter:     true,
-			wantAvailable: true,
-		},
+		{name: "no router yet unavailable", setRouter: false, wantAvailable: false},
+		{name: "unready pi unavailable", setRouter: true, wantAvailable: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			app := &DesktopApp{config: tt.config, status: "connecting", runtimeAvailable: true}
+			config := agent.Config{PiBridgePath: "/x"}
+			app := &DesktopApp{config: config, status: "connecting", runtimeAvailable: true}
 			if tt.setRouter {
-				app.router = agent.NewBackendRouter(tt.config, nil)
+				app.router = agent.NewBackendRouter(config, nil)
 			}
 			app.mu.Lock()
 			status := app.statusLocked()
@@ -298,8 +220,8 @@ func TestTunnelOnStatusBoundToRouterGeneration(t *testing.T) {
 	// Simulate the generation-bound connection-status callback produced by
 	// restartLocked. oldRouter is the previous generation; newRouter replaces
 	// it. The old callback must be ignored once a.router points to newRouter.
-	oldRouter := agent.NewBackendRouter(agent.Config{BackendKind: "opencode"}, nil)
-	newRouter := agent.NewBackendRouter(agent.Config{BackendKind: "opencode"}, nil)
+	oldRouter := agent.NewBackendRouter(agent.Config{}, nil)
+	newRouter := agent.NewBackendRouter(agent.Config{}, nil)
 
 	var oldCalls, newCalls atomic.Int32
 	oldCb := func(status string) {

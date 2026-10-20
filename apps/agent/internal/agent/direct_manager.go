@@ -481,7 +481,7 @@ func (p *directPeer) subscribe(control protocol.DirectControlMessage) {
 		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, ID: control.ID, Error: "invalid direct subscription"})
 		return
 	}
-	if control.Target != protocol.RouteTargetOpencode && control.Target != protocol.RouteTargetPi {
+	if control.Target != protocol.RouteTargetPi {
 		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, ID: control.ID, Error: "invalid direct subscription"})
 		return
 	}

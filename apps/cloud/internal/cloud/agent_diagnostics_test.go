@@ -22,8 +22,8 @@ func TestAgentDiagnosticAcceptedWithFixedFields(t *testing.T) {
 	logs, restoreLogger := captureAgentDiagnosticLogs(t)
 	defer restoreLogger()
 
-	server, testServer, device, token := newAgentDiagnosticTestServer(t, protocol.BackendKindPi)
-	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, protocol.BackendKindPi, "1.4.2", "darwin")
+	server, testServer, device, token := newAgentDiagnosticTestServer(t)
+	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, "1.4.2", "darwin")
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	waitForTunnel(t, server, device.ID)
 
@@ -35,7 +35,6 @@ func TestAgentDiagnosticAcceptedWithFixedFields(t *testing.T) {
 
 	want := map[string]any{
 		"deviceID":        device.ID,
-		"backendKind":     "pi",
 		"agentVersion":    "1.4.2",
 		"agentPlatform":   "darwin",
 		"schemaVersion":   int64(1),
@@ -57,8 +56,8 @@ func TestAgentReadyStageTimeoutDiagnosticAcceptedWithFixedFields(t *testing.T) {
 	logs, restoreLogger := captureAgentDiagnosticLogs(t)
 	defer restoreLogger()
 
-	server, testServer, device, token := newAgentDiagnosticTestServer(t, protocol.BackendKindPi)
-	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, protocol.BackendKindPi, "2.0.0", "windows")
+	server, testServer, device, token := newAgentDiagnosticTestServer(t)
+	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, "2.0.0", "windows")
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	waitForTunnel(t, server, device.ID)
 
@@ -68,7 +67,6 @@ func TestAgentReadyStageTimeoutDiagnosticAcceptedWithFixedFields(t *testing.T) {
 	fields := waitForObservedMessage(t, logs, "agent diagnostic", 1)[0].ContextMap()
 	want := map[string]any{
 		"deviceID":        device.ID,
-		"backendKind":     "pi",
 		"agentVersion":    "2.0.0",
 		"agentPlatform":   "windows",
 		"schemaVersion":   int64(2),
@@ -89,8 +87,8 @@ func TestAgentSensitiveToolDiagnosticUsesCanonicalSessionID(t *testing.T) {
 	logs, restoreLogger := captureAgentDiagnosticLogs(t)
 	defer restoreLogger()
 
-	server, testServer, device, token := newAgentDiagnosticTestServer(t, protocol.BackendKindPi)
-	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, protocol.BackendKindPi, "2.1.0", "windows")
+	server, testServer, device, token := newAgentDiagnosticTestServer(t)
+	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, "2.1.0", "windows")
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	waitForTunnel(t, server, device.ID)
 
@@ -125,8 +123,8 @@ func TestAgentDiagnosticMalformedEnvelopeDoesNotDisconnectOrLogBody(t *testing.T
 	logs, restoreLogger := captureAgentDiagnosticLogs(t)
 	defer restoreLogger()
 
-	server, testServer, device, token := newAgentDiagnosticTestServer(t, protocol.BackendKindPi)
-	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, protocol.BackendKindPi, "1.0.0", "linux")
+	server, testServer, device, token := newAgentDiagnosticTestServer(t)
+	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, "1.0.0", "linux")
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	waitForTunnel(t, server, device.ID)
 
@@ -161,8 +159,8 @@ func TestAgentDiagnosticRateLimitKeepsTunnelAlive(t *testing.T) {
 	logs, restoreLogger := captureAgentDiagnosticLogs(t)
 	defer restoreLogger()
 
-	server, testServer, device, token := newAgentDiagnosticTestServer(t, protocol.BackendKindPi)
-	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, protocol.BackendKindPi, "", "")
+	server, testServer, device, token := newAgentDiagnosticTestServer(t)
+	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, "", "")
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	waitForTunnel(t, server, device.ID)
 
@@ -190,8 +188,8 @@ func TestAgentDiagnosticTimestampBoundKeepsTunnelAlive(t *testing.T) {
 	logs, restoreLogger := captureAgentDiagnosticLogs(t)
 	defer restoreLogger()
 
-	server, testServer, device, token := newAgentDiagnosticTestServer(t, protocol.BackendKindPi)
-	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, protocol.BackendKindPi, "1.0.0", "linux")
+	server, testServer, device, token := newAgentDiagnosticTestServer(t)
+	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, "1.0.0", "linux")
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	waitForTunnel(t, server, device.ID)
 	stale := time.Now().Add(-agentDiagnosticMaxAge - time.Minute).UTC().Format(time.RFC3339Nano)
@@ -227,19 +225,12 @@ func TestAgentDiagnosticLimiterIsConnectionScoped(t *testing.T) {
 
 func TestAgentTunnelIdentityHeaders(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
-	opencode, opencodeToken, err := server.devices.createWithBackendKind("", "legacy", string(protocol.BackendKindOpencode))
-	if err != nil {
-		t.Fatalf("create legacy device: %v", err)
-	}
-	piDevice, piToken, err := server.devices.createWithBackendKind("", "pi", string(protocol.BackendKindPi))
+	piDevice, piToken, err := server.devices.create("", "pi")
 	if err != nil {
 		t.Fatalf("create pi device: %v", err)
 	}
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
-
-	legacy := dialAgentDiagnosticTunnel(t, testServer.URL, opencode.ID, opencodeToken, "", "", "")
-	legacy.Close(websocket.StatusNormalClosure, "")
 
 	for name, values := range map[string][2]string{
 		"long version":     {strings.Repeat("v", 65), "linux"},
@@ -249,7 +240,7 @@ func TestAgentTunnelIdentityHeaders(t *testing.T) {
 			version, platform := values[0], values[1]
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
-			url := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + piDevice.ID + "&backendKind=pi"
+			url := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + piDevice.ID
 			headers := http.Header{"Authorization": []string{"Bearer " + piToken}}
 			headers.Set(agentVersionHeader, version)
 			headers.Set(agentPlatformHeader, platform)
@@ -303,14 +294,14 @@ func TestAgentTunnelLifecycleLogsUseAuthenticatedMetadata(t *testing.T) {
 	logs, restoreLogger := captureAgentDiagnosticLogs(t)
 	defer restoreLogger()
 
-	_, testServer, device, token := newAgentDiagnosticTestServer(t, protocol.BackendKindPi)
-	first := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, protocol.BackendKindPi, "1.0.0", "darwin")
+	_, testServer, device, token := newAgentDiagnosticTestServer(t)
+	first := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, "1.0.0", "darwin")
 	waitForObservedMessage(t, logs, "agent tunnel connected", 1)
-	second := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, protocol.BackendKindPi, "2.0.0", "linux")
+	second := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, "2.0.0", "linux")
 	defer second.Close(websocket.StatusNormalClosure, "")
 
 	replaced := waitForObservedMessage(t, logs, "agent tunnel replaced", 1)[0].ContextMap()
-	if replaced["deviceID"] != device.ID || replaced["backendKind"] != "pi" || replaced["agentVersion"] != "1.0.0" || replaced["agentPlatform"] != "darwin" || replaced["disconnectCategory"] != agentTunnelDisconnectReplaced {
+	if replaced["deviceID"] != device.ID || replaced["agentVersion"] != "1.0.0" || replaced["agentPlatform"] != "darwin" || replaced["disconnectCategory"] != agentTunnelDisconnectReplaced {
 		t.Fatalf("replacement fields = %#v", replaced)
 	}
 	if _, ok := replaced["durationMs"].(int64); !ok {
@@ -332,21 +323,6 @@ func TestAgentTunnelLifecycleLogsUseAuthenticatedMetadata(t *testing.T) {
 	}
 }
 
-func TestAgentDiagnosticRejectedForNonPiBackend(t *testing.T) {
-	logs, restoreLogger := captureAgentDiagnosticLogs(t)
-	defer restoreLogger()
-
-	server, testServer, device, token := newAgentDiagnosticTestServer(t, protocol.BackendKindOpencode)
-	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, "", "", "")
-	defer conn.Close(websocket.StatusNormalClosure, "")
-	waitForTunnel(t, server, device.ID)
-	writeAgentDiagnosticRaw(t, conn, fmt.Sprintf(`{"type":"agent.diagnostic","body":{"schemaVersion":1,"sequence":1,"occurredAt":%q,"event":"pi.process_start","outcome":"started"}}`, time.Now().UTC().Format(time.RFC3339Nano)))
-	rejected := waitForObservedMessage(t, logs, "agent diagnostic rejected", 1)
-	if got := rejected[0].ContextMap()["reason"]; got != "unsupported_backend" {
-		t.Fatalf("rejection reason = %v, want unsupported_backend", got)
-	}
-}
-
 func captureAgentDiagnosticLogs(t *testing.T) (*observer.ObservedLogs, func()) {
 	t.Helper()
 	core, logs := observer.New(zap.DebugLevel)
@@ -355,10 +331,10 @@ func captureAgentDiagnosticLogs(t *testing.T) (*observer.ObservedLogs, func()) {
 	return logs, func() { zap.ReplaceGlobals(previous) }
 }
 
-func newAgentDiagnosticTestServer(t *testing.T, backendKind protocol.BackendKind) (*Server, *httptest.Server, *Device, string) {
+func newAgentDiagnosticTestServer(t *testing.T) (*Server, *httptest.Server, *Device, string) {
 	t.Helper()
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
-	device, token, err := server.devices.createWithBackendKind("", "diagnostic-agent", string(backendKind))
+	device, token, err := server.devices.create("", "diagnostic-agent")
 	if err != nil {
 		t.Fatalf("create device: %v", err)
 	}
@@ -367,14 +343,11 @@ func newAgentDiagnosticTestServer(t *testing.T, backendKind protocol.BackendKind
 	return server, testServer, device, token
 }
 
-func dialAgentDiagnosticTunnel(t *testing.T, serverURL, deviceID, token string, backendKind protocol.BackendKind, version, platform string) *websocket.Conn {
+func dialAgentDiagnosticTunnel(t *testing.T, serverURL, deviceID, token, version, platform string) *websocket.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/agent/connect?deviceId=" + deviceID
-	if backendKind != "" {
-		url += "&backendKind=" + string(backendKind)
-	}
 	headers := http.Header{"Authorization": []string{"Bearer " + token}}
 	if version != "" {
 		headers.Set(agentVersionHeader, version)

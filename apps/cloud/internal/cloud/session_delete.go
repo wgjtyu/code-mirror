@@ -278,15 +278,11 @@ func (s *Server) deleteSession(ctx context.Context, user User, rootID string) (s
 			return result, err
 		}
 
-		watchIDs, err := s.collectAffectedWatchIDs(ctx, sessionIDs, preDeviceID)
-		if err != nil {
-			return result, err
-		}
 		notificationIDs, err := s.collectAffectedNotificationIDs(ctx, sessionIDs, preDeviceID)
 		if err != nil {
 			return result, err
 		}
-		discoveredSubscriptionIDs, err := s.collectOutboxSubscriptionIDs(ctx, watchIDs, notificationIDs)
+		discoveredSubscriptionIDs, err := s.collectOutboxSubscriptionIDs(ctx, notificationIDs)
 		if err != nil {
 			return result, err
 		}
@@ -295,19 +291,13 @@ func (s *Server) deleteSession(ctx context.Context, user User, rootID string) (s
 		unlockDeliveries := s.deliveryLocks.lockMany(lockedSubscriptionIDs)
 		s.notifications.mu.Lock()
 
-		watchIDs, err = s.collectAffectedWatchIDs(ctx, sessionIDs, preDeviceID)
-		if err != nil {
-			s.notifications.mu.Unlock()
-			unlockDeliveries()
-			return result, err
-		}
 		notificationIDs, err = s.collectAffectedNotificationIDs(ctx, sessionIDs, preDeviceID)
 		if err != nil {
 			s.notifications.mu.Unlock()
 			unlockDeliveries()
 			return result, err
 		}
-		stableSubscriptionIDs, err := s.collectOutboxSubscriptionIDs(ctx, watchIDs, notificationIDs)
+		stableSubscriptionIDs, err := s.collectOutboxSubscriptionIDs(ctx, notificationIDs)
 		if err != nil {
 			s.notifications.mu.Unlock()
 			unlockDeliveries()
@@ -326,7 +316,7 @@ func (s *Server) deleteSession(ctx context.Context, user User, rootID string) (s
 			unlockDeliveries()
 			return result, err
 		}
-		deleted, err := s.resources.deleteSessionResourcesTx(ctx, tx, rootID, preDeviceID, postFresh, user.ID, sessionIDs, watchIDs, notificationIDs)
+		deleted, err := s.resources.deleteSessionResourcesTx(ctx, tx, rootID, preDeviceID, postFresh, user.ID, sessionIDs, notificationIDs)
 		if err != nil {
 			_ = tx.Rollback()
 			s.notifications.mu.Unlock()
@@ -424,16 +414,15 @@ func unionCanonicalIDs(cloudKnown []string, agentConfirmed []string, rootID stri
 	return out
 }
 
-// validCanonicalSessionID accepts OpenCode canonical deletion IDs and the
-// separately namespaced Pi session IDs.
+// validCanonicalSessionID accepts the separately namespaced Pi session IDs.
 func validCanonicalSessionID(id string) (string, bool) {
-	if id == "" {
+	if id == "" || len(id) > 256 || !isPiSessionID(id) {
 		return "", false
 	}
-	if isPiSessionID(id) {
-		return id, true
-	}
-	if _, ok := protocol.IsCanonicalSessionDeletePath("/session/" + id); !ok {
+	for _, r := range id {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' {
+			continue
+		}
 		return "", false
 	}
 	return id, true
@@ -454,50 +443,35 @@ func (s *Server) upstreamDeleteSession(ctx context.Context, session sessionResou
 	if tunnel == nil {
 		return false, nil, errors.New("agent is offline")
 	}
-	piNativeID := ""
-	request := protocol.Envelope{
-		Method:      http.MethodDelete,
-		Path:        "/session/" + session.ID,
-		ProjectPath: session.Directory,
-		CloudOrigin: true,
-		Target:      protocol.RouteTargetOpencode,
+	meta, err := s.piSessionByID(session.ID)
+	if err != nil || meta.DeviceID != session.DeviceID || meta.Cwd != session.Directory {
+		return false, nil, sql.ErrNoRows
 	}
-	if isPiSessionID(session.ID) {
-		meta, err := s.piSessionByID(session.ID)
-		if err != nil || meta.DeviceID != session.DeviceID || meta.Cwd != session.Directory {
-			return false, nil, sql.ErrNoRows
-		}
-		piNativeID = meta.NativeID
-		body, err := json.Marshal(protocol.PiAgentCommand{Operation: protocol.PiOpSessionDelete, Cwd: meta.Cwd, NativeID: meta.NativeID})
-		if err != nil {
-			return false, nil, err
-		}
-		request = protocol.Envelope{
-			Type:        protocol.MessageTypeRequest,
-			Method:      http.MethodPost,
-			Path:        "/cm/coding-agent",
-			ProjectPath: meta.Cwd,
-			ProjectID:   meta.ProjectID,
-			CloudOrigin: true,
-			Target:      protocol.RouteTargetPi,
-			Body:        body,
-			TimeoutMS:   30000,
-		}
+	body, err := json.Marshal(protocol.PiAgentCommand{Operation: protocol.PiOpSessionDelete, Cwd: meta.Cwd, NativeID: meta.NativeID})
+	if err != nil {
+		return false, nil, err
+	}
+	request := protocol.Envelope{
+		Type:        protocol.MessageTypeRequest,
+		Method:      http.MethodPost,
+		Path:        "/cm/coding-agent",
+		ProjectPath: meta.Cwd,
+		ProjectID:   meta.ProjectID,
+		CloudOrigin: true,
+		Target:      protocol.RouteTargetPi,
+		Body:        body,
+		TimeoutMS:   30000,
 	}
 	response, err := tunnel.request(ctx, request)
 	if err != nil {
 		return false, nil, err
 	}
 	if response.OK {
-		if isPiSessionID(session.ID) {
-			var result protocol.PiSessionCloseResult
-			if err := json.Unmarshal(response.Body, &result); err != nil || !result.Ok || result.SessionID != piNativeID {
-				return false, nil, errors.New("invalid Pi session.delete response")
-			}
-			return true, []string{session.ID}, nil
+		var result protocol.PiSessionCloseResult
+		if err := json.Unmarshal(response.Body, &result); err != nil || !result.Ok || result.SessionID != meta.NativeID {
+			return false, nil, errors.New("invalid Pi session.delete response")
 		}
-		confirmed := parseConfirmedDeletedIDs(response)
-		return true, confirmed, nil
+		return true, []string{session.ID}, nil
 	}
 	if response.Status == http.StatusNotFound {
 		// Authorized 404 = session was already gone upstream. Cloud still
@@ -634,45 +608,6 @@ func splitNonEmpty(value string, sep string) []string {
 	return out
 }
 
-// collectAffectedWatchIDs returns the prompt_watches.id values for watches
-// whose canonical session_id matches the union, plus legacy OpenCode watches
-// whose backend-native ID matches it. Pi native IDs are workspace-scoped and
-// must never be matched without their cwd tuple. The watch's device_id must
-// equal the supplied deviceID so a sibling
-// device's watches are never collected. The caller MUST hold notifications.mu.
-func (s *Server) collectAffectedWatchIDs(ctx context.Context, sessionIDs []string, deviceID string) ([]string, error) {
-	if s.resources == nil || s.resources.db == nil || len(sessionIDs) == 0 {
-		return nil, nil
-	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(sessionIDs)), ",")
-	args := make([]any, 0, len(sessionIDs)*2+1)
-	args = append(args, deviceID)
-	for _, id := range sessionIDs {
-		args = append(args, id)
-	}
-	for _, id := range sessionIDs {
-		args = append(args, id)
-	}
-	rows, err := s.resources.db.QueryContext(ctx, `
-SELECT DISTINCT id FROM prompt_watches
-WHERE device_id = ?
-  AND (session_id IN (`+placeholders+`) OR (backend_kind = 'opencode' AND opencode_session_id IN (`+placeholders+`) AND opencode_session_id != ''))`,
-		args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
 // collectAffectedNotificationIDs returns the notifications.id values for
 // notifications targeting any of the deleted sessions on the given device
 // that have not yet been soft-deleted. The caller MUST hold notifications.mu.
@@ -712,34 +647,11 @@ WHERE deleted_at IS NULL AND device_id = ? AND session_id IN (`+placeholders+`)`
 // cleanup transaction starts. Notification-only outbox rows (no watch) MUST
 // surface here so their deliveries are removed and their outbox entries
 // deleted.
-func (s *Server) collectOutboxSubscriptionIDs(ctx context.Context, watchIDs []string, notificationIDs []string) ([]string, error) {
+func (s *Server) collectOutboxSubscriptionIDs(ctx context.Context, notificationIDs []string) ([]string, error) {
 	if s.resources == nil || s.resources.db == nil {
 		return nil, nil
 	}
 	out := map[string]struct{}{}
-	if len(watchIDs) > 0 {
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(watchIDs)), ",")
-		args := make([]any, 0, len(watchIDs))
-		for _, id := range watchIDs {
-			args = append(args, id)
-		}
-		rows, err := s.resources.db.QueryContext(ctx, `
-SELECT DISTINCT subscription_id FROM push_outbox
-WHERE subscription_id != '' AND watch_id IN (`+placeholders+`)`,
-			args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			out[id] = struct{}{}
-		}
-		rows.Close()
-	}
 	if len(notificationIDs) > 0 {
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(notificationIDs)), ",")
 		args := make([]any, 0, len(notificationIDs))

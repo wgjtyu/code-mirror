@@ -258,37 +258,25 @@ func TestSessionPreferencesPersistAcrossServerRestart(t *testing.T) {
 	}
 }
 
-func TestSessionPreferenceRequiresKnownRootSession(t *testing.T) {
+func TestSessionPreferenceRequiresKnownSession(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
 	device := createDeviceForTest(t, server, adminCookie, "preference-root-device").Device
 	projectDirectory := "/workspace/preferences"
-	projectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), projectDirectory, "code-mirror-default-resource-secret")
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"project_raw","worktree":"/workspace/preferences"}]`)})
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDirectory}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_root","title":"Root","directory":"/workspace/preferences"}]`)})
-	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDirectory}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_child","title":"Child","directory":"/workspace/preferences","parentId":"ses_root"}]`)})
-	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodPost, Path: "/session", ProjectPath: projectDirectory}, protocol.Envelope{OK: true, Body: []byte(`{"id":"ses_unknown","title":"Unknown","directory":"/workspace/preferences"}`)})
 
-	for _, test := range []struct {
-		id, state string
-	}{
-		{id: "ses_root", state: "root"},
-		{id: "ses_child", state: "child"},
-		{id: "ses_unknown", state: "unknown"},
-	} {
-		session, err := server.resources.sessionByID(test.id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if session.ParentState != test.state {
-			t.Fatalf("session %s parent state = %q, want %q", test.id, session.ParentState, test.state)
-		}
+	session, err := server.resources.sessionByID("ses_root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.ParentState != "root" {
+		t.Fatalf("session parent state = %q, want root", session.ParentState)
 	}
 
 	preferenceEvents, release := server.preferenceEvents.subscribe(admin.ID)
 	defer release()
-	putSessionPreference(t, server, adminCookie, "ses_child", device.ID, sessionPreferenceStarred, http.StatusNotFound)
 	putSessionPreference(t, server, adminCookie, "ses_unknown", device.ID, sessionPreferenceArchived, http.StatusNotFound)
 	select {
 	case event := <-preferenceEvents:
@@ -296,36 +284,11 @@ func TestSessionPreferenceRequiresKnownRootSession(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	var count int
-	for _, sessionID := range []string{"ses_child", "ses_unknown"} {
-		if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM session_preferences WHERE user_id = ? AND device_id = ? AND session_id = ?`, admin.ID, device.ID, sessionID).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		if count != 0 {
-			t.Fatalf("rejected preference for %s persisted %d rows", sessionID, count)
-		}
-	}
-	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM session_preference_revisions WHERE user_id = ? AND device_id = ? AND project_id = ?`, admin.ID, device.ID, projectID).Scan(&count); err != nil {
+	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM session_preferences WHERE user_id = ? AND device_id = ? AND session_id = 'ses_unknown'`, admin.ID, device.ID).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 0 {
-		t.Fatalf("rejected preference mutated the revision ledger: %d rows", count)
-	}
-
-	if response := putSessionPreference(t, server, adminCookie, "ses_root", device.ID, sessionPreferenceStarred, http.StatusOK); response.Revision != 1 || response.Preference == nil || response.Preference.SessionID != "ses_root" || response.Preference.State != sessionPreferenceStarred {
-		t.Fatalf("root preference update = %#v", response)
-	}
-	select {
-	case event := <-preferenceEvents:
-		if event.DeviceID != device.ID || event.ProjectID != projectID || event.Revision != 1 {
-			t.Fatalf("unexpected root preference event %#v", event)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("expected root preference event")
-	}
-	select {
-	case event := <-preferenceEvents:
-		t.Fatalf("unexpected extra preference event: %#v", event)
-	case <-time.After(20 * time.Millisecond):
+		t.Fatalf("rejected preference persisted %d rows", count)
 	}
 }
 
@@ -334,7 +297,7 @@ func seedPreferenceSession(t *testing.T, server *Server, cookie *http.Cookie) (U
 	admin := currentUser(t, server, cookie)
 	device := createDeviceForTest(t, server, cookie, "preference-device").Device
 	projectDirectory := "/workspace/preferences"
-	projectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), projectDirectory, "code-mirror-default-resource-secret")
+	projectID := projectMetadataIDWithSecret(device.ID, projectDirectory, "code-mirror-default-resource-secret")
 	sessionID := "ses_preferences"
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"project_raw","worktree":"/workspace/preferences"}]`)})
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDirectory}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_preferences","title":"Preferences","directory":"/workspace/preferences"}]`)})

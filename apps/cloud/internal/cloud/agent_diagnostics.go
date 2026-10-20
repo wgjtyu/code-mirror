@@ -52,28 +52,24 @@ func newAgentDiagnosticLimits() *agentDiagnosticLimits {
 	}
 }
 
-func (s *Server) handleAgentDiagnostic(rawEnvelope []byte, deviceID string, backendKind protocol.BackendKind, agentVersion, agentPlatform string, limits *agentDiagnosticLimits) {
+func (s *Server) handleAgentDiagnostic(rawEnvelope []byte, deviceID string, agentVersion, agentPlatform string, limits *agentDiagnosticLimits) {
 	if !limits.events.Allow() {
-		logAgentDiagnosticRejected(limits, deviceID, backendKind, agentVersion, agentPlatform, "rate_limited")
-		return
-	}
-	if !protocol.SupportsPi(backendKind) {
-		logAgentDiagnosticRejected(limits, deviceID, backendKind, agentVersion, agentPlatform, "unsupported_backend")
+		logAgentDiagnosticRejected(limits, deviceID, agentVersion, agentPlatform, "rate_limited")
 		return
 	}
 
 	diagnostic, err := decodeAgentDiagnosticEnvelope(rawEnvelope)
 	if err != nil {
-		logAgentDiagnosticRejected(limits, deviceID, backendKind, agentVersion, agentPlatform, "invalid")
+		logAgentDiagnosticRejected(limits, deviceID, agentVersion, agentPlatform, "invalid")
 		return
 	}
 	occurredAt, _ := time.Parse(time.RFC3339Nano, diagnostic.OccurredAt)
 	now := time.Now()
 	if now.Sub(occurredAt) > agentDiagnosticMaxAge || occurredAt.Sub(now) > agentDiagnosticMaxAge {
-		logAgentDiagnosticRejected(limits, deviceID, backendKind, agentVersion, agentPlatform, "invalid_time")
+		logAgentDiagnosticRejected(limits, deviceID, agentVersion, agentPlatform, "invalid_time")
 		return
 	}
-	s.logAgentDiagnostic(deviceID, backendKind, agentVersion, agentPlatform, diagnostic)
+	s.logAgentDiagnostic(deviceID, agentVersion, agentPlatform, diagnostic)
 }
 
 func decodeAgentDiagnosticEnvelope(data []byte) (protocol.AgentDiagnostic, error) {
@@ -110,23 +106,21 @@ func decodeAgentDiagnosticEnvelope(data []byte) (protocol.AgentDiagnostic, error
 	return diagnostic, nil
 }
 
-func logAgentDiagnosticRejected(limits *agentDiagnosticLimits, deviceID string, backendKind protocol.BackendKind, agentVersion, agentPlatform, reason string) {
+func logAgentDiagnosticRejected(limits *agentDiagnosticLimits, deviceID string, agentVersion, agentPlatform, reason string) {
 	if !limits.warnings.Allow() {
 		return
 	}
 	zap.L().Warn("agent diagnostic rejected",
 		zap.String("deviceID", deviceID),
-		zap.String("backendKind", string(backendKind)),
 		zap.String("agentVersion", agentVersion),
 		zap.String("agentPlatform", agentPlatform),
 		zap.String("reason", reason),
 	)
 }
 
-func (s *Server) logAgentDiagnostic(deviceID string, backendKind protocol.BackendKind, agentVersion, agentPlatform string, diagnostic protocol.AgentDiagnostic) {
+func (s *Server) logAgentDiagnostic(deviceID string, agentVersion, agentPlatform string, diagnostic protocol.AgentDiagnostic) {
 	fields := []zap.Field{
 		zap.String("deviceID", deviceID),
-		zap.String("backendKind", string(backendKind)),
 		zap.String("agentVersion", agentVersion),
 		zap.String("agentPlatform", agentPlatform),
 		zap.Int("schemaVersion", diagnostic.SchemaVersion),
@@ -215,7 +209,6 @@ func tunnelDurationMS(connectedAt time.Time) int64 {
 func logAgentTunnelLifecycle(message, deviceID string, tunnel *agentTunnel, disconnectCategory string) {
 	fields := []zap.Field{
 		zap.String("deviceID", deviceID),
-		zap.String("backendKind", string(tunnel.backendKind)),
 		zap.String("agentVersion", tunnel.agentVersion),
 		zap.String("agentPlatform", tunnel.agentPlatform),
 		zap.Int64("durationMs", tunnelDurationMS(tunnel.connectedAt)),

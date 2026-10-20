@@ -78,7 +78,7 @@ func TestAuthorizeAndResolveAcceptsChatHistoryAnchor(t *testing.T) {
 		projectDir = "/opt/cm-root/history-anchor"
 		nativeID   = "native_history_anchor"
 	)
-	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), projectDir)
+	projectID := server.resources.projectMetadataID(dev.ID, projectDir)
 	now := time.Now().UTC()
 	sessionID := PiSessionID(dev.ID, projectDir, nativeID, server.resources.hmacSecret)
 	row := &piSessionRow{

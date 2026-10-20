@@ -304,17 +304,6 @@ func (s *Server) wakeServerChanDispatcher() {
 	}
 }
 
-// wakeInteractionObserver asks the interaction observer to rebuild its upstream
-// subscriptions after a push channel change (ServerChan³ configuration or a
-// Web Push subscription). Without the nudge the change waits for the reconcile
-// interval.
-func (s *Server) wakeInteractionObserver() {
-	if s == nil || s.serverChanInteractions == nil {
-		return
-	}
-	s.serverChanInteractions.wakeCoordinator()
-}
-
 func (d *serverChanDispatcher) start() {
 	if d == nil {
 		return
@@ -594,7 +583,6 @@ func (s *Server) handleUpdateServerChanConfig(w http.ResponseWriter, r *http.Req
 	}
 	// Enabling or disabling changes which upstream streams Cloud observes
 	// (ADR-0082).
-	s.wakeInteractionObserver()
 	writeJSON(w, http.StatusOK, serverChanConfigPayload(config, true))
 }
 
@@ -607,7 +595,6 @@ func (s *Server) handleDeleteServerChanConfig(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusServiceUnavailable, "serverchan_unavailable", "phone push is temporarily unavailable")
 		return
 	}
-	s.wakeInteractionObserver()
 	writeJSON(w, http.StatusOK, serverChanConfigPayload(serverChanConfig{}, false))
 }
 

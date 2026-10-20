@@ -588,12 +588,10 @@ func (s *Server) runPushRetention() {
 	s.boundedPushDelete("id", "DELETE FROM push_outbox WHERE state = ? AND created_at <= ?", string(pushOutboxPending), now.Add(-pushPendingRetention).Format(time.RFC3339Nano))
 	// Expired auth sessions: their subscriptions, outbox rows, and watches can
 	// never deliver again and are removed together with the session row.
-	s.boundedPushDelete("id", "DELETE FROM prompt_watches WHERE auth_session_token IN (SELECT token FROM auth_sessions WHERE expires_at <= ?)", nowText)
 	s.boundedPushDelete("id", "DELETE FROM push_outbox WHERE auth_session_token IN (SELECT token FROM auth_sessions WHERE expires_at <= ?)", nowText)
 	s.boundedPushDelete("id", "DELETE FROM web_push_subscriptions WHERE auth_session_token IN (SELECT token FROM auth_sessions WHERE expires_at <= ?)", nowText)
 	s.boundedPushDelete("token", "DELETE FROM auth_sessions WHERE expires_at <= ?", nowText)
 	// Expired prompt watches.
-	s.boundedPushDelete("id", "DELETE FROM prompt_watches WHERE expires_at <= ?", nowText)
 	// Terminal outbox rows and delivery history past the retention window. The
 	// terminal-retention timestamp is updated_at and is covered by
 	// idx_push_outbox_state_updated; delivery history is keyed on created_at and
@@ -601,7 +599,6 @@ func (s *Server) runPushRetention() {
 	s.boundedPushDelete("id", "DELETE FROM push_outbox_deliveries WHERE created_at <= ?", cutoff)
 	s.boundedPushDelete("id", "DELETE FROM push_outbox WHERE state != ? AND updated_at <= ?", string(pushOutboxPending), cutoff)
 	// Cursor epochs for devices that no longer have any watch.
-	s.boundedPushDelete("device_id", "DELETE FROM prompt_watch_epochs WHERE device_id NOT IN (SELECT DISTINCT device_id FROM prompt_watches)")
 }
 
 // boundedPushDelete drains a DELETE in batches of pushRetentionBatchSize rows by
@@ -1005,7 +1002,7 @@ func pushTopicFromSourceKey(sourceKey string) string {
 // of a Cloud completion key. Interaction notifications are the Web Push class
 // added by ADR-0083.
 func isInteractionNotificationSourceKey(sourceKey string) bool {
-	return strings.HasPrefix(sourceKey, "opencode:") || strings.HasPrefix(sourceKey, "pi:")
+	return strings.HasPrefix(sourceKey, "pi:")
 }
 
 // enqueueInteractionOutboxTx snapshots an interaction notification into the Web
@@ -1196,7 +1193,6 @@ func (s *Server) handlePutPushSubscription(w http.ResponseWriter, r *http.Reques
 	}
 	// A new subscription changes which upstream streams Cloud observes
 	// (ADR-0083).
-	s.wakeInteractionObserver()
 	writeJSON(w, http.StatusOK, pushSubscriptionResponse{OK: true})
 }
 
@@ -1237,7 +1233,6 @@ func (s *Server) handleDeletePushSubscription(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusServiceUnavailable, "push_subscription_unavailable", "could not delete push subscription")
 		return
 	}
-	s.wakeInteractionObserver()
 	writeJSON(w, http.StatusOK, pushSubscriptionDeleteResponse{Deleted: true})
 }
 
@@ -1489,7 +1484,6 @@ func (s *Server) invalidateSessionAndPush(token string) bool {
 	for _, statement := range []string{
 		"DELETE FROM web_push_subscriptions WHERE auth_session_token = ?",
 		"DELETE FROM push_outbox WHERE auth_session_token = ?",
-		"DELETE FROM prompt_watches WHERE auth_session_token = ?",
 	} {
 		if _, err := tx.Exec(statement, token); err != nil {
 			zap.L().Warn("could not clear push state for deleted session", zap.String("sessionTokenPrefix", tokenPrefix(token)), zap.Error(err))
@@ -1499,7 +1493,6 @@ func (s *Server) invalidateSessionAndPush(token string) bool {
 	if err := tx.Commit(); err != nil {
 		return false
 	}
-	s.wakeInteractionObserver()
 	return true
 }
 
@@ -1514,7 +1507,6 @@ func (s *Server) invalidateUserPushStateTx(tx *sql.Tx, userID string) error {
 	for _, statement := range []string{
 		"DELETE FROM web_push_subscriptions WHERE user_id = ?",
 		"DELETE FROM push_outbox WHERE user_id = ?",
-		"DELETE FROM prompt_watches WHERE user_id = ?",
 	} {
 		if _, err := tx.Exec(statement, userID); err != nil {
 			return err
@@ -1710,7 +1702,6 @@ func (s *Server) removeSubscriptionByID(entry pushOutboxEntry) {
 	if _, err := s.pushDB.Exec("DELETE FROM web_push_subscriptions WHERE id = ? AND user_id = ? AND auth_session_token = ?", entry.SubscriptionID, entry.UserID, entry.AuthSessionID); err != nil {
 		zap.L().Warn("could not remove invalid push subscription", zap.String("subscriptionID", entry.SubscriptionID), zap.Error(err))
 	}
-	s.wakeInteractionObserver()
 }
 
 type pushPayload struct {

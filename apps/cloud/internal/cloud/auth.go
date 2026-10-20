@@ -1030,7 +1030,6 @@ func (a *authStore) invalidateUserPushStateTx(tx *sql.Tx, userID string) error {
 	for _, statement := range []string{
 		"DELETE FROM web_push_subscriptions WHERE user_id = ?",
 		"DELETE FROM push_outbox WHERE user_id = ?",
-		"DELETE FROM prompt_watches WHERE user_id = ?",
 	} {
 		if _, err := tx.Exec(statement, userID); err != nil {
 			return err

@@ -46,8 +46,7 @@ export function App() {
 
   const piRuntime = status.piRuntime as PiRuntimeStatus | undefined;
   const piReviewerCatalogAvailable = Boolean(
-    (config.backendKind === "pi" || config.backendKind === "hybrid")
-      && piRuntime?.state === "ready"
+    piRuntime?.state === "ready"
       && piRuntime.capabilities?.modelCatalog
       && piRuntime.capabilities?.modelInvocation,
   );
@@ -128,7 +127,6 @@ export function App() {
     try {
       const nextConfig = {
         ...config,
-        portBase: Number(config.portBase) || 4096,
         workspaceRoots: workspaceRoots
           .split("\n")
           .map((root) => root.trim())
@@ -185,7 +183,6 @@ export function App() {
   const connectionReady = Boolean(config.cloudUrl && config.deviceId && config.deviceToken);
   const connectionStatus = status.connectionStatus || (configured ? "connecting" : "not_configured");
   const runtimeAvailable = status.runtimeAvailable !== false;
-  const opencodeServes = Array.isArray(status.opencodeServes) ? status.opencodeServes : [];
 
   const dashboardProps = {
     cloudHost,
@@ -200,7 +197,6 @@ export function App() {
     reloading,
     reload,
     rootCount,
-    opencodeServes,
     piRuntime,
     version,
   };

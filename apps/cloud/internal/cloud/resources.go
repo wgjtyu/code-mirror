@@ -9,13 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
-
-	"code-mirror/packages/protocol"
-	"go.uber.org/zap"
 )
 
 const (
@@ -34,83 +30,6 @@ const (
 // The device and timestamp let an authoritative, post-deletion Agent listing
 // lift a tombstone that was written for a session which is actually still
 // alive (for example after Cloud metadata drift).
-type sessionTombstone struct {
-	deviceID  string
-	deletedAt time.Time
-}
-
-// tombstonedSessionIDsBatch returns the durable tombstone records for the
-// rows' session IDs. It runs inside the caller's transaction so the tombstone
-// filter commits atomically with the upsert.
-func (s *resourceStore) tombstonedSessionIDsBatch(ctx context.Context, tx *sql.Tx, rows []sessionUpsertRow) (map[string]sessionTombstone, error) {
-	tombstoned := map[string]sessionTombstone{}
-	if len(rows) == 0 {
-		return tombstoned, nil
-	}
-	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.id)
-	}
-	for _, chunk := range chunkStrings(uniqueStrings(ids), maxSQLInPlaceholders) {
-		query := `SELECT session_id, device_id, deleted_at FROM session_deletion_tombstones WHERE session_id IN (` + sqlPlaceholders(len(chunk)) + `)`
-		resultRows, err := tx.QueryContext(ctx, query, sqlStringArgs(chunk)...)
-		if err != nil {
-			// The tombstone table may not exist on a pre-022 database during a
-			// rolling migration; in that case, there can be no tombstones, so
-			// treat the absence as "none tombstoned". The caller's upsert then
-			// proceeds normally.
-			var name string
-			checkErr := tx.QueryRow("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_deletion_tombstones'").Scan(&name)
-			if checkErr != nil || name == "" {
-				return map[string]sessionTombstone{}, nil
-			}
-			return nil, err
-		}
-		for resultRows.Next() {
-			var id, deviceID, deletedAtText string
-			if err := resultRows.Scan(&id, &deviceID, &deletedAtText); err != nil {
-				resultRows.Close()
-				return nil, err
-			}
-			deletedAt, parseErr := time.Parse(time.RFC3339Nano, deletedAtText)
-			if parseErr != nil {
-				// Unparsable timestamps stay conservative: the tombstone keeps
-				// blocking upserts because no request can be proven newer.
-				deletedAt = time.Time{}
-			}
-			tombstoned[id] = sessionTombstone{deviceID: deviceID, deletedAt: deletedAt}
-		}
-		if err := resultRows.Err(); err != nil {
-			resultRows.Close()
-			return nil, err
-		}
-		if err := resultRows.Close(); err != nil {
-			return nil, err
-		}
-	}
-	return tombstoned, nil
-}
-
-// deleteSessionTombstones lifts durable tombstones for sessions that an
-// authoritative, post-deletion Agent listing proved to be alive again.
-func deleteSessionTombstones(ctx context.Context, tx *sql.Tx, ids []string) error {
-	for _, chunk := range chunkStrings(uniqueStrings(ids), maxSQLInPlaceholders) {
-		query := `DELETE FROM session_deletion_tombstones WHERE session_id IN (` + sqlPlaceholders(len(chunk)) + `)`
-		if _, err := tx.ExecContext(ctx, query, sqlStringArgs(chunk)...); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-const (
-	resourceTypeDevice   = "device"
-	resourceTypeProject  = "project"
-	resourceTypeSession  = "session"
-	resourceRoleViewer   = "viewer"
-	resourceRoleOperator = "operator"
-)
-
 type ResourceGrant struct {
 	ID           string    `json:"id"`
 	ResourceType string    `json:"resourceType"`
@@ -131,41 +50,47 @@ type createShareRequest struct {
 	Role         string `json:"role"`
 }
 
+const (
+	resourceTypeDevice  = "device"
+	resourceTypeProject = "project"
+	resourceTypeSession = "session"
+
+	resourceRoleViewer   = "viewer"
+	resourceRoleOperator = "operator"
+)
+
 type resourceStore struct {
 	db         *sql.DB
 	hmacSecret string
 }
 
 type projectResource struct {
-	ID                string     `json:"id"`
-	DeviceID          string     `json:"deviceId"`
-	BackendKind       string     `json:"backendKind"`
-	OwnerUserID       string     `json:"ownerUserId"`
-	Directory         string     `json:"directory,omitempty"`
-	OpencodeProjectID string     `json:"opencodeProjectId,omitempty"`
-	Title             string     `json:"title,omitempty"`
-	VCS               string     `json:"vcs,omitempty"`
-	AccessRole        string     `json:"accessRole,omitempty"`
-	CreatedAt         time.Time  `json:"createdAt"`
-	UpdatedAt         time.Time  `json:"updatedAt"`
-	LastSessionAt     *time.Time `json:"lastSessionAt,omitempty"`
+	ID            string     `json:"id"`
+	DeviceID      string     `json:"deviceId"`
+	OwnerUserID   string     `json:"ownerUserId"`
+	Directory     string     `json:"directory,omitempty"`
+	Title         string     `json:"title,omitempty"`
+	VCS           string     `json:"vcs,omitempty"`
+	AccessRole    string     `json:"accessRole,omitempty"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+	LastSessionAt *time.Time `json:"lastSessionAt,omitempty"`
 }
 
 type sessionResource struct {
-	ID                string    `json:"id"`
-	DeviceID          string    `json:"deviceId"`
-	ProjectID         string    `json:"projectId,omitempty"`
-	OpencodeProjectID string    `json:"opencodeProjectId,omitempty"`
-	OwnerUserID       string    `json:"ownerUserId"`
-	Directory         string    `json:"directory,omitempty"`
-	Title             string    `json:"title,omitempty"`
-	AccessRole        string    `json:"accessRole,omitempty"`
-	UpdatedAt         string    `json:"updatedAt,omitempty"`
-	LastActivityTime  int64     `json:"lastActivityTime,omitempty"`
-	SeenAt            time.Time `json:"seenAt"`
-	PreferenceState   string    `json:"preferenceState"`
-	ParentID          *string   `json:"parentID,omitempty"`
-	ParentState       string    `json:"parentState"`
+	ID               string    `json:"id"`
+	DeviceID         string    `json:"deviceId"`
+	ProjectID        string    `json:"projectId,omitempty"`
+	OwnerUserID      string    `json:"ownerUserId"`
+	Directory        string    `json:"directory,omitempty"`
+	Title            string    `json:"title,omitempty"`
+	AccessRole       string    `json:"accessRole,omitempty"`
+	UpdatedAt        string    `json:"updatedAt,omitempty"`
+	LastActivityTime int64     `json:"lastActivityTime,omitempty"`
+	SeenAt           time.Time `json:"seenAt"`
+	PreferenceState  string    `json:"preferenceState"`
+	ParentID         *string   `json:"parentID,omitempty"`
+	ParentState      string    `json:"parentState"`
 }
 
 func (s *resourceStore) sessionPreferencesForUser(userID string) (map[string]string, error) {
@@ -347,12 +272,7 @@ func (s *resourceStore) visibleDeviceRoles(userID string) map[string]string {
 	rows, err := s.db.Query(`
 SELECT p.device_id, g.role
 FROM resource_grants g
-JOIN opencode_projects p ON p.id = g.resource_id
-WHERE g.resource_type = ? AND g.user_id = ?
-UNION ALL
-SELECT s.device_id, g.role
-FROM resource_grants g
-JOIN opencode_sessions s ON s.id = g.resource_id
+JOIN projects p ON p.id = g.resource_id
 WHERE g.resource_type = ? AND g.user_id = ?
 UNION ALL
 SELECT ps.device_id, g.role
@@ -377,11 +297,6 @@ func (s *resourceStore) sessionGrantRoleForProject(projectID string, userID stri
 		return ""
 	}
 	rows, err := s.db.Query(`
-SELECT g.role
-FROM resource_grants g
-JOIN opencode_sessions s ON s.id = g.resource_id
-WHERE g.resource_type = ? AND g.user_id = ? AND s.project_id = ?
-UNION ALL
 SELECT g.role
 FROM resource_grants g
 JOIN pi_sessions ps ON ps.id = g.resource_id
@@ -445,14 +360,9 @@ WHERE user_id = ? AND resource_type = ? AND resource_id = ?
 UNION ALL
 SELECT g.resource_type, g.resource_id, g.role
 FROM resource_grants g
-JOIN opencode_sessions s ON s.id = g.resource_id
-WHERE g.user_id = ? AND g.resource_type = ? AND s.project_id = ?
-UNION ALL
-SELECT g.resource_type, g.resource_id, g.role
-FROM resource_grants g
 JOIN pi_sessions ps ON ps.id = g.resource_id
 WHERE g.user_id = ? AND g.resource_type = ? AND ps.project_id = ?
-ORDER BY resource_type, resource_id, role`, userID, resourceTypeDevice, deviceID, userID, resourceTypeProject, projectID, userID, resourceTypeSession, projectID, userID, resourceTypeSession, projectID)
+ORDER BY resource_type, resource_id, role`, userID, resourceTypeDevice, deviceID, userID, resourceTypeProject, projectID, userID, resourceTypeSession, projectID)
 	if err != nil {
 		return ""
 	}
@@ -488,9 +398,7 @@ func (s *resourceStore) visibleSessionsForProject(projectID string, userID strin
 	}
 	projectRole := s.grantRole(resourceTypeProject, projectID, userID)
 	rows, err := s.db.Query(`
-SELECT id FROM opencode_sessions WHERE project_id = ?
-UNION ALL
-SELECT id FROM pi_sessions WHERE project_id = ? AND active = 1`, projectID, projectID)
+SELECT id FROM pi_sessions WHERE project_id = ? AND active = 1`, projectID)
 	if err != nil {
 		return roles
 	}
@@ -537,11 +445,11 @@ func (s *resourceStore) listProjects() ([]projectResource, error) {
 		return nil, nil
 	}
 	rows, err := s.db.Query(`
-SELECT p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
-FROM opencode_projects p
-LEFT JOIN opencode_sessions sess ON sess.project_id = p.id
-GROUP BY p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at
-ORDER BY COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), p.updated_at) DESC, p.title, p.directory`)
+SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.modified_at, ''), sess.seen_at)), '')
+FROM projects p
+LEFT JOIN pi_sessions sess ON sess.project_id = p.id
+GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.title, p.vcs, p.created_at, p.updated_at
+ORDER BY COALESCE(MAX(COALESCE(NULLIF(sess.modified_at, ''), sess.seen_at)), p.updated_at) DESC, p.title, p.directory`)
 	if err != nil {
 		return nil, err
 	}
@@ -562,13 +470,13 @@ func (s *resourceStore) listOwnedSharedProjects(ownerUserID string) ([]projectRe
 		return nil, nil
 	}
 	rows, err := s.db.Query(`
-SELECT p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
-FROM opencode_projects p
-LEFT JOIN opencode_sessions sess ON sess.project_id = p.id
+SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.modified_at, ''), sess.seen_at)), '')
+FROM projects p
+LEFT JOIN pi_sessions sess ON sess.project_id = p.id
 WHERE p.owner_user_id = ?
   AND EXISTS (SELECT 1 FROM resource_grants g WHERE g.resource_type = ? AND g.resource_id = p.id)
-GROUP BY p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at
-ORDER BY COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), p.updated_at) DESC, p.title, p.directory`, ownerUserID, resourceTypeProject)
+GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.title, p.vcs, p.created_at, p.updated_at
+ORDER BY COALESCE(MAX(COALESCE(NULLIF(sess.modified_at, ''), sess.seen_at)), p.updated_at) DESC, p.title, p.directory`, ownerUserID, resourceTypeProject)
 	if err != nil {
 		return nil, err
 	}
@@ -583,33 +491,6 @@ ORDER BY COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), p.up
 		projects = append(projects, project)
 	}
 	return projects, rows.Err()
-}
-
-func (s *resourceStore) listSessions() ([]sessionResource, error) {
-	if s == nil || s.db == nil {
-		return nil, nil
-	}
-	rows, err := s.db.Query(`
-SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.last_activity_time, s.seen_at, s.parent_id
-FROM opencode_sessions s
-LEFT JOIN opencode_projects p ON p.id = s.project_id
-ORDER BY s.seen_at DESC, s.title, s.id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var sessions []sessionResource
-	for rows.Next() {
-		var session sessionResource
-		var seenAtText string
-		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText, &session.ParentID); err != nil {
-			return nil, err
-		}
-		session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
-		session.ParentState = parentState(session.ParentID)
-		sessions = append(sessions, session)
-	}
-	return sessions, rows.Err()
 }
 
 func (s *resourceStore) listPiSessions() ([]sessionResource, error) {
@@ -643,50 +524,6 @@ ORDER BY ps.seen_at DESC, ps.title, ps.id`)
 	return sessions, rows.Err()
 }
 
-func (s *resourceStore) listSessionsAll() ([]sessionResource, error) {
-	sessions, err := s.listSessions()
-	if err != nil {
-		return nil, err
-	}
-	piSessions, err := s.listPiSessions()
-	if err != nil {
-		return nil, err
-	}
-	sessions = append(sessions, piSessions...)
-	sortSessionResources(sessions)
-	return sessions, nil
-}
-
-func (s *resourceStore) listOwnedSharedSessions(ownerUserID string) ([]sessionResource, error) {
-	if s == nil || s.db == nil || ownerUserID == "" {
-		return nil, nil
-	}
-	rows, err := s.db.Query(`
-SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.last_activity_time, s.seen_at, s.parent_id
-FROM opencode_sessions s
-LEFT JOIN opencode_projects p ON p.id = s.project_id
-WHERE s.owner_user_id = ?
-  AND EXISTS (SELECT 1 FROM resource_grants g WHERE g.resource_type = ? AND g.resource_id = s.id)
-ORDER BY s.seen_at DESC, s.title, s.id`, ownerUserID, resourceTypeSession)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var sessions []sessionResource
-	for rows.Next() {
-		var session sessionResource
-		var seenAtText string
-		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText, &session.ParentID); err != nil {
-			return nil, err
-		}
-		session.AccessRole = "owner"
-		session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
-		session.ParentState = parentState(session.ParentID)
-		sessions = append(sessions, session)
-	}
-	return sessions, rows.Err()
-}
-
 // listOwnedSharedPiSessions returns Pi sessions owned by ownerUserID that carry
 // a direct session grant, mapped to the neutral sessionResource view (no
 // opencode-specific fields). Combined with listOwnedSharedSessions by
@@ -696,7 +533,7 @@ func (s *resourceStore) listOwnedSharedPiSessions(ownerUserID string) ([]session
 		return nil, nil
 	}
 	rows, err := s.db.Query(`
-SELECT ps.id, ps.device_id, COALESCE(ps.project_id, ''), '' AS opencode_project_id, ps.owner_user_id, COALESCE(ps.cwd, ''), COALESCE(ps.title, ''), '' AS updated_at, 0 AS last_activity_time, ps.seen_at, NULL AS parent_id
+SELECT ps.id, ps.device_id, COALESCE(ps.project_id, ''), ps.owner_user_id, COALESCE(ps.cwd, ''), COALESCE(ps.title, ''), '' AS updated_at, 0 AS last_activity_time, ps.seen_at, NULL AS parent_id
 FROM pi_sessions ps
 WHERE ps.owner_user_id = ?
   AND EXISTS (SELECT 1 FROM resource_grants g WHERE g.resource_type = ? AND g.resource_id = ps.id)
@@ -710,7 +547,7 @@ ORDER BY ps.seen_at DESC, ps.title, ps.id`, ownerUserID, resourceTypeSession)
 		var session sessionResource
 		var seenAtText string
 		var parentID sql.NullString
-		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText, &parentID); err != nil {
+		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText, &parentID); err != nil {
 			return nil, err
 		}
 		session.AccessRole = "owner"
@@ -720,25 +557,10 @@ ORDER BY ps.seen_at DESC, ps.title, ps.id`, ownerUserID, resourceTypeSession)
 			v := parentID.String
 			session.ParentID = &v
 		}
-		session.ParentState = parentState(session.ParentID)
+		session.ParentState = "root"
 		sessions = append(sessions, session)
 	}
 	return sessions, rows.Err()
-}
-
-// listOwnedSharedSessionsAll combines opencode and Pi owned-shared sessions.
-func (s *resourceStore) listOwnedSharedSessionsAll(ownerUserID string) ([]sessionResource, error) {
-	sessions, err := s.listOwnedSharedSessions(ownerUserID)
-	if err != nil {
-		return nil, err
-	}
-	piSessions, err := s.listOwnedSharedPiSessions(ownerUserID)
-	if err != nil {
-		return nil, err
-	}
-	sessions = append(sessions, piSessions...)
-	sortSessionResources(sessions)
-	return sessions, nil
 }
 
 func sortSessionResources(sessions []sessionResource) {
@@ -759,11 +581,11 @@ func (s *resourceStore) projectByID(projectID string) (projectResource, error) {
 	}
 	var project projectResource
 	err := scanProjectResource(s.db.QueryRow(`
-SELECT p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
-FROM opencode_projects p
-LEFT JOIN opencode_sessions sess ON sess.project_id = p.id
+SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.modified_at, ''), sess.seen_at)), '')
+FROM projects p
+LEFT JOIN pi_sessions sess ON sess.project_id = p.id
 WHERE p.id = ?
-GROUP BY p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at`, projectID), &project)
+GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.title, p.vcs, p.created_at, p.updated_at`, projectID), &project)
 	return project, err
 }
 
@@ -773,7 +595,7 @@ type projectScanner interface {
 
 func scanProjectResource(scanner projectScanner, project *projectResource) error {
 	var createdAtText, updatedAtText, lastSessionAtText string
-	if err := scanner.Scan(&project.ID, &project.DeviceID, &project.BackendKind, &project.OwnerUserID, &project.Directory, &project.OpencodeProjectID, &project.Title, &project.VCS, &createdAtText, &updatedAtText, &lastSessionAtText); err != nil {
+	if err := scanner.Scan(&project.ID, &project.DeviceID, &project.OwnerUserID, &project.Directory, &project.Title, &project.VCS, &createdAtText, &updatedAtText, &lastSessionAtText); err != nil {
 		return err
 	}
 	project.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
@@ -784,27 +606,24 @@ func scanProjectResource(scanner projectScanner, project *projectResource) error
 	return nil
 }
 
-// projectByDirectory looks up the persisted (device_id, backend_kind, directory)
+// projectByDirectory looks up the persisted (device_id, directory)
 // row, preserving migrated IDs. The returned row is whatever the database stores.
-func (s *resourceStore) projectByDirectory(deviceID string, deviceBackendKind string, backendKind string, directory string) (projectResource, error) {
+func (s *resourceStore) projectByDirectory(deviceID string, directory string) (projectResource, error) {
 	if s == nil || s.db == nil || deviceID == "" || directory == "" {
 		return projectResource{}, sql.ErrNoRows
-	}
-	if _, err := validateAtomicProjectBackend(backendKind); err != nil {
-		return projectResource{}, err
 	}
 	directory = cleanDirectory(directory)
 	var project projectResource
 	var createdAtText, updatedAtText, lastSessionAtText string
 	err := s.db.QueryRow(`
-SELECT p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
-FROM opencode_projects p
-LEFT JOIN opencode_sessions sess ON sess.project_id = p.id
-WHERE p.device_id = ? AND p.backend_kind = ? AND p.directory = ?
-GROUP BY p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at`,
-		deviceID, backendKind, directory).Scan(
-		&project.ID, &project.DeviceID, &project.BackendKind, &project.OwnerUserID, &project.Directory,
-		&project.OpencodeProjectID, &project.Title, &project.VCS, &createdAtText, &updatedAtText, &lastSessionAtText)
+SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.modified_at, ''), sess.seen_at)), '')
+FROM projects p
+LEFT JOIN pi_sessions sess ON sess.project_id = p.id
+WHERE p.device_id = ? AND p.directory = ?
+GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.title, p.vcs, p.created_at, p.updated_at`,
+		deviceID, directory).Scan(
+		&project.ID, &project.DeviceID, &project.OwnerUserID, &project.Directory,
+		&project.Title, &project.VCS, &createdAtText, &updatedAtText, &lastSessionAtText)
 	if err != nil {
 		return projectResource{}, err
 	}
@@ -819,15 +638,15 @@ GROUP BY p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, p.open
 // resolveProjectID returns the persisted project id, falling back to the
 // derived id when no row exists (so session upserts proceed before the project
 // row is first persisted).
-func (s *resourceStore) resolveProjectID(deviceID string, deviceBackendKind string, backendKind string, directory string) string {
+func (s *resourceStore) resolveProjectID(deviceID string, directory string) string {
 	directory = cleanDirectory(directory)
 	if directory == "" {
 		return ""
 	}
-	if existing, err := s.projectByDirectory(deviceID, deviceBackendKind, backendKind, directory); err == nil {
+	if existing, err := s.projectByDirectory(deviceID, directory); err == nil {
 		return existing.ID
 	}
-	return s.projectMetadataID(deviceID, deviceBackendKind, backendKind, directory)
+	return s.projectMetadataID(deviceID, directory)
 }
 
 func (s *resourceStore) sessionByID(sessionID string) (sessionResource, error) {
@@ -837,89 +656,40 @@ func (s *resourceStore) sessionByID(sessionID string) (sessionResource, error) {
 	var session sessionResource
 	var seenAtText string
 	err := s.db.QueryRow(`
-SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.last_activity_time, s.seen_at, s.parent_id
-FROM opencode_sessions s
-LEFT JOIN opencode_projects p ON p.id = s.project_id
-	WHERE s.id = ?`, sessionID).Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText, &session.ParentID)
-	if errors.Is(err, sql.ErrNoRows) && isPiSessionID(sessionID) {
-		err = s.db.QueryRow(`
 SELECT id, device_id, COALESCE(project_id, ''), owner_user_id, COALESCE(cwd, ''), COALESCE(title, ''), modified_at, seen_at
 FROM pi_sessions WHERE id = ?`, sessionID).Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &seenAtText)
-		session.ParentState = "root"
-	} else {
-		session.ParentState = parentState(session.ParentID)
-	}
+	session.ParentState = "root"
 	session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
 	return session, err
 }
 
 // preliminarySessionDelete is the lightweight dataset captured before the
-// upstream Agent RPC so the final transaction has the Cloud-known recursive
-// IDs without re-running the recursive CTE. It also enumerates the
-// opencode_session_id values of prompt watches so push cleanup can cover
-// watches whose `session_id` is a CLI session id rather than the opencode
-// session id.
+// upstream Agent RPC so the final transaction has the Cloud-known session IDs
+// without re-running the lookup.
 type preliminarySessionDelete struct {
-	recursiveIDs          []string
-	opencodeWatchSessions map[string]struct{}
+	recursiveIDs []string
 }
 
-// beginPreliminaryDelete runs the cycle-safe recursive CTE and collects the
-// opencode_session_id values of every affected prompt watch. It runs before
-// the upstream Agent call so the final transaction can union its result with
-// the Agent-confirmed set.
+// beginPreliminaryDelete verifies that the root session belongs to the device
+// before the upstream Agent call. Pi sessions have no parent tree, so the root
+// is the only ID.
 func (s *resourceStore) beginPreliminaryDelete(ctx context.Context, rootID string, deviceID string) (preliminarySessionDelete, error) {
-	preliminary := preliminarySessionDelete{opencodeWatchSessions: map[string]struct{}{}}
+	preliminary := preliminarySessionDelete{}
 	if s == nil || s.db == nil {
 		return preliminary, errors.New("preliminary delete requires resource store")
 	}
 	if _, ok := validCanonicalSessionID(rootID); !ok {
 		return preliminary, sql.ErrNoRows
 	}
-	if isPiSessionID(rootID) {
-		var found string
-		if err := s.db.QueryRowContext(ctx, `SELECT id FROM pi_sessions WHERE id = ? AND device_id = ?`, rootID, deviceID).Scan(&found); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return preliminary, nil
-			}
-			return preliminary, err
+	var found string
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM pi_sessions WHERE id = ? AND device_id = ?`, rootID, deviceID).Scan(&found); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return preliminary, nil
 		}
-		preliminary.recursiveIDs = []string{found}
-		return preliminary, nil
-	}
-	recursiveIDs, err := recursiveSessionIDsForDelete(ctx, s.db, rootID, deviceID)
-	if err != nil {
 		return preliminary, err
 	}
-	if len(recursiveIDs) == 0 {
-		return preliminary, nil
-	}
-	preliminary.recursiveIDs = recursiveIDs
-
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(recursiveIDs)), ",")
-	args := make([]any, 0, len(recursiveIDs))
-	for _, id := range recursiveIDs {
-		args = append(args, id)
-	}
-	rows, err := s.db.QueryContext(ctx, `
-SELECT DISTINCT COALESCE(opencode_session_id, '') FROM prompt_watches
-WHERE backend_kind = 'opencode'
-  AND (session_id IN (`+placeholders+`) OR opencode_session_id IN (`+placeholders+`))`,
-		append(args, args...)...)
-	if err != nil {
-		return preliminary, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var ocID string
-		if err := rows.Scan(&ocID); err != nil {
-			return preliminary, err
-		}
-		if ocID != "" {
-			preliminary.opencodeWatchSessions[ocID] = struct{}{}
-		}
-	}
-	return preliminary, rows.Err()
+	preliminary.recursiveIDs = []string{found}
+	return preliminary, nil
 }
 
 // sessionsByIDs fetches many sessions in chunked "WHERE id IN (...)" lookups so
@@ -930,10 +700,9 @@ func (s *resourceStore) sessionsByIDs(ctx context.Context, ids []string) (map[st
 		return sessions, nil
 	}
 	for _, chunk := range chunkStrings(uniqueStrings(ids), maxSQLInPlaceholders) {
-		query := `SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.last_activity_time, s.seen_at, s.parent_id
-FROM opencode_sessions s
-LEFT JOIN opencode_projects p ON p.id = s.project_id
-WHERE s.id IN (` + sqlPlaceholders(len(chunk)) + `)`
+		query := `SELECT id, device_id, COALESCE(project_id, ''), owner_user_id, COALESCE(cwd, ''), COALESCE(title, ''), modified_at, seen_at
+FROM pi_sessions
+WHERE id IN (` + sqlPlaceholders(len(chunk)) + `)`
 		rows, err := s.db.QueryContext(ctx, query, sqlStringArgs(chunk)...)
 		if err != nil {
 			return nil, err
@@ -941,12 +710,12 @@ WHERE s.id IN (` + sqlPlaceholders(len(chunk)) + `)`
 		for rows.Next() {
 			var session sessionResource
 			var seenAtText string
-			if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText, &session.ParentID); err != nil {
+			if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &seenAtText); err != nil {
 				rows.Close()
 				return nil, err
 			}
 			session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
-			session.ParentState = parentState(session.ParentID)
+			session.ParentState = "root"
 			sessions[session.ID] = session
 		}
 		if err := rows.Err(); err != nil {
@@ -967,11 +736,11 @@ func (s *resourceStore) projectsByIDs(ctx context.Context, ids []string) (map[st
 		return projects, nil
 	}
 	for _, chunk := range chunkStrings(uniqueStrings(ids), maxSQLInPlaceholders) {
-		query := `SELECT p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
-FROM opencode_projects p
-LEFT JOIN opencode_sessions sess ON sess.project_id = p.id
+		query := `SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.modified_at, ''), sess.seen_at)), '')
+FROM projects p
+LEFT JOIN pi_sessions sess ON sess.project_id = p.id
 WHERE p.id IN (` + sqlPlaceholders(len(chunk)) + `)
-GROUP BY p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at`
+GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.title, p.vcs, p.created_at, p.updated_at`
 		rows, err := s.db.QueryContext(ctx, query, sqlStringArgs(chunk)...)
 		if err != nil {
 			return nil, err
@@ -1077,148 +846,7 @@ func chunkStrings(values []string, size int) [][]string {
 	return chunks
 }
 
-func (s *resourceStore) upsertProjects(ownerUserID string, deviceID string, deviceBackendKind string, body json.RawMessage) {
-	if s == nil || s.db == nil || ownerUserID == "" || deviceID == "" || len(body) == 0 {
-		return
-	}
-	var projects []projectMetadata
-	if err := json.Unmarshal(body, &projects); err != nil {
-		return
-	}
-	// The catalog path is best-effort and intentionally uses a background
-	// context: cancellation of any single HTTP request must not interrupt
-	// non-essential metadata persistence for unrelated callers.
-	_ = s.upsertProjectBatch(context.Background(), ownerUserID, deviceID, deviceBackendKind, string(protocol.BackendKindOpencode), projects)
-}
-
-// pruneProjects 删除设备上不再出现在完整项目目录中的 OpenCode 项目行。
-//
-// 只删除项目行，不删除会话与授权：项目 id 由设备和目录派生，目录重新出现时
-// upsert 会写回同一个 id，会话与项目授权随之恢复关联。
-// 调用方必须保证传入的是完整、未截断的全量目录；部分列表会误删有效项目。
-func (s *resourceStore) pruneProjects(ctx context.Context, deviceID string, backendKind string, directories []string) (int, error) {
-	if s == nil || s.db == nil || deviceID == "" || len(directories) == 0 {
-		return 0, nil
-	}
-	atomicBackend, err := validateAtomicProjectBackend(backendKind)
-	if err != nil {
-		return 0, err
-	}
-	keep := make(map[string]struct{}, len(directories))
-	for _, directory := range directories {
-		cleaned := cleanDirectory(directory)
-		if cleaned == "" {
-			continue
-		}
-		keep[cleaned] = struct{}{}
-	}
-	rows, err := s.db.QueryContext(ctx, `
-SELECT id, directory FROM opencode_projects
-WHERE device_id = ? AND backend_kind = ?`, deviceID, atomicBackend)
-	if err != nil {
-		return 0, err
-	}
-	stale := make([]string, 0)
-	for rows.Next() {
-		var id, directory string
-		if err := rows.Scan(&id, &directory); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		if _, ok := keep[cleanDirectory(directory)]; !ok {
-			stale = append(stale, id)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, err
-	}
-	if err := rows.Close(); err != nil {
-		return 0, err
-	}
-	if len(stale) == 0 {
-		return 0, nil
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	for _, chunk := range chunkStrings(stale, maxSQLInPlaceholders) {
-		args := make([]any, 0, len(chunk)+2)
-		args = append(args, deviceID, atomicBackend)
-		for _, id := range chunk {
-			args = append(args, id)
-		}
-		if _, err := tx.ExecContext(ctx, `
-DELETE FROM opencode_projects
-WHERE device_id = ? AND backend_kind = ? AND id IN (`+sqlPlaceholders(len(chunk))+`)`, args...); err != nil {
-			return 0, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return len(stale), nil
-}
-
-// pruneProjectsFromCatalog 以全量项目目录响应为准清理项目行。
-// 空目录和无法解析的响应不触发删除：OpenCode 启动中的临时空列表不能被
-// 当成「所有项目都已删除」。
-func (s *resourceStore) pruneProjectsFromCatalog(ctx context.Context, deviceID string, body json.RawMessage) {
-	if s == nil || s.db == nil || deviceID == "" || len(body) == 0 {
-		return
-	}
-	var projects []projectMetadata
-	if err := json.Unmarshal(body, &projects); err != nil || len(projects) == 0 {
-		return
-	}
-	directories := make([]string, 0, len(projects))
-	for _, project := range projects {
-		directories = append(directories, project.Worktree)
-	}
-	if _, err := s.pruneProjects(ctx, deviceID, string(protocol.BackendKindOpencode), directories); err != nil {
-		zap.L().Warn("could not prune stale opencode projects",
-			zap.String("deviceID", deviceID),
-			zap.Error(err),
-		)
-	}
-}
-
-// upsertCurrentProject persists the single OpenCode /project/current object as
-// one durable project resource, deriving its resource ID from the canonical
-// returned worktree. It returns explicit errors for malformed or empty bodies,
-// missing canonical id/worktree, and DB failures (including ctx cancelation)
-// so the caller can surface a deterministic HTTP failure rather than returning
-// an upstream success that lacks a durable resource.
-func (s *resourceStore) upsertCurrentProject(ctx context.Context, ownerUserID string, deviceID string, deviceBackendKind string, body json.RawMessage) error {
-	if s == nil || s.db == nil {
-		return errors.New("sharing requires database")
-	}
-	if ownerUserID == "" || deviceID == "" {
-		return errors.New("owner and device are required")
-	}
-	if len(body) == 0 {
-		return errors.New("missing current project body")
-	}
-	var project projectMetadata
-	if err := json.Unmarshal(body, &project); err != nil {
-		return fmt.Errorf("invalid current project body: %w", err)
-	}
-	if strings.TrimSpace(project.ID) == "" {
-		return errors.New("current project is missing id")
-	}
-	if strings.TrimSpace(project.Worktree) == "" {
-		return errors.New("current project is missing canonical worktree")
-	}
-	// /project/current 是用户显式打开工作区的动作：清除该目录的项目删除墓碑，
-	// 让已删除的项目可以按用户意图重新登记；catalog 的 /project 列表不会清除。
-	return s.upsertProjectBatch(ctx, ownerUserID, deviceID, deviceBackendKind, string(protocol.BackendKindOpencode), []projectMetadata{project}, true)
-}
-
-// projectMetadata is the minimal typed view of OpenCode project records used
-// by both the catalog-array and single-current persistence paths. The Agent
-// only requires id/worktree/vcs to resolve and authorize a workspace.
+// projectMetadata is the minimal typed view of Pi project records.
 type projectMetadata struct {
 	ID        string `json:"id"`
 	Worktree  string `json:"worktree"`
@@ -1227,88 +855,18 @@ type projectMetadata struct {
 	UpdatedAt string `json:"updatedAt"`
 }
 
-// upsertProjectBatch writes one or more project rows inside a single context-
-// bound transaction so the array and single-object persistence paths share
-// the canonical SQL. Callers pass the project list they have already decoded
-// and validated. backendKind is the atomic backend all these projects belong
-// to (opencode or pi); deviceBackendKind is the device's persisted backendKind.
-func (s *resourceStore) upsertProjectBatch(ctx context.Context, ownerUserID string, deviceID string, deviceBackendKind string, backendKind string, projects []projectMetadata, reviveDeleted ...bool) error {
-	if s == nil || s.db == nil || len(projects) == 0 {
-		return nil
-	}
-	atomicBackend, err := validateAtomicProjectBackend(backendKind)
-	if err != nil {
-		return err
-	}
-	allowRevive := len(reviveDeleted) > 0 && reviveDeleted[0]
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, project := range projects {
-		directory := cleanDirectory(project.Worktree)
-		if directory == "" {
-			continue
-		}
-		if err := s.execProjectUpsert(ctx, tx, ownerUserID, deviceID, deviceBackendKind, atomicBackend, project, now, allowRevive); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
-// execProjectUpsert writes one project row inside an existing transaction so
-// the array and single-object persistence paths share the canonical SQL.
-// backendKind is the atomic backend the project belongs to (opencode or pi).
-func (s *resourceStore) execProjectUpsert(ctx context.Context, tx *sql.Tx, ownerUserID string, deviceID string, deviceBackendKind string, backendKind string, project projectMetadata, now string, reviveDeleted bool) error {
-	directory := cleanDirectory(project.Worktree)
-	if directory == "" {
-		return errors.New("project is missing canonical worktree")
-	}
-	if reviveDeleted {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM project_deletion_tombstones WHERE device_id = ? AND backend_kind = ? AND directory = ?`, deviceID, backendKind, directory); err != nil {
-			return err
-		}
-	} else {
-		deleted, err := projectDeletionTombstoned(ctx, tx, deviceID, backendKind, directory)
-		if err != nil {
-			return err
-		}
-		if deleted {
-			return nil
-		}
-	}
-	id := s.projectMetadataID(deviceID, deviceBackendKind, backendKind, directory)
-	title := filepath.Base(directory)
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, opencode_project_id, title, vcs, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(device_id, backend_kind, directory) DO UPDATE SET
-  owner_user_id = excluded.owner_user_id,
-  opencode_project_id = excluded.opencode_project_id,
-  title = excluded.title,
-  vcs = excluded.vcs`,
-		id, deviceID, backendKind, ownerUserID, directory, nullString(project.ID), title, nullString(project.VCS), now, now); err != nil {
-		return err
-	}
-	return nil
-}
-
 // upsertPiProjectBatch persists Pi projects using the caller-supplied
 // (already resolved) ids. Unlike the generic project upsert, it never
 // re-derives an id from the directory: migration 025 preserves arbitrary
 // pre-existing Pi project ids, and the Pi coding-agent path resolves the
 // actual persisted id (via projectByDirectory) before calling this. The INSERT
-// uses the resolved id and ON CONFLICT(device_id, backend_kind, directory)
+// uses the resolved id and ON CONFLICT(device_id, directory)
 // updates only the non-key columns, so a preserved id is never replaced.
 func (s *resourceStore) upsertPiProjectBatch(ctx context.Context, ownerUserID string, deviceID string, projects []projectMetadata) error {
 	if s == nil || s.db == nil || len(projects) == 0 {
 		return nil
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	backendKind := string(protocol.BackendKindPi)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1326,15 +884,14 @@ func (s *resourceStore) upsertPiProjectBatch(ctx context.Context, ownerUserID st
 		}
 		updatedAt := strings.TrimSpace(project.UpdatedAt)
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, opencode_project_id, title, vcs, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(device_id, backend_kind, directory) DO UPDATE SET
+INSERT INTO projects (id, device_id, owner_user_id, directory, title, vcs, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(device_id, directory) DO UPDATE SET
   owner_user_id = excluded.owner_user_id,
-  opencode_project_id = excluded.opencode_project_id,
   title = excluded.title,
   vcs = excluded.vcs,
-	updated_at = CASE WHEN excluded.updated_at = '' THEN opencode_projects.updated_at ELSE excluded.updated_at END`,
-			id, deviceID, backendKind, ownerUserID, directory, nullString(project.ID), title, nullString(project.VCS), now, updatedAt); err != nil {
+	updated_at = CASE WHEN excluded.updated_at = '' THEN projects.updated_at ELSE excluded.updated_at END`,
+			id, deviceID, ownerUserID, directory, title, nullString(project.VCS), now, updatedAt); err != nil {
 			return err
 		}
 	}
@@ -1353,267 +910,16 @@ func piProjectTitle(directory string) string {
 	return trimmed
 }
 
-// upsertSessions keeps omitted parent fields sparse unless the caller has a complete
-// session response, where omission means an explicit root. It is a thin wrapper
-// over upsertSessionBatch for callers that already hold an encoded body.
-func (s *resourceStore) upsertSessions(ownerUserID string, deviceID string, deviceBackendKind string, fallbackDirectory string, body json.RawMessage, completeResponse ...bool) {
-	parentKnown := len(completeResponse) > 0 && completeResponse[0]
-	s.upsertSessionsAt(ownerUserID, deviceID, deviceBackendKind, fallbackDirectory, body, parentKnown, time.Time{})
+// projectMetadataID derives a stable project id from device and directory.
+func (s *resourceStore) projectMetadataID(deviceID string, directory string) string {
+	return projectMetadataIDWithSecret(deviceID, directory, s.hmacSecret)
 }
 
-// upsertSessionsAt persists session metadata for a response that was produced
-// by a request sent at requestStartedAt. The timestamp lets a fresh response
-// (sent after a deletion committed) lift a stale tombstone for a session that
-// the Agent still lists, while an older or unprovable response stays blocked.
-func (s *resourceStore) upsertSessionsAt(ownerUserID string, deviceID string, deviceBackendKind string, fallbackDirectory string, body json.RawMessage, parentKnown bool, requestStartedAt time.Time) {
-	if s == nil || s.db == nil || ownerUserID == "" || deviceID == "" || len(body) == 0 {
-		return
-	}
-	var sessions []sessionMetadata
-	if err := json.Unmarshal(body, &sessions); err != nil {
-		var session sessionMetadata
-		if err := json.Unmarshal(body, &session); err != nil || session.ID == "" {
-			return
-		}
-		sessions = []sessionMetadata{session}
-	}
-	_ = s.upsertSessionBatchAt(context.Background(), ownerUserID, deviceID, deviceBackendKind, fallbackDirectory, sessions, parentKnown, requestStartedAt)
-}
-
-// upsertSessionBatch persists session metadata without a request send time;
-// tombstones keep blocking stale upserts. Callers that know when the Agent
-// request was sent use upsertSessionBatchAt.
-func (s *resourceStore) upsertSessionBatch(ctx context.Context, ownerUserID string, deviceID string, deviceBackendKind string, fallbackDirectory string, sessions []sessionMetadata, parentKnown bool) error {
-	return s.upsertSessionBatchAt(ctx, ownerUserID, deviceID, deviceBackendKind, fallbackDirectory, sessions, parentKnown, time.Time{})
-}
-
-// upsertSessionBatchAt persists session metadata in a single bounded transaction
-// using multi-row upsert statements of at most sessionMetadataBatchSize rows
-// each. The whole batch is committed atomically and aborts promptly when ctx is
-// canceled, so a dropped request stops working between batches. The project id
-// for each session is resolved against the actual persisted project row so a
-// tuple conflict never leaves a session pointing at a generated id that
-// differs from the stored one.
-func (s *resourceStore) upsertSessionBatchAt(ctx context.Context, ownerUserID string, deviceID string, deviceBackendKind string, fallbackDirectory string, sessions []sessionMetadata, parentKnown bool, requestStartedAt time.Time) error {
-	if s == nil || s.db == nil || ownerUserID == "" || deviceID == "" || len(sessions) == 0 {
-		return nil
-	}
-	rows := make([]sessionUpsertRow, 0, len(sessions))
-	for _, session := range sessions {
-		if session.ID == "" {
-			continue
-		}
-		// OpenCode session IDs live in the "ses_" namespace. A reserved Pi
-		// canonical id ("pis_") must never be persisted as an OpenCode session
-		// row, or it could collide with a Pi session in shared lookups (req #1).
-		if strings.HasPrefix(session.ID, protocol.PiSessionIDPrefix) {
-			zap.L().Warn("refusing to persist reserved Pi session id as OpenCode session",
-				zap.String("sessionID", session.ID),
-				zap.String("deviceID", deviceID),
-			)
-			continue
-		}
-		directory := cleanDirectory(session.Directory)
-		if directory == "" {
-			directory = cleanDirectory(fallbackDirectory)
-		}
-		projectID := ""
-		if directory != "" {
-			projectID = s.resolveProjectID(deviceID, deviceBackendKind, string(protocol.BackendKindOpencode), directory)
-		}
-		parentID := session.parent()
-		if parentID == nil && parentKnown {
-			root := ""
-			parentID = &root
-		}
-		rows = append(rows, sessionUpsertRow{
-			id: session.ID, deviceID: deviceID, projectID: projectID, ownerUserID: ownerUserID,
-			directory: directory, title: session.Title, updatedAt: session.UpdatedAt,
-			lastActivityTime: session.LastActivityTime, parentID: parentID,
-		})
-	}
-	if len(rows) == 0 {
-		return nil
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	// 项目删除墓碑优先于会话 tombstone：删除整个项目后，Agent 的旧会话
-	// 清单同样不得把项目下的会话写回 Cloud。墓碑只在显式 /project/current
-	// 重新打开同一目录时清除。
-	deletedProjectDirectories, err := s.projectDeletionTombstonedDirectoriesTx(ctx, tx, deviceID, string(protocol.BackendKindOpencode))
-	if err != nil {
-		return err
-	}
-	if len(deletedProjectDirectories) > 0 {
-		filtered := make([]sessionUpsertRow, 0, len(rows))
-		for _, row := range rows {
-			if row.directory == "" {
-				filtered = append(filtered, row)
-				continue
-			}
-			if _, deleted := deletedProjectDirectories[row.directory]; deleted {
-				continue
-			}
-			filtered = append(filtered, row)
-		}
-		rows = filtered
-	}
-	// Durable tombstones (migration 022) prevent stale metadata upserts from
-	// recreating a deleted Session. The filter runs inside the transaction so
-	// the upsert and tombstone check are atomic: a deletion that commits
-	// between the check and the insert cannot lose the guard.
-	tombstoned, tombErr := s.tombstonedSessionIDsBatch(ctx, tx, rows)
-	if tombErr != nil {
-		return tombErr
-	}
-	if len(tombstoned) > 0 {
-		filtered := make([]sessionUpsertRow, 0, len(rows))
-		var lifted []string
-		for _, row := range rows {
-			record, blocked := tombstoned[row.id]
-			if !blocked {
-				filtered = append(filtered, row)
-				continue
-			}
-			// 只有同一设备、且请求发出时间晚于删除提交时间的权威响应，才能
-			// 证明会话仍然存活。更早的响应可能是在删除前生成的过期数据，必须
-			// 继续拦截，避免已删除会话复活。
-			if record.deviceID == row.deviceID && !requestStartedAt.IsZero() && requestStartedAt.After(record.deletedAt) {
-				lifted = append(lifted, row.id)
-				filtered = append(filtered, row)
-				continue
-			}
-		}
-		if len(lifted) > 0 {
-			if err := deleteSessionTombstones(ctx, tx, lifted); err != nil {
-				return err
-			}
-			zap.L().Info("session tombstones lifted by authoritative listing",
-				zap.String("deviceID", deviceID),
-				zap.Int("liftedCount", len(lifted)),
-			)
-		}
-		rows = filtered
-	}
-	if len(rows) == 0 {
-		return tx.Commit()
-	}
-	for start := 0; start < len(rows); start += sessionMetadataBatchSize {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		end := min(start+sessionMetadataBatchSize, len(rows))
-		if err := execSessionUpsert(ctx, tx, rows[start:end], now); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
-type sessionUpsertRow struct {
-	id               string
-	deviceID         string
-	projectID        string
-	ownerUserID      string
-	directory        string
-	title            string
-	updatedAt        string
-	lastActivityTime int64
-	parentID         *string
-}
-
-func execSessionUpsert(ctx context.Context, tx *sql.Tx, rows []sessionUpsertRow, now string) error {
-	values := make([]string, len(rows))
-	for i := range rows {
-		values[i] = "(?,?,?,?,?,?,?,?,?,?)"
-	}
-	query := `INSERT INTO opencode_sessions (id, device_id, project_id, owner_user_id, directory, title, updated_at, last_activity_time, seen_at, parent_id)
-VALUES ` + strings.Join(values, ", ") + `
-ON CONFLICT(id) DO UPDATE SET
-  device_id = excluded.device_id,
-  project_id = excluded.project_id,
-  owner_user_id = excluded.owner_user_id,
-  directory = excluded.directory,
-  title = excluded.title,
-  updated_at = excluded.updated_at,
-  last_activity_time = CASE WHEN excluded.last_activity_time = 0 THEN opencode_sessions.last_activity_time ELSE excluded.last_activity_time END,
-  seen_at = excluded.seen_at,
-  parent_id = CASE WHEN excluded.parent_id IS NULL THEN opencode_sessions.parent_id ELSE excluded.parent_id END
-WHERE opencode_sessions.device_id = excluded.device_id`
-	args := make([]any, 0, len(rows)*sessionUpsertColumns)
-	for _, row := range rows {
-		args = append(args, row.id, row.deviceID, nullString(row.projectID), row.ownerUserID, nullString(row.directory), nullString(row.title), nullString(row.updatedAt), row.lastActivityTime, now, row.parentID)
-	}
-	_, err := tx.ExecContext(ctx, query, args...)
-	return err
-}
-
-type sessionMetadata struct {
-	ID               string  `json:"id"`
-	Title            string  `json:"title"`
-	Directory        string  `json:"directory"`
-	UpdatedAt        string  `json:"updatedAt"`
-	LastActivityTime int64   `json:"lastActivityTime"`
-	ParentID         *string `json:"parentID"`
-	ParentId         *string `json:"parentId"`
-	ParentRaw        *string `json:"parent_id"`
-}
-
-func (m sessionMetadata) parent() *string {
-	if m.ParentID != nil {
-		return m.ParentID
-	}
-	if m.ParentId != nil {
-		return m.ParentId
-	}
-	return m.ParentRaw
-}
-func parentState(parent *string) string {
-	if parent == nil {
-		return "unknown"
-	}
-	if *parent == "" {
-		return "root"
-	}
-	return "child"
-}
-
-// projectMetadataID derives a canonical project id from device, backend and
-// directory. For single-backend devices the id is derived from (deviceID,
-// directory) only, preserving legacy ids. For hybrid devices the project
-// backendKind is mixed in so the same directory yields distinct OpenCode and
-// Pi project ids. deviceBackendKind is the device's persisted backendKind;
-// backendKind is the atomic backend the project belongs to
-// (protocol.BackendKindOpencode or protocol.BackendKindPi).
-func (s *resourceStore) projectMetadataID(deviceID string, deviceBackendKind string, backendKind string, directory string) string {
-	return projectMetadataIDWithSecret(deviceID, deviceBackendKind, backendKind, directory, s.hmacSecret)
-}
-
-func projectMetadataIDWithSecret(deviceID string, deviceBackendKind string, backendKind string, directory string, secret string) string {
+func projectMetadataIDWithSecret(deviceID string, directory string, secret string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(deviceID + "\x00" + directory))
-	if deviceBackendKind == string(protocol.BackendKindHybrid) && (backendKind == string(protocol.BackendKindOpencode) || backendKind == string(protocol.BackendKindPi)) {
-		mac.Write([]byte("\x00" + backendKind))
-	}
 	sum := mac.Sum(nil)
 	return "projmeta_" + hex.EncodeToString(sum[:16])
-}
-
-// validateAtomicProjectBackend ensures a project's backend provenance is an
-// atomic backend (opencode or pi). hybrid is a device capability, never a
-// project provenance, so it is rejected. Returns the validated backendKind or
-// an error.
-func validateAtomicProjectBackend(backendKind string) (string, error) {
-	switch protocol.BackendKind(backendKind) {
-	case protocol.BackendKindOpencode, protocol.BackendKindPi:
-		return backendKind, nil
-	default:
-		return "", fmt.Errorf("project backend must be atomic opencode or pi, got %q", backendKind)
-	}
 }
 
 func cleanDirectory(value string) string {
@@ -1692,33 +998,15 @@ type sessionDeletionResult struct {
 	LockedSubscriptionIDs []string         // subscription IDs that were delivery-locked for this deletion
 }
 
-// recursiveSessionIDsForDelete returns the root session and every descendant
-// session constrained by device_id, using a recursive CTE over parent_id. The
-// CTE uses UNION (not UNION ALL) so a cycle in the parent_id graph terminates
-// without infinite recursion. It is bounded to the device's subtree so an
-// unrelated device's session cannot be reached by an ID collision or a stale
-// parent pointer. The root is always returned first so the audit log keeps a
-// stable order.
-//
-// A depth bound caps the recursion in case a cycle slips through (defense in
-// depth); SQLite's expression limit truncates further but a bounded walk is
-// cheaper than recovering from a runaway query.
-//
-// `dbOrTx` may be either a *sql.DB (for the pre-upstream preliminary walk) or
-// a *sql.Tx (for the in-transaction recursive walk). Nil returns no IDs.
+// recursiveSessionIDsForDelete returns the Pi session id when it belongs to
+// the device. Pi sessions have no parent/child tree.
 func recursiveSessionIDsForDelete(ctx context.Context, dbOrTx interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }, rootID string, deviceID string) ([]string, error) {
 	if dbOrTx == nil {
 		return nil, nil
 	}
-	rows, err := dbOrTx.QueryContext(ctx, `
-WITH RECURSIVE descendants(id, parent_id, depth) AS (
-  SELECT id, parent_id, 0 FROM opencode_sessions WHERE id = ? AND device_id = ?
-  UNION
-  SELECT s.id, s.parent_id, d.depth + 1 FROM opencode_sessions s JOIN descendants d ON s.parent_id = d.id WHERE s.device_id = ? AND d.depth < 256
-)
-SELECT id FROM descendants ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, id`, rootID, deviceID, deviceID, rootID)
+	rows, err := dbOrTx.QueryContext(ctx, `SELECT id FROM pi_sessions WHERE id = ? AND device_id = ?`, rootID, deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -1753,13 +1041,9 @@ func sessionDeletionAudienceFor(ctx context.Context, tx *sql.Tx, sessionIDs []st
 	}
 	rows, err := tx.QueryContext(ctx, `
 SELECT s.id, s.device_id, COALESCE(s.project_id, ''), s.owner_user_id
-FROM opencode_sessions s
-WHERE s.id IN (`+placeholders+`)
-UNION ALL
-SELECT s.id, s.device_id, COALESCE(s.project_id, ''), s.owner_user_id
 FROM pi_sessions s
 WHERE s.id IN (`+placeholders+`)
-ORDER BY 1`, append(args, args...)...)
+ORDER BY 1`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1902,7 +1186,7 @@ SELECT user_id FROM resource_grants WHERE resource_type = ? AND resource_id = ?`
 			projectArgs = append(projectArgs, pid)
 		}
 		projectRows, err := tx.QueryContext(ctx, `
-SELECT id, owner_user_id FROM opencode_projects WHERE id IN (`+projectPlaceholders+`)`,
+SELECT id, owner_user_id FROM projects WHERE id IN (`+projectPlaceholders+`)`,
 			projectArgs...)
 		if err != nil {
 			return nil, err
@@ -1990,8 +1274,8 @@ SELECT resource_id, user_id FROM resource_grants WHERE resource_type = ? AND res
 
 // deleteSessionResourcesTx removes the per-session metadata atomically:
 // OpenCode or Pi session rows for the IDs, the direct session grants, every user's
-// session_preferences for the IDs, the prompt_watches plus their associated
-// push_outbox rows and push_outbox_deliveries rows, the Session-targeted
+// session_preferences for the IDs, the push_outbox rows and
+// push_outbox_deliveries rows, the Session-targeted
 // notifications, and the durable tombstones. Revision ledgers and
 // web_push_subscriptions are preserved.
 //
@@ -2011,7 +1295,7 @@ SELECT resource_id, user_id FROM resource_grants WHERE resource_type = ? AND res
 // This function MUST NOT collect them again: the caller's locks guarantee
 // that the IDs are stable and the locked subscriptions cover every outbox
 // row we will delete.
-func (s *resourceStore) deleteSessionResourcesTx(ctx context.Context, tx *sql.Tx, rootID string, deviceID string, root sessionResource, deletedBy string, sessionIDs []string, watchIDs []string, notificationIDs []string) (sessionDeletionResult, error) {
+func (s *resourceStore) deleteSessionResourcesTx(ctx context.Context, tx *sql.Tx, rootID string, deviceID string, root sessionResource, deletedBy string, sessionIDs []string, notificationIDs []string) (sessionDeletionResult, error) {
 	result := sessionDeletionResult{DeviceID: deviceID, ProjectID: root.ProjectID, RootID: rootID, PreferenceRevisions: map[string]int64{}, NotificationRevisions: map[string]int64{}}
 	if tx == nil {
 		return result, errors.New("session deletion requires a transaction")
@@ -2104,62 +1388,19 @@ ON CONFLICT(user_id, device_id, project_id) DO UPDATE SET revision = revision + 
 		}
 	}
 
-	// 3) Push safety: delete deliveries, outbox, and watches using the IDs
-	//    the caller collected and locked under notifications.mu +
-	//    deliveryLocks. Notification-only outbox rows (no watch) MUST be
-	//    deleted by notification_id so notification-driven pushes cannot
-	//    outlive the deleted notification.
-	if len(watchIDs) > 0 {
-		watchPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(watchIDs)), ",")
-		watchArgs := make([]any, 0, len(watchIDs))
-		for _, id := range watchIDs {
-			watchArgs = append(watchArgs, id)
-		}
-		// Deliveries for watch-driven outbox rows.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM push_outbox_deliveries WHERE outbox_id IN (SELECT id FROM push_outbox WHERE watch_id IN (`+watchPlaceholders+`))`, watchArgs...); err != nil {
-			return result, err
-		}
-	}
+	// 3) Push safety: delete deliveries and outbox rows using the IDs the
+	//    caller collected and locked under notifications.mu + deliveryLocks.
+	//    Notification-driven pushes must not outlive the deleted notification.
 	if len(notificationIDs) > 0 {
 		notifPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(notificationIDs)), ",")
 		notifArgs := make([]any, 0, len(notificationIDs))
 		for _, id := range notificationIDs {
 			notifArgs = append(notifArgs, id)
 		}
-		// Deliveries for notification-driven outbox rows.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM push_outbox_deliveries WHERE outbox_id IN (SELECT id FROM push_outbox WHERE notification_id IN (`+notifPlaceholders+`))`, notifArgs...); err != nil {
 			return result, err
 		}
-	}
-	if len(watchIDs) > 0 || len(notificationIDs) > 0 {
-		// Build the outbox delete query covering both watch- and
-		// notification-driven outbox rows.
-		var queryParts []string
-		var outboxArgs []any
-		if len(watchIDs) > 0 {
-			queryParts = append(queryParts, "watch_id IN ("+strings.TrimSuffix(strings.Repeat("?,", len(watchIDs)), ",")+")")
-			for _, id := range watchIDs {
-				outboxArgs = append(outboxArgs, id)
-			}
-		}
-		if len(notificationIDs) > 0 {
-			queryParts = append(queryParts, "notification_id IN ("+strings.TrimSuffix(strings.Repeat("?,", len(notificationIDs)), ",")+")")
-			for _, id := range notificationIDs {
-				outboxArgs = append(outboxArgs, id)
-			}
-		}
-		outboxQuery := "DELETE FROM push_outbox WHERE " + strings.Join(queryParts, " OR ")
-		if _, err := tx.ExecContext(ctx, outboxQuery, outboxArgs...); err != nil {
-			return result, err
-		}
-	}
-	if len(watchIDs) > 0 {
-		watchPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(watchIDs)), ",")
-		watchArgs := make([]any, 0, len(watchIDs))
-		for _, id := range watchIDs {
-			watchArgs = append(watchArgs, id)
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM prompt_watches WHERE id IN (`+watchPlaceholders+`)`, watchArgs...); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM push_outbox WHERE notification_id IN (`+notifPlaceholders+`)`, notifArgs...); err != nil {
 			return result, err
 		}
 	}
@@ -2180,9 +1421,6 @@ ON CONFLICT(user_id, device_id, project_id) DO UPDATE SET revision = revision + 
 	//    an authorized caller is idempotent and unauthorized callers see an
 	//    indistinguishable 404. Tombstones are PERMANENT — no expires_at
 	//    column.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM opencode_sessions WHERE device_id = ? AND id IN (`+placeholders+`)`, append([]any{deviceID}, args...)...); err != nil {
-		return result, err
-	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM pi_sessions WHERE device_id = ? AND id IN (`+placeholders+`)`, append([]any{deviceID}, args...)...); err != nil {
 		return result, err
 	}

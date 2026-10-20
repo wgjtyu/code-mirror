@@ -1,6 +1,6 @@
 # Code Mirror
 
-Code Mirror is a remote control plane for opencode. A Go Cloud service runs on a VPS, and a Go/Wails Agent runs on the productivity device. The Agent connects outbound to Cloud and proxies an allowlisted subset of local `opencode serve` APIs.
+Code Mirror is a remote control plane for Pi. A Go Cloud service runs on a VPS, and a Go/Wails Agent runs on the productivity device. The Agent connects outbound to Cloud and proxies an allowlisted subset of local Pi SDK operations.
 
 ## Architecture
 
@@ -9,15 +9,14 @@ Browser / Mobile PWA
   -> HTTPS Cloud
   -> WebSocket tunnel
   -> Wails Agent
-  -> localhost opencode serve
+  -> local Pi SDK bridge
 ```
 
-`opencode serve` must stay bound to `127.0.0.1`. Cloud should never directly expose a raw opencode port.
-
-Pi devices use an Agent-local SDK bridge. Selected chats consume bounded content
-snapshots; Recent views use metadata-only account hints and authorized history
-revalidation. See [ADR-0067](docs/ADR/0067.pi-live-content-and-recent-revalidation.md)
-for the live-update and cache-ordering decision.
+Selected chats consume bounded content snapshots; Recent views use metadata-only
+account hints and authorized history revalidation. See
+[ADR-0067](docs/ADR/0067.pi-live-content-and-recent-revalidation.md) for the
+live-update and cache-ordering decision. OpenCode support was removed in
+[ADR-0113](docs/ADR/0113.pi-only-product.md).
 
 ## Workspace
 

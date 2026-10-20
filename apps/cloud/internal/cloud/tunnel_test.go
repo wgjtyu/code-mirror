@@ -62,7 +62,6 @@ func TestStaleTunnelCleanupDoesNotRemoveCurrentTunnel(t *testing.T) {
 	server.devices.setOnline(device.ID, true)
 
 	if server.tunnels.removeIfCurrent(device.ID, oldTunnel) {
-		server.eventBridges.removeDevice(device.ID)
 		server.devices.setOnline(device.ID, false)
 	}
 

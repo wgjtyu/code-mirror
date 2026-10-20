@@ -22,21 +22,20 @@ type TunnelClient struct {
 	CloudURL          string
 	DeviceID          string
 	DeviceToken       string
-	BackendKind       string
 	AgentVersion      string
 	AgentPlatform     string
 	DiagnosticEmitter *DiagnosticEmitter
 	Diagnostics       <-chan protocol.AgentDiagnostic
 	// PiNotifyEmitter 是进程级的 Pi 通知上报器（ADR-0099）。为空时通知循环
 	// 只随上下文结束。
-	PiNotifyEmitter  *PiNotifyEmitter
-	Quiesce          <-chan struct{}
-	HTTPClient       *http.Client
-	Reconnect        time.Duration
-	Heartbeat        time.Duration
-	Handler          RequestHandler
-	EventHandler     EventHandler
-	OnStatus         func(string)
+	PiNotifyEmitter *PiNotifyEmitter
+	Quiesce         <-chan struct{}
+	HTTPClient      *http.Client
+	Reconnect       time.Duration
+	Heartbeat       time.Duration
+	Handler         RequestHandler
+	EventHandler    EventHandler
+	OnStatus        func(string)
 	// OnDisconnect runs after an authenticated tunnel connection ends.
 	OnDisconnect func()
 	Logger       *zap.Logger
@@ -403,12 +402,7 @@ func (c *TunnelClient) readLoop(ctx, requestCtx context.Context, conn *websocket
 }
 
 func heavyRequest(m protocol.Envelope) bool {
-	parts := strings.Split(strings.Trim(m.Path, "/"), "/")
-	sessionMessage := len(parts) == 3 && parts[0] == "session" && parts[2] == "message"
-	_, _, exactMessage := protocol.ExactMessagePathIDs(m.Method, m.Path)
-	blobRead := isMessageBlobNamespace(m.Path)
-	attachments := strings.HasPrefix(m.Path, "/cm/attachments") && (m.Path == "/cm/attachments" || strings.HasPrefix(m.Path, "/cm/attachments/"))
-	return (m.Method == http.MethodGet || m.Method == http.MethodPost) && sessionMessage || exactMessage || blobRead || m.Method == http.MethodPost && attachments || m.Method == http.MethodGet && (m.Path == "/file/content" || m.Path == "/cm/session-catalog")
+	return m.Method == http.MethodPost && m.Path == "/cm/coding-agent"
 }
 
 func (c *TunnelClient) logQueueSaturation(message protocol.Envelope, queueName string, queue chan tunnelJob, subscriptionID string) {
@@ -622,9 +616,6 @@ func (c *TunnelClient) tunnelURL() (string, error) {
 	base.Path = "/agent/connect"
 	query := base.Query()
 	query.Set("deviceId", c.DeviceID)
-	if c.BackendKind != "" {
-		query.Set("backendKind", c.BackendKind)
-	}
 	base.RawQuery = query.Encode()
 	return base.String(), nil
 }

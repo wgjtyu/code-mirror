@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"sync"
 	"time"
-
-	"code-mirror/packages/protocol"
 )
 
 var (
@@ -27,15 +25,13 @@ type Device struct {
 	Token       string    `json:"-"`
 	OwnerUserID string    `json:"ownerUserId,omitempty"`
 	AccessRole  string    `json:"accessRole,omitempty"`
-	BackendKind string    `json:"backendKind,omitempty"`
 	Revoked     bool      `json:"revoked"`
 	Online      bool      `json:"online"`
 	CreatedAt   time.Time `json:"createdAt"`
 }
 
 type createDeviceRequest struct {
-	Name        string `json:"name"`
-	BackendKind string `json:"backendKind,omitempty"`
+	Name string `json:"name"`
 }
 
 type createDeviceResponse struct {
@@ -69,16 +65,8 @@ func (s *deviceStore) list(user User, sharedDeviceRoles map[string]string) []Dev
 }
 
 func (s *deviceStore) create(ownerUserID string, name string) (*Device, string, error) {
-	return s.createWithBackendKind(ownerUserID, name, "")
-}
-
-func (s *deviceStore) createWithBackendKind(ownerUserID string, name string, backendKind string) (*Device, string, error) {
 	if name == "" {
 		return nil, "", fmt.Errorf("device name is required")
-	}
-	kind, err := validateBackendKind(backendKind)
-	if err != nil {
-		return nil, "", err
 	}
 
 	id, err := randomToken()
@@ -95,7 +83,6 @@ func (s *deviceStore) createWithBackendKind(ownerUserID string, name string, bac
 		Name:        name,
 		Token:       token,
 		OwnerUserID: ownerUserID,
-		BackendKind: kind,
 		CreatedAt:   time.Now().UTC(),
 	}
 
@@ -228,16 +215,6 @@ func (s *deviceStore) ownerUserID(id string) string {
 	return device.OwnerUserID
 }
 
-func (s *deviceStore) backendKind(id string) protocol.BackendKind {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	device, ok := s.devices[id]
-	if !ok {
-		return ""
-	}
-	return protocol.BackendKind(device.BackendKind)
-}
-
 func (s *deviceStore) authenticate(id string, token string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -262,7 +239,6 @@ func publicDevice(device *Device) Device {
 		ID:          device.ID,
 		Name:        device.Name,
 		OwnerUserID: device.OwnerUserID,
-		BackendKind: device.BackendKind,
 		Revoked:     device.Revoked,
 		Online:      device.Online,
 		CreatedAt:   device.CreatedAt,
@@ -273,7 +249,7 @@ func (s *deviceStore) load() error {
 	if s.db == nil {
 		return nil
 	}
-	rows, err := s.db.Query("SELECT id, name, token, COALESCE(owner_user_id, ''), COALESCE(backend_kind, ''), revoked, created_at FROM devices")
+	rows, err := s.db.Query("SELECT id, name, token, COALESCE(owner_user_id, ''), revoked, created_at FROM devices")
 	if err != nil {
 		return err
 	}
@@ -281,17 +257,11 @@ func (s *deviceStore) load() error {
 
 	for rows.Next() {
 		var device Device
-		var backendKind string
 		var revoked int
 		var createdAt string
-		if err := rows.Scan(&device.ID, &device.Name, &device.Token, &device.OwnerUserID, &backendKind, &revoked, &createdAt); err != nil {
+		if err := rows.Scan(&device.ID, &device.Name, &device.Token, &device.OwnerUserID, &revoked, &createdAt); err != nil {
 			return err
 		}
-		kind, err := validateBackendKind(backendKind)
-		if err != nil {
-			return fmt.Errorf("device %s: %w", device.ID, err)
-		}
-		device.BackendKind = kind
 		device.Revoked = revoked != 0
 		parsed, err := time.Parse(time.RFC3339Nano, createdAt)
 		if err != nil {
@@ -308,27 +278,15 @@ func (s *deviceStore) insert(device *Device) error {
 		return nil
 	}
 	_, err := s.db.Exec(
-		"INSERT INTO devices (id, name, token, owner_user_id, backend_kind, revoked, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO devices (id, name, token, owner_user_id, revoked, created_at) VALUES (?, ?, ?, ?, ?, ?)",
 		device.ID,
 		device.Name,
 		device.Token,
 		nullString(device.OwnerUserID),
-		device.BackendKind,
 		boolInt(device.Revoked),
 		device.CreatedAt.Format(time.RFC3339Nano),
 	)
 	return err
-}
-
-func validateBackendKind(backendKind string) (string, error) {
-	if backendKind == "" {
-		return string(protocol.BackendKindOpencode), nil
-	}
-	kind := protocol.BackendKind(backendKind)
-	if !protocol.IsValidBackendKind(kind) {
-		return "", fmt.Errorf("invalid backend kind %q", backendKind)
-	}
-	return string(kind), nil
 }
 
 func canAccessDevice(user User, device *Device, shared bool) bool {

@@ -52,20 +52,10 @@ func TestHeavyRequestMatrix(t *testing.T) {
 		path   string
 		heavy  bool
 	}{
-		{"session GET", http.MethodGet, "/session/s/message", true},
-		{"session POST", http.MethodPost, "/session/s/message", true},
-		{"canonical exact message GET", http.MethodGet, "/session/ses_1/message/msg_1", true},
-		{"canonical exact message POST", http.MethodPost, "/session/ses_1/message/msg_1", false},
-		{"encoded exact message GET", http.MethodGet, "/session/ses%5F1/message/msg%5F1", false},
-		{"invalid exact message GET", http.MethodGet, "/session/ses_1/message/msg_1/part", false},
-		{"session exact message false positive", http.MethodGet, "/session/s/messages", false},
-		{"attachment POST", http.MethodPost, "/cm/attachments", true},
-		{"attachment child", http.MethodPost, "/cm/attachments/a", true},
-		{"attachment GET", http.MethodGet, "/cm/attachments", false},
-		{"file content", http.MethodGet, "/file/content", true},
-		{"file content POST", http.MethodPost, "/file/content", false},
-		{"session catalog", http.MethodGet, "/cm/session-catalog", true},
-		{"session catalog POST", http.MethodPost, "/cm/session-catalog", false},
+		{"coding agent POST", http.MethodPost, "/cm/coding-agent", true},
+		{"coding agent GET", http.MethodGet, "/cm/coding-agent", false},
+		{"coding agent child", http.MethodPost, "/cm/coding-agent/x", false},
+		{"session message", http.MethodGet, "/session/s/message", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

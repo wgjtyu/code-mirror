@@ -96,7 +96,6 @@ type agentTunnel struct {
 	mu                 sync.Mutex
 	pending            map[string]chan tunnelResult
 	closed             error
-	backendKind        protocol.BackendKind
 	agentVersion       string
 	agentPlatform      string
 	connectedAt        time.Time
@@ -349,20 +348,9 @@ func (s *Server) handleDeviceRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Client/operator RPC payloads are never trusted to claim Cloud provenance
-	// or to set the internal route target. Cloud stamps the route target based
-	// on the device backend: hybrid devices dispatch through the top-level
-	// agent (RouteTargetAgent); atomic OpenCode devices target the OpenCode
-	// runtime directly (RouteTargetOpencode); atomic Pi devices target the Pi
-	// sidecar (RouteTargetPi). This preserves each native response contract.
+	// or to set the internal route target. Pi 是唯一后端，始终路由到 Pi sidecar。
 	request.CloudOrigin = false
-	switch s.devices.backendKind(deviceID) {
-	case protocol.BackendKindOpencode:
-		request.Target = protocol.RouteTargetOpencode
-	case protocol.BackendKindPi:
-		request.Target = protocol.RouteTargetPi
-	default:
-		request.Target = protocol.RouteTargetAgent
-	}
+	request.Target = protocol.RouteTargetPi
 
 	tunnel := s.tunnels.get(deviceID)
 	if tunnel == nil {

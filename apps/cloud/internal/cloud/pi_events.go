@@ -34,10 +34,6 @@ func (s *Server) handleDevicePiEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "session_not_found", "session not found")
 		return
 	}
-	if !protocol.SupportsPi(s.devices.backendKind(deviceID)) {
-		writeError(w, http.StatusForbidden, "unsupported_backend", "Pi events are not supported by this device")
-		return
-	}
 	baseline, baselineErr := piEventBaselineFromRequest(r, meta)
 	if baselineErr != nil {
 		writeError(w, http.StatusBadRequest, "invalid_params", baselineErr.Error())

@@ -88,19 +88,15 @@ const (
 )
 
 type Config struct {
-	CloudURL     string `json:"cloudUrl"`
-	DeviceID     string `json:"deviceId"`
-	DeviceToken  string `json:"deviceToken"`
-	BackendKind  string `json:"backendKind"`
-	OpencodePath string `json:"opencodePath"`
-	OpencodeHost string `json:"opencodeHost"`
+	CloudURL    string `json:"cloudUrl"`
+	DeviceID    string `json:"deviceId"`
+	DeviceToken string `json:"deviceToken"`
 	// These fields are test/development-only launch overrides. They are not
 	// persisted or exposed to users; production uses automatic discovery.
 	PiNodePath       string `json:"-"`
 	PiBridgePath     string `json:"-"`
 	PiApprovalDBPath string `json:"-"`
 
-	PortBase                         int      `json:"portBase"`
 	WorkspaceRoots                   []string `json:"workspaceRoots"`
 	UpdateURL                        string   `json:"updateUrl"`
 	AutoUpdate                       bool     `json:"autoUpdate"`
@@ -154,13 +150,6 @@ func SaveConfig(config Config) error {
 }
 
 func ValidateConfig(config Config) error {
-	kind := config.BackendKind
-	if kind == "" {
-		kind = string(protocol.BackendKindOpencode)
-	}
-	if !protocol.IsValidBackendKind(protocol.BackendKind(kind)) {
-		return fmt.Errorf("invalid backendKind %q", config.BackendKind)
-	}
 	if _, err := normalizePiApprovalReviewerTimeoutSeconds(config.PiApprovalReviewerTimeoutSeconds); err != nil {
 		return err
 	}
@@ -171,9 +160,6 @@ func ValidateConfig(config Config) error {
 		return err
 	}
 	if config.PiApprovalReviewerEnabled {
-		if kind != string(protocol.BackendKindPi) && kind != string(protocol.BackendKindHybrid) {
-			return fmt.Errorf("Pi approval reviewer requires a Pi backend")
-		}
 		if err := (protocol.PiModelRef{ProviderID: config.PiApprovalReviewerProviderID, ModelID: config.PiApprovalReviewerModelID}).Validate(); err != nil {
 			return fmt.Errorf("invalid Pi approval reviewer model: %w", err)
 		}
@@ -191,9 +177,6 @@ func ConfigPath() (string, error) {
 
 func DefaultConfig() Config {
 	return Config{
-		OpencodePath:                     "opencode",
-		OpencodeHost:                     "127.0.0.1",
-		PortBase:                         4096,
 		PiApprovalReviewerTimeoutSeconds: DefaultPiApprovalReviewerTimeoutSeconds,
 		PiApprovalReviewerMaxConcurrent:  DefaultPiApprovalReviewerMaxConcurrent,
 		PiApprovalReviewerMaxQueued:      DefaultPiApprovalReviewerMaxQueued,
@@ -201,18 +184,6 @@ func DefaultConfig() Config {
 }
 
 func (c *Config) applyDefaults() {
-	if c.BackendKind == "" {
-		c.BackendKind = string(protocol.BackendKindOpencode)
-	}
-	if c.OpencodePath == "" {
-		c.OpencodePath = "opencode"
-	}
-	if c.OpencodeHost == "" {
-		c.OpencodeHost = "127.0.0.1"
-	}
-	if c.PortBase == 0 {
-		c.PortBase = 4096
-	}
 	if c.PiApprovalReviewerTimeoutSeconds == 0 {
 		c.PiApprovalReviewerTimeoutSeconds = DefaultPiApprovalReviewerTimeoutSeconds
 	}

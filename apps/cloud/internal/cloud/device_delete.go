@@ -20,8 +20,8 @@ func deleteDeviceRows(db *sql.DB, deviceID string) ([]ResourceGrant, error) {
 SELECT id, resource_type, resource_id, user_id, role, created_at
 FROM resource_grants
 WHERE (resource_type = ? AND resource_id = ?)
-   OR (resource_type = ? AND resource_id IN (SELECT id FROM opencode_projects WHERE device_id = ?))
-   OR (resource_type = ? AND resource_id IN (SELECT id FROM opencode_sessions WHERE device_id = ? UNION ALL SELECT id FROM pi_sessions WHERE device_id = ?))`,
+   OR (resource_type = ? AND resource_id IN (SELECT id FROM projects WHERE device_id = ?))
+   OR (resource_type = ? AND resource_id IN (SELECT id FROM pi_sessions WHERE device_id = ?))`,
 		resourceTypeDevice, deviceID, resourceTypeProject, deviceID, resourceTypeSession, deviceID, deviceID)
 	if err != nil {
 		return nil, err
@@ -52,12 +52,11 @@ WHERE (resource_type = ? AND resource_id = ?)
 		query string
 		args  []any
 	}{
-		{`DELETE FROM resource_grants WHERE (resource_type = 'device' AND resource_id = ?) OR (resource_type = 'project' AND resource_id IN (SELECT id FROM opencode_projects WHERE device_id = ?)) OR (resource_type = 'session' AND resource_id IN (SELECT id FROM opencode_sessions WHERE device_id = ? UNION ALL SELECT id FROM pi_sessions WHERE device_id = ?))`, []any{deviceID, deviceID, deviceID, deviceID}},
+		{`DELETE FROM resource_grants WHERE (resource_type = 'device' AND resource_id = ?) OR (resource_type = 'project' AND resource_id IN (SELECT id FROM projects WHERE device_id = ?)) OR (resource_type = 'session' AND resource_id IN (SELECT id FROM pi_sessions WHERE device_id = ?))`, []any{deviceID, deviceID, deviceID, deviceID}},
 		{"DELETE FROM pi_sessions WHERE device_id = ?", []any{deviceID}},
 		{"DELETE FROM session_preferences WHERE device_id = ?", []any{deviceID}},
 		{"DELETE FROM session_preference_revisions WHERE device_id = ?", []any{deviceID}},
-		{"DELETE FROM opencode_sessions WHERE device_id = ?", []any{deviceID}},
-		{"DELETE FROM opencode_projects WHERE device_id = ?", []any{deviceID}},
+		{"DELETE FROM projects WHERE device_id = ?", []any{deviceID}},
 		{"DELETE FROM project_deletion_tombstones WHERE device_id = ?", []any{deviceID}},
 		{"DELETE FROM session_deletion_tombstones WHERE device_id = ?", []any{deviceID}},
 		{"DELETE FROM devices WHERE id = ?", []any{deviceID}},

@@ -97,23 +97,6 @@ export function SettingsPage(props: SettingsPageProps) {
 
         <section className="form-section">
           <div className="section-copy">
-            <h3>Coding Backend</h3>
-            <p>Select the backend this device runs. It must match the backend chosen when the device was registered in the Web console.</p>
-          </div>
-          <div className="field-grid">
-            <label className="field">
-              <span>Backend</span>
-               <select value={config.backendKind} onChange={(event) => setConfig({ ...config, backendKind: event.target.value as AgentConfig["backendKind"] })}>
-                 <option value="opencode">OpenCode</option>
-                 <option value="pi">Pi</option>
-                 <option value="hybrid">OpenCode + Pi</option>
-               </select>
-            </label>
-          </div>
-        </section>
-
-        <section className="form-section">
-          <div className="section-copy">
             <h3>Workspace Access</h3>
             <p>Restrict remote operations to explicit local project roots. Use one path per line.</p>
           </div>
@@ -123,7 +106,7 @@ export function SettingsPage(props: SettingsPageProps) {
           </label>
         </section>
 
-        {(config.backendKind === "pi" || config.backendKind === "hybrid") && (
+        {(
           <section className="form-section">
             <div className="section-copy">
               <h3>Pi Approval Reviewer</h3>
@@ -227,28 +210,6 @@ export function SettingsPage(props: SettingsPageProps) {
           </section>
         )}
 
-         {(config.backendKind === "opencode" || config.backendKind === "hybrid") && (
-           <section className="form-section">
-             <div className="section-copy">
-               <h3>Opencode Runtime</h3>
-               <p>The Agent starts one shared local opencode serve behind the tunnel. Keep the host loopback-only.</p>
-             </div>
-             <div className="field-grid three">
-               <label className="field">
-                 <span>Opencode Path</span>
-                 <input value={config.opencodePath} onChange={(event) => setConfig({ ...config, opencodePath: event.target.value })} />
-               </label>
-               <label className="field">
-                 <span>Opencode Host</span>
-                 <input value={config.opencodeHost} onChange={(event) => setConfig({ ...config, opencodeHost: event.target.value })} />
-               </label>
-               <label className="field">
-                 <span>Port Base</span>
-                 <input type="number" value={config.portBase} onChange={(event) => setConfig({ ...config, portBase: Number(event.target.value) })} />
-               </label>
-             </div>
-           </section>
-         )}
         <section className="form-section">
           <div className="section-copy">
             <h3>Diagnostics</h3>

@@ -3,10 +3,7 @@ package cloud
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"code-mirror/packages/protocol"
@@ -23,26 +20,11 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The Agent declares its backendKind before the upgrade. A persisted
-	// opencode device tolerates a missing declaration (legacy Agents) but
-	// rejects an explicit mismatch; a pi/hybrid device requires an explicit
-	// declaration. Duplicate backendKind query params are rejected.
-	declaredKind, err := checkBackendDeclarationParams(r.URL.Query())
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "backend_declaration_rejected", err.Error())
-		return
-	}
-	if err := s.checkBackendDeclaration(deviceID, declaredKind); err != nil {
-		writeError(w, http.StatusBadRequest, "backend_declaration_rejected", err.Error())
-		return
-	}
 	agentVersion, agentPlatform, err := validateAgentIdentityHeaders(r.Header)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "agent_headers_rejected", err.Error())
 		return
 	}
-	backendKind := s.devices.backendKind(deviceID)
-
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
@@ -50,7 +32,6 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(protocol.TunnelReadLimit)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	tunnel := newAgentTunnel(conn)
-	tunnel.backendKind = backendKind
 	tunnel.agentVersion = agentVersion
 	tunnel.agentPlatform = agentPlatform
 
@@ -68,7 +49,6 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 		if previous.conn != nil {
 			previous.conn.CloseNow()
 		}
-		s.eventBridges.removeDevice(deviceID)
 		s.piEventBridges.removeDevice(deviceID)
 		logAgentTunnelLifecycle("agent tunnel replaced", deviceID, previous, agentTunnelDisconnectReplaced)
 		zap.L().Warn("agent tunnel replaced event bridge", zap.String("deviceID", deviceID))
@@ -76,7 +56,6 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	s.tunnels.install(deviceID, tunnel)
 	s.devices.setOnline(deviceID, true)
 	unlock()
-	s.schedulePromptWatchReconciliation(deviceID)
 	s.closeActiveDirectLeases(leases)
 	logAgentTunnelLifecycle("agent tunnel connected", deviceID, tunnel, "")
 	defer func() {
@@ -85,7 +64,6 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 		var leases []*directLease
 		if s.tunnels.removeIfCurrent(deviceID, tunnel) {
 			leases = s.directLeases.removeDevice(deviceID)
-			s.eventBridges.removeDevice(deviceID)
 			s.piEventBridges.removeDevice(deviceID)
 			s.devices.setOnline(deviceID, false)
 		}
@@ -112,7 +90,6 @@ func (s *Server) disconnectDeviceLocked(deviceID string) []*directLease {
 			tunnel.conn.CloseNow()
 		}
 	}
-	s.eventBridges.removeDevice(deviceID)
 	s.piEventBridges.removeDevice(deviceID)
 	s.devices.setOnline(deviceID, false)
 	return leases
@@ -133,7 +110,7 @@ func (s *Server) serveAgentTunnel(ctx context.Context, deviceID string, tunnel *
 		}
 		headerErr := json.Unmarshal(rawMessage, &header)
 		if headerErr == nil && header.Type == protocol.MessageTypeAgentDiagnostic {
-			s.handleAgentDiagnostic(rawMessage, deviceID, tunnel.backendKind, tunnel.agentVersion, tunnel.agentPlatform, diagnosticLimits)
+			s.handleAgentDiagnostic(rawMessage, deviceID, tunnel.agentVersion, tunnel.agentPlatform, diagnosticLimits)
 			continue
 		}
 		if headerErr == nil && header.Type == protocol.MessageTypeAgentPiNotify {
@@ -168,42 +145,6 @@ func (s *Server) serveAgentTunnel(ctx context.Context, deviceID string, tunnel *
 			s.events.send(message)
 		}
 	}
-}
-
-func (s *Server) checkBackendDeclaration(deviceID string, declared string) error {
-	deviceKind := s.devices.backendKind(deviceID)
-	if !protocol.IsValidBackendKind(deviceKind) {
-		return fmt.Errorf("device %s has an invalid persisted backendKind", deviceID)
-	}
-	if declared == "" {
-		// A missing declaration is accepted only for legacy opencode devices.
-		// Pi and hybrid devices must declare explicitly.
-		if deviceKind == protocol.BackendKindPi || deviceKind == protocol.BackendKindHybrid {
-			return errors.New("pi/hybrid device requires an explicit backendKind declaration")
-		}
-		return nil
-	}
-	declaredKind := protocol.BackendKind(declared)
-	if !protocol.IsValidBackendKind(declaredKind) {
-		return fmt.Errorf("invalid backendKind %q", declared)
-	}
-	if declaredKind != deviceKind {
-		return fmt.Errorf("backendKind mismatch: device is %q but declared %q", deviceKind, declared)
-	}
-	return nil
-}
-
-// checkBackendDeclarationParams validates the backendKind query parameter,
-// rejecting duplicate values.
-func checkBackendDeclarationParams(query url.Values) (string, error) {
-	values := query["backendKind"]
-	if len(values) > 1 {
-		return "", fmt.Errorf("duplicate backendKind query parameter")
-	}
-	if len(values) == 0 {
-		return "", nil
-	}
-	return values[0], nil
 }
 
 func bearerToken(header string) string {

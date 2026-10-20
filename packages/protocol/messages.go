@@ -5,20 +5,20 @@ import "encoding/json"
 type MessageType string
 
 const (
-	MessageTypeRequest         MessageType = "opencode.request"
-	MessageTypeCancel          MessageType = "opencode.cancel"
-	MessageTypeResponse        MessageType = "opencode.response"
-	MessageTypeEvent           MessageType = "opencode.event"
+	MessageTypeRequest         MessageType = "agent.request"
+	MessageTypeCancel          MessageType = "agent.cancel"
+	MessageTypeResponse        MessageType = "agent.response"
+	MessageTypeEvent           MessageType = "agent.event"
 	MessageTypeHeartbeat       MessageType = "heartbeat"
 	MessageTypeHeartbeatAck    MessageType = "heartbeat.ack"
 	MessageTypeAgentDiagnostic MessageType = "agent.diagnostic"
 	// MessageTypeAgentPiNotify 是 Agent 主动上报的 Pi 通知事件（ADR-0099），
 	// 不依赖事件订阅。Cloud 用它做 presence 判定与推送决策。
 	MessageTypeAgentPiNotify MessageType = "agent.pi_notify"
-	MessageTypeError           MessageType = "error"
-	TunnelReadLimit                        = 64 << 20
-	MaxSerializedEnvelope                  = 60 << 20
-	MaxResponseBody                        = 48 << 20
+	MessageTypeError         MessageType = "error"
+	TunnelReadLimit                      = 64 << 20
+	MaxSerializedEnvelope                = 60 << 20
+	MaxResponseBody                      = 48 << 20
 	// MaxSessionCatalogBodyBytes bounds one catalog body. Agent output and Cloud
 	// input share this limit so Cloud never rejects a catalog the Agent built;
 	// it is deliberately below the general 48 MiB response limit.
@@ -35,15 +35,14 @@ const (
 type RouteTarget string
 
 const (
-	RouteTargetAgent    RouteTarget = "agent"
-	RouteTargetOpencode RouteTarget = "opencode"
-	RouteTargetPi       RouteTarget = "pi"
+	RouteTargetAgent RouteTarget = "agent"
+	RouteTargetPi    RouteTarget = "pi"
 )
 
 // IsValidRouteTarget reports whether r is a valid RouteTarget constant.
 func IsValidRouteTarget(r RouteTarget) bool {
 	switch r {
-	case RouteTargetAgent, RouteTargetOpencode, RouteTargetPi:
+	case RouteTargetAgent, RouteTargetPi:
 		return true
 	}
 	return false
@@ -69,8 +68,8 @@ type Envelope struct {
 	// CloudOrigin marks envelopes originated by Cloud. Public peers cannot set it.
 	CloudOrigin bool `json:"cloudOrigin,omitempty"`
 	// Target is the internal Cloud-stamped route destination within the Agent
-	// process. Valid values are RouteTargetAgent, RouteTargetOpencode,
-	// RouteTargetPi. It is omitted from JSON when empty. Only Cloud may set it;
-	// the trust boundary is enforced by Cloud, not by this package.
+	// process. Valid values are RouteTargetAgent and RouteTargetPi. It is
+	// omitted from JSON when empty. Only Cloud may set it; the trust boundary
+	// is enforced by Cloud, not by this package.
 	Target RouteTarget `json:"target,omitempty"`
 }

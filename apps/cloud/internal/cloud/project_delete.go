@@ -6,8 +6,6 @@ import (
 	"errors"
 	"sort"
 	"time"
-
-	"code-mirror/packages/protocol"
 )
 
 const projectDeleteTimeout = 2 * time.Minute
@@ -39,7 +37,7 @@ func (s *resourceStore) sessionsForProjectDelete(ctx context.Context, projectID 
 		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, parent_id FROM opencode_sessions
+SELECT id, NULL FROM pi_sessions
 WHERE device_id = ? AND project_id = ?
 ORDER BY id`, deviceID, projectID)
 	if err != nil {
@@ -62,70 +60,18 @@ ORDER BY id`, deviceID, projectID)
 	return records, rows.Err()
 }
 
-// projectSessionRootIDs 返回父节点不在本项目记录内的会话 ID。Agent 的
-// DELETE /session/{id} 会递归删除子孙，因此只需对根发起删除。存在环形
-// parent_id 时没有根，退化为删除全部记录，保证项目清理不会留孤儿。
+// projectSessionRootIDs 返回项目中需要向上游发起删除的会话 ID。Pi 会话没有
+// 父子层级，因此每个会话都是根。
 func projectSessionRootIDs(records []projectSessionDeleteRecord) []string {
-	known := make(map[string]struct{}, len(records))
-	for _, record := range records {
-		known[record.ID] = struct{}{}
-	}
 	roots := make([]string, 0, len(records))
 	for _, record := range records {
-		if record.ParentID == nil || *record.ParentID == "" {
-			roots = append(roots, record.ID)
-			continue
-		}
-		if _, ok := known[*record.ParentID]; !ok {
-			roots = append(roots, record.ID)
-		}
-	}
-	if len(roots) == 0 {
-		for _, record := range records {
-			roots = append(roots, record.ID)
-		}
+		roots = append(roots, record.ID)
 	}
 	sort.Strings(roots)
 	return roots
 }
 
-func projectDeletionTombstoned(ctx context.Context, tx *sql.Tx, deviceID string, backendKind string, directory string) (bool, error) {
-	if tx == nil || deviceID == "" || backendKind == "" || directory == "" {
-		return false, nil
-	}
-	var count int
-	if err := tx.QueryRowContext(ctx, `
-SELECT COUNT(1) FROM project_deletion_tombstones
-WHERE device_id = ? AND backend_kind = ? AND directory = ?`,
-		deviceID, backendKind, directory).Scan(&count); err != nil {
-		return false, err
-	}
-	return count > 0, nil
-}
-
-func (s *resourceStore) projectDeletionTombstonedDirectoriesTx(ctx context.Context, tx *sql.Tx, deviceID string, backendKind string) (map[string]struct{}, error) {
-	deleted := map[string]struct{}{}
-	if tx == nil || deviceID == "" || backendKind == "" {
-		return deleted, nil
-	}
-	rows, err := tx.QueryContext(ctx, `
-SELECT directory FROM project_deletion_tombstones
-WHERE device_id = ? AND backend_kind = ?`, deviceID, backendKind)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var directory string
-		if err := rows.Scan(&directory); err != nil {
-			return nil, err
-		}
-		deleted[directory] = struct{}{}
-	}
-	return deleted, rows.Err()
-}
-
-// deletedProjectDirectories 返回设备上已删除的 OpenCode 项目目录。
+// deletedProjectDirectories 返回设备上已删除的项目目录。
 // /project 响应过滤器使用它隐藏 Agent 仍会返回的项目记录。
 func (s *resourceStore) deletedProjectDirectories(deviceID string) (map[string]struct{}, error) {
 	deleted := map[string]struct{}{}
@@ -134,7 +80,7 @@ func (s *resourceStore) deletedProjectDirectories(deviceID string) (map[string]s
 	}
 	rows, err := s.db.Query(`
 SELECT directory FROM project_deletion_tombstones
-WHERE device_id = ? AND backend_kind = ?`, deviceID, string(protocol.BackendKindOpencode))
+WHERE device_id = ?`, deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -185,9 +131,9 @@ WHERE resource_type = ? AND resource_id = ?`, resourceTypeProject, project.ID)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := tx.ExecContext(ctx, `
 INSERT OR REPLACE INTO project_deletion_tombstones
-  (project_id, device_id, backend_kind, directory, deleted_by_user_id, deleted_at)
-VALUES (?, ?, ?, ?, ?, ?)`,
-		project.ID, project.DeviceID, project.BackendKind, project.Directory, deletedBy, now); err != nil {
+  (project_id, device_id, directory, deleted_by_user_id, deleted_at)
+VALUES (?, ?, ?, ?, ?)`,
+		project.ID, project.DeviceID, project.Directory, deletedBy, now); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -196,8 +142,8 @@ DELETE FROM resource_grants WHERE resource_type = ? AND resource_id = ?`,
 		return nil, err
 	}
 	deleted, err := tx.ExecContext(ctx, `
-DELETE FROM opencode_projects WHERE id = ? AND device_id = ? AND backend_kind = ?`,
-		project.ID, project.DeviceID, string(protocol.BackendKindOpencode))
+DELETE FROM projects WHERE id = ? AND device_id = ?`,
+		project.ID, project.DeviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +157,7 @@ DELETE FROM opencode_projects WHERE id = ? AND device_id = ? AND backend_kind = 
 	return grants, nil
 }
 
-// deleteProject 删除一个 OpenCode 项目及其全部 Cloud 关联数据。
+// deleteProject 删除一个 Pi 项目及其全部 Cloud 关联数据。
 //
 // 顺序与单会话删除保持一致：先锁设备并完成 Agent 侧会话删除，再进入
 // deviceLifecycleMu 做授权复核和单事务清理。Agent 离线或任一会话处于
@@ -225,9 +171,6 @@ func (s *Server) deleteProject(ctx context.Context, user User, projectID string)
 	pre, err := s.resources.projectByID(projectID)
 	if err != nil {
 		return result, err
-	}
-	if pre.BackendKind != string(protocol.BackendKindOpencode) {
-		return result, sql.ErrNoRows
 	}
 	if s.projectAccessRole(user, pre) != "owner" {
 		return result, sql.ErrNoRows
@@ -249,7 +192,7 @@ func (s *Server) deleteProject(ctx context.Context, user User, projectID string)
 	if err != nil {
 		return result, err
 	}
-	if fresh.DeviceID != deviceID || fresh.BackendKind != string(protocol.BackendKindOpencode) {
+	if fresh.DeviceID != deviceID {
 		return result, sql.ErrNoRows
 	}
 	if s.projectAccessRole(user, fresh) != "owner" {
@@ -274,7 +217,7 @@ func (s *Server) deleteProject(ctx context.Context, user User, projectID string)
 			return result, errors.New("agent is offline")
 		}
 		for _, rootID := range roots {
-			if _, ok := validCanonicalSessionID(rootID); !ok || isPiSessionID(rootID) {
+			if _, ok := validCanonicalSessionID(rootID); !ok {
 				continue
 			}
 			rootSession := sessionResource{
@@ -306,7 +249,7 @@ func (s *Server) deleteProject(ctx context.Context, user User, projectID string)
 	if err != nil {
 		return result, err
 	}
-	if post.DeviceID != deviceID || post.BackendKind != string(protocol.BackendKindOpencode) {
+	if post.DeviceID != deviceID {
 		return result, sql.ErrNoRows
 	}
 	if s.auth.db != nil {
@@ -328,15 +271,11 @@ func (s *Server) deleteProject(ctx context.Context, user User, projectID string)
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		watchIDs, err := s.collectAffectedWatchIDs(ctx, cleanupIDs, deviceID)
-		if err != nil {
-			return result, err
-		}
 		notificationIDs, err := s.collectAffectedNotificationIDs(ctx, cleanupIDs, deviceID)
 		if err != nil {
 			return result, err
 		}
-		discoveredSubscriptionIDs, err := s.collectOutboxSubscriptionIDs(ctx, watchIDs, notificationIDs)
+		discoveredSubscriptionIDs, err := s.collectOutboxSubscriptionIDs(ctx, notificationIDs)
 		if err != nil {
 			return result, err
 		}
@@ -345,19 +284,13 @@ func (s *Server) deleteProject(ctx context.Context, user User, projectID string)
 		unlockDeliveries := s.deliveryLocks.lockMany(lockedSubscriptionIDs)
 		s.notifications.mu.Lock()
 
-		watchIDs, err = s.collectAffectedWatchIDs(ctx, cleanupIDs, deviceID)
-		if err != nil {
-			s.notifications.mu.Unlock()
-			unlockDeliveries()
-			return result, err
-		}
 		notificationIDs, err = s.collectAffectedNotificationIDs(ctx, cleanupIDs, deviceID)
 		if err != nil {
 			s.notifications.mu.Unlock()
 			unlockDeliveries()
 			return result, err
 		}
-		stableSubscriptionIDs, err := s.collectOutboxSubscriptionIDs(ctx, watchIDs, notificationIDs)
+		stableSubscriptionIDs, err := s.collectOutboxSubscriptionIDs(ctx, notificationIDs)
 		if err != nil {
 			s.notifications.mu.Unlock()
 			unlockDeliveries()
@@ -394,7 +327,6 @@ func (s *Server) deleteProject(ctx context.Context, user User, projectID string)
 				sessionResource{ProjectID: projectID, OwnerUserID: post.OwnerUserID},
 				user.ID,
 				cleanupIDs,
-				watchIDs,
 				notificationIDs,
 			)
 			if err != nil {

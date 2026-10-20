@@ -29,9 +29,6 @@ func stopServerChanDispatcherForTest(t *testing.T, server *Server) {
 	if server == nil {
 		return
 	}
-	if server.serverChanInteractions != nil {
-		server.serverChanInteractions.stopCoordinator()
-	}
 	if server.serverChanDispatcher == nil {
 		return
 	}
