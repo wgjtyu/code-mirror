@@ -18,10 +18,6 @@ import { AppRoute, WorkspaceRoute, isWorkspaceRoute, parseRoute, parentRoute, ro
 import type { LoadSessionsOptions } from "./useProjectSessions";
 import { useWebStore } from "./store";
 import { sessionProjectIndexKey, sessionProjectIndexSessionId } from "./pending";
-import {
-  bumpAuthorizationScopeGeneration,
-  deleteUnauthorizedProjectAttachmentDrafts,
-} from "./promptAttachmentDraftDb";
 import { normalizeTimestamp, sessionActivityTime } from "./sessionActivity";
 
 type RouteHydrationOptions = {
@@ -294,7 +290,6 @@ export function useRouteHydration({
         void purgeProjectSessions(deviceId, revokedSessionIds);
       }
       if (projectPath && currentUserId) {
-        scheduleRevocationAttachmentSweep(deviceId);
       }
     }
   };
@@ -314,57 +309,6 @@ export function useRouteHydration({
   // invalidation, or a real DB error. There is no arbitrary attempt cap.
   // Each retry is promise-chained (asynchronous via Promise.resolve().then)
   // so we never spin the event loop synchronously.
-  const scheduleRevocationAttachmentSweep = (deviceId: string) => {
-    const state = revocationSweepRef.current;
-    const existing = state.get(deviceId);
-    if (existing?.inFlight) {
-      existing.retryPending = true;
-      return;
-    }
-    state.set(deviceId, { inFlight: true, retryPending: false });
-    const runOne = () => {
-      const userId = currentUserIdRef.current;
-      if (!userId) {
-        state.delete(deviceId);
-        return;
-      }
-      const graceProjects = Array.from(
-        currentResolvedProjectGraceRef.current.values(),
-      ).map((e) => e.project);
-      const scope = buildDeviceAuthorizationScope(
-        deviceId,
-        currentProjectResourcesRef.current,
-        currentSessionResourcesRef.current,
-        graceProjects,
-      );
-      deleteUnauthorizedProjectAttachmentDrafts(deviceId, scope, userId)
-        .then((result) => {
-          if (result.superseded) {
-            // A grant-only authorization-scope generation bump can supersede
-            // an in-flight sweep without a second scheduleRevocation call.
-            // In that case retryPending is still false, but the sweep must
-            // still asynchronously rerun against the latest refs until the
-            // scope stabilizes. Clear any pending flag and chain a fresh
-            // run; the loop terminates only when the run is not superseded
-            // or a real DB error fires.
-            const current = state.get(deviceId);
-            if (current) current.retryPending = false;
-            Promise.resolve().then(runOne);
-            return;
-          }
-          state.delete(deviceId);
-        })
-        .catch((err) => {
-          state.delete(deviceId);
-          void logFrontend("error", "project revocation attachment sweep failed", {
-            deviceId,
-            message: String((err as Error)?.message || err),
-          });
-        });
-    };
-    Promise.resolve().then(runOne);
-  };
-
   // First authoritative snapshot after reload/login: purges every locally-known
   // session of a project absent from authorization (tombstones/cross-tab
   // signals) before the live-refresh baseline is used for later revocations.
@@ -392,14 +336,6 @@ export function useRouteHydration({
     )) {
       if (purge.sessionIds.length > 0) {
         purgePromises.push(purgeProjectSessions(purge.deviceId, purge.sessionIds));
-      }
-    }
-    if (currentUserId && devicesLoaded) {
-      for (const device of devices) {
-        const scope = buildDeviceAuthorizationScope(device.id, authorizedProjectResources, sessionResources, graceProjects);
-        purgePromises.push(
-          deleteUnauthorizedProjectAttachmentDrafts(device.id, scope, currentUserId),
-        );
       }
     }
     const results = await Promise.allSettled(purgePromises);
@@ -865,9 +801,6 @@ export function useRouteHydration({
     const authSig = `${currentUserId}|${projectSig}|${sessionSig}|${graceSig}`;
     if (previousAuthSigRef.current !== authSig) {
       previousAuthSigRef.current = authSig;
-      for (const device of devices) {
-        if (device?.id) bumpAuthorizationScopeGeneration(device.id);
-      }
     }
     const projectKeys = new Set(
       authorizedProjectResources.map((project) => `${project.deviceId}:${project.id}`),

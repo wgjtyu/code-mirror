@@ -103,8 +103,6 @@ type UseConsoleLayoutPropsOptions = {
   projectResourcesByDirectory: Record<string, ProjectResource>;
   projectsRefreshing: boolean;
   prompt: string;
-  promptAttachments: File[];
-  attachmentsReady: boolean;
   promptInputRef: RefObject<HTMLTextAreaElement | null>;
   recentIdleProjectPaths: Set<string>;
   recentIdleSessionIds: Set<string>;
@@ -131,7 +129,6 @@ type UseConsoleLayoutPropsOptions = {
   sessionsRefreshing: boolean;
   setDeviceModalOpen: (open: boolean) => void;
   setProjectPath: (path: string) => void;
-  setPromptAttachments: (files: File[]) => void;
   sharedDeviceIds: Set<string>;
   visibleProjects: DeviceProject[];
   visibleSessions: Session[];
@@ -208,8 +205,6 @@ export function buildConsoleLayoutProps({
   projectResourcesByDirectory,
   projectsRefreshing,
   prompt,
-  promptAttachments,
-  attachmentsReady,
   promptInputRef,
   recentIdleProjectPaths,
   recentIdleSessionIds,
@@ -236,7 +231,6 @@ export function buildConsoleLayoutProps({
   sessionsRefreshing,
   setDeviceModalOpen,
   setProjectPath,
-  setPromptAttachments,
   sharedDeviceIds,
   visibleProjects,
   visibleSessions,

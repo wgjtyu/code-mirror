@@ -4,7 +4,6 @@ import { Box, Button, Card, Loader, Stack, Text, Title } from "@mantine/core";
 import { CurrentUser, login as apiLogin, logout as apiLogout, logFrontend, me, RequestError, unauthorizedEventName } from "./api";
 import { errorMessage } from "./appHelpers";
 import { closeAllDirectTransports } from "./directTransport";
-import { clearAllPromptAttachmentDrafts } from "./promptAttachmentDraftDb";
 
 export type AuthState = "checking" | "anonymous" | "authenticated";
 
@@ -30,11 +29,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const handleUnauthorized = useCallback(() => {
-    clearAllPromptAttachmentDrafts().catch((err) => {
-      void logFrontend("error", "unauthorized attachment draft clear failed", {
-        message: errorMessage(err),
-      });
-    });
     clearLocalAuth();
   }, [clearLocalAuth]);
 

@@ -73,7 +73,6 @@ import { useProjectListMetrics } from "./useProjectListMetrics";
 import { useSessionStatusEffects } from "./useSessionStatusEffects";
 import { buildConsoleLayoutProps } from "./consoleLayoutProps";
 import { useIdleProjectPromotion } from "./useIdleProjectPromotion";
-import { usePromptAttachmentDraft } from "./usePromptAttachmentDraft";
 import { useAppStoreBindings } from "./useAppStoreBindings";
 import { buildAuthPageProps } from "./authPageProps";
 import { buildConsoleModalProps } from "./consoleModalProps";
@@ -560,66 +559,6 @@ export function App() {
     Boolean(routedSessionIdentity) &&
     routedSessionIdentity?.deviceId === selectedDeviceId &&
     routedSessionIdentity?.sessionId === selectedSessionId;
-  const attachmentsAuthoritativelyReady =
-    projectsAuthoritativelyFetched && sessionsAuthoritativelyFetched;
-  const hookResourcesReady =
-    isRoutedSessionMatch && attachmentsAuthoritativelyReady && accessResourcesReady;
-  const {
-    files: promptAttachments,
-    ready: attachmentsReady,
-    token: attachmentToken,
-    setFiles: setPromptAttachments,
-    clearAfterSend: clearAttachmentsAfterSend,
-  } = usePromptAttachmentDraft({
-    currentUserId: currentUser?.id || "",
-    deviceId: isRoutedSessionMatch ? selectedDeviceId : "",
-    sessionId: isRoutedSessionMatch ? selectedSessionId : "",
-    projectPath: activeDirectory || projectPathInput.trim(),
-    authReady: auth === "authenticated",
-    resourcesReady: hookResourcesReady,
-    onPersistenceError: setError,
-  });
-  const composerAttachmentsReady =
-    isRoutedSessionMatch && attachmentsAuthoritativelyReady && attachmentsReady;
-  const composerAttachments = isRoutedSessionMatch ? promptAttachments : [];
-
-  useEffect(() => {
-    if (
-      !isValidPiSessionId(selectedSessionId) ||
-      !composerAttachmentsReady ||
-      promptAttachments.length === 0 ||
-      !attachmentToken ||
-      !currentUser?.id
-    ) return;
-    const target = {
-      ownerUserId: currentUser.id,
-      deviceId: selectedDeviceId,
-      sessionId: selectedSessionId,
-      token: attachmentToken,
-    };
-    let canceled = false;
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    const clear = async (attempt: number) => {
-      const cleared = await clearAttachmentsAfterSend(target);
-      if (!cleared && !canceled && attempt < 3) {
-        retryTimer = setTimeout(() => { void clear(attempt + 1); }, 1000 * attempt);
-      }
-    };
-    void clear(1);
-    return () => {
-      canceled = true;
-      if (retryTimer !== undefined) clearTimeout(retryTimer);
-    };
-  }, [
-    attachmentToken,
-    clearAttachmentsAfterSend,
-    composerAttachmentsReady,
-    currentUser?.id,
-    promptAttachments.length,
-    selectedDeviceId,
-    selectedSessionId,
-  ]);
-
   const recentDiscoveryRef = useRef<string>("");
   const recentDiscoveryPassRef = useRef(0);
   const recentActivationRef = useRef({ identity: "", key: 0, controller: null as AbortController | null });
@@ -1630,8 +1569,6 @@ export function App() {
     projectResourcesByDirectory: derived.projectResourcesByDirectory,
     projectsRefreshing,
     prompt,
-    promptAttachments: composerAttachments,
-    attachmentsReady: composerAttachmentsReady,
     promptInputRef,
     recentIdleProjectPaths: derived.recentIdleProjectPaths,
     recentIdleSessionIds: derived.recentIdleSessionIds,
@@ -1658,7 +1595,6 @@ export function App() {
     sessionsRefreshing,
     setDeviceModalOpen,
     setProjectPath,
-    setPromptAttachments,
     sharedDeviceIds: derived.sharedDeviceIds,
     visibleProjects: derived.visibleProjects,
     visibleSessions: derived.visibleSessions,

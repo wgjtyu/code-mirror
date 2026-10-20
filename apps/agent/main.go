@@ -79,7 +79,7 @@ func NewDesktopApp(logger *zap.Logger, logPath string) *DesktopApp {
 }
 
 // statusWorker emits coalesced status events on a dedicated goroutine so the
-// OpenCode status callback never blocks an in-flight handler on DesktopApp.mu
+// Status callback never blocks an in-flight handler on DesktopApp.mu
 // (which would deadlock BackendRouter.Stop). The size-1 channel coalesces
 // bursts; statusStop is close-only so emitStatusAsync never panics sending on
 // a closed channel.
@@ -99,7 +99,7 @@ func (a *DesktopApp) statusWorker() {
 }
 
 // emitStatusAsync schedules a coalesced status emission without blocking.
-// Installed as the OpencodeManager callback so an in-flight handler never
+// Installed as the status callback so an in-flight handler never
 // blocks on DesktopApp.mu (which would deadlock Stop). Safe to call before,
 // during, and after shutdown.
 func (a *DesktopApp) emitStatusAsync() {

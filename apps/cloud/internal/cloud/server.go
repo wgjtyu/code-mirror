@@ -714,7 +714,7 @@ func bestResourceRole(current string, next string) string {
 }
 
 // isPiSessionID reports whether the ID carries the reserved Pi canonical
-// session prefix. Pi session IDs occupy a separate namespace from OpenCode
+// session prefix.
 // session IDs ("ses_"), and any ID with this prefix must resolve to a Pi
 // session exclusively.
 func isPiSessionID(id string) bool {
@@ -857,7 +857,7 @@ func (s *Server) handleDeleteResourceSession(w http.ResponseWriter, r *http.Requ
 	}
 	rawID := r.PathValue("id")
 	if _, ok := validCanonicalSessionID(rawID); !ok {
-		// Malformed OpenCode/Pi session IDs must return 404 consistently and
+		// Malformed session IDs must return 404 consistently and
 		// never reach the Agent.
 		writeError(w, http.StatusNotFound, "session_not_found", "session not found")
 		return
@@ -1211,7 +1211,7 @@ func (s *Server) grantDeviceID(grant ResourceGrant) string {
 	case resourceTypeSession:
 		// A reserved Pi canonical ID must resolve to a Pi session
 		// exclusively. Tying the lookup to another table first would let a
-		// stale or malicious opencode row with a colliding id steer share
+		// stale or malicious row with a colliding id steer share
 		// mutation locking to the wrong device (req #1).
 		if isPiSessionID(grant.ResourceID) {
 			if piSession, err := s.piSessionByID(grant.ResourceID); err == nil {

@@ -30,8 +30,7 @@ const (
 )
 
 // DirectBackend 是直连数据面需要的后端能力。DirectManager 通过它分发请求和
-// 事件订阅，因此一条 Cloud 签发的租约能同时服务 OpenCode 和 Pi 两个后端
-// （ADR-0094），DirectManager 不再直接依赖 OpencodeProxy。
+// 事件订阅，因此一条 Cloud 签发的租约只服务 Pi（ADR-0094、ADR-0113）。
 type DirectBackend interface {
 	// HandleDirect 处理一条已通过直连 allowlist 校验的请求。
 	HandleDirect(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error)
@@ -69,7 +68,7 @@ type directPeer struct {
 	dc       *webrtc.DataChannel
 	requests map[uint64]context.CancelFunc
 	// subscribers 记录订阅 ID 到 target 的映射；每个 target 最多一个事件
-	// 订阅，因为 Pi 与 OpenCode 的事件流和游标域互相独立（ADR-0098）。
+	// 订阅，因为每个 target 的事件流和游标域互相独立（ADR-0098）。
 	subscribers    map[string]protocol.RouteTarget
 	eventCancels   map[protocol.RouteTarget]context.CancelFunc
 	eventQueue     chan queuedDirectEvent
@@ -486,7 +485,7 @@ func (p *directPeer) subscribe(control protocol.DirectControlMessage) {
 		return
 	}
 	eventCtx, eventCancel := context.WithCancel(p.ctx)
-	// 每个 target 只允许一个订阅：同一租约上的 Pi 与 OpenCode 流可以并存，
+	// 每个 target 只允许一个订阅：同一租约上的重复订阅必须失败，
 	// 同一 target 的重复订阅必须失败，否则无法确定游标边界。
 	if !p.registerSubscription(control.SubscriptionID, control.Target, eventCancel) {
 		eventCancel()

@@ -42,16 +42,8 @@ import { canonicalMessageOrder } from "./messageReducers";
 import { displaySessions } from "./sessionFilters";
 import { SessionStatusType } from "./sessionStatus";
 import { interactionCompositeKeyForItem, parseInteractionCompositeKey, type InteractionKind } from "./interactionIdentity";
-import {
-  clearAllPromptAttachmentDrafts,
-  deletePromptAttachmentDraftsForDevice,
-  deletePromptAttachmentDraftsForProject,
-  deletePromptAttachmentDraftsForSession,
-  deleteUnauthorizedProjectAttachmentDrafts,
-  type AttachmentDraftIdentity,
-} from "./promptAttachmentDraftDb";
 
-export type { AttachmentDraftIdentity };
+
 export type PromptAgent = "plan" | "build";
 export type SendShortcut =
   "shift-enter" | "ctrl-enter" | "meta-enter" | "enter";
@@ -1242,14 +1234,6 @@ export const useWebStore = create<WebState>()(
         }
         await flushIndexedDbStateWrites();
         await purgeIndexedDbDeviceState(deviceId, tombstoneCreatedAt);
-        try {
-          await deletePromptAttachmentDraftsForDevice(deviceId, currentUserId);
-        } catch (err) {
-          void logFrontend("error", "device attachment draft purge failed", {
-            deviceId,
-            message: errorMessage(err),
-          });
-        }
       },
       purgeSessionData: async (deviceId, sessionId) => {
         if (!deviceId || !sessionId) return;
@@ -1271,18 +1255,6 @@ export const useWebStore = create<WebState>()(
         await deleteCachedSessionMessages(key, tombstoneCreatedAt);
         await flushIndexedDbStateWrites();
         await purgeIndexedDbSessionState(deviceId, sessionId, tombstoneCreatedAt);
-        // Attachment drafts for the lost session are deleted durably so a
-        // later hydration cannot resurrect an orphaned attachment. Failure
-        // is logged but does not block message/Zustand/whole-store cleanup.
-        try {
-          await deletePromptAttachmentDraftsForSession(deviceId, sessionId, currentUserId);
-        } catch (err) {
-          void logFrontend("error", "session attachment draft purge failed", {
-            deviceId,
-            sessionId,
-            message: errorMessage(err),
-          });
-        }
       },
       // A project lost authorization: strip every known session of that project
       // on this device and write per-session tombstones/broadcasts so their
@@ -1344,18 +1316,7 @@ export const useWebStore = create<WebState>()(
           });
         }
 
-        let draftSessionIds: string[] = [];
-        if (projectPath) {
-          try {
-            draftSessionIds = await deletePromptAttachmentDraftsForProject(deviceId, projectPath, currentUserId);
-          } catch (err) {
-            void logFrontend("error", "project attachment draft purge failed", {
-              deviceId,
-              projectPath,
-              message: errorMessage(err),
-            });
-          }
-        }
+        const draftSessionIds: string[] = [];
         // Strip any draft-only session IDs surfaced by the scan (project
         // directory had drafts but no in-memory session existed yet).
         if (draftSessionIds.length > 0) {
@@ -1462,7 +1423,6 @@ export const useWebStore = create<WebState>()(
           observedSessionActivityByKey: {},
           createdSessionIds: {},
         });
-        void clearAllPromptAttachmentDrafts().catch(() => undefined);
       },
     }),
     {

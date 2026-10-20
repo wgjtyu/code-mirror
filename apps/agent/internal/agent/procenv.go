@@ -11,7 +11,7 @@ const ownershipEnvVar = "CODE_MIRROR_SERVE_OWNERSHIP_TOKEN"
 
 // processEnvReader reads the environment of a live process by PID without
 // spawning a shell. Implementations are provided per-platform; tests inject a
-// fake via OpencodeManager.envReader.
+// fake via the Pi runtime environment reader.
 type processEnvReader func(pid int) (map[string]string, error)
 
 // restoredProcess tracks a serve that was restored from persistence. The token

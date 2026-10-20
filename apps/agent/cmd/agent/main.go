@@ -53,7 +53,7 @@ func main() {
 	quiesce := make(chan struct{})
 
 	// Launch the Pi sidecar concurrently when supported; launch failure degrades
-	// only Pi while the OpenCode tunnel remains usable. We use router identity
+	// only Pi while the tunnel remains usable. We use router identity
 	// and the PiStatus snapshot API rather than the raw PiRuntime pointer.
 	if router.SupportsPi() {
 		doneCh, err := router.StartPi(piCtx)
@@ -94,7 +94,7 @@ func main() {
 	<-signalCtx.Done()
 	close(quiesce)
 	cancelPi()
-	// Deterministic cleanup: stop the OpenCode manager + direct leases under
+	// Deterministic cleanup: stop direct leases under
 	// the returned Pi runtime, then reap Pi exactly once outside any lock.
 	if pi := router.Stop(); pi != nil {
 		pi.Stop()

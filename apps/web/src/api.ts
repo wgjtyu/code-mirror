@@ -21,7 +21,7 @@ export type Session = {
   title?: string;
   directory?: string;
   projectID?: string;
-  // Pi 会话目录返回的实时元数据，OpenCode 会话不设置。
+  // Pi 会话目录返回的实时元数据。
   messageCount?: number;
   sizeBytes?: number;
   updatedAt?: string;
@@ -621,9 +621,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-// OpenCode-only: this endpoint lists OpenCode sessions and must not be
-// overloaded with Pi catalog semantics. Pi sessions are served exclusively by
-// the typed /api/devices/{id}/coding-agent operation union (see ADR-0052).
+// Lists persisted session resources. Pi sessions are also served by the typed
+// /api/devices/{id}/coding-agent operation union (see ADR-0052).
 export async function listResourceSessions(options: RequestSignalOptions = {}) {
   return request<{ sessions: SessionResource[] }>("/api/resources/sessions", { signal: options.signal });
 }

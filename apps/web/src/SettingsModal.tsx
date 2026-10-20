@@ -386,14 +386,9 @@ export function SettingsModal({
             </Group>
             {storageStats.messageCacheUpdatedAt > 0 && <Text size="xs" c="dimmed">Last message cache write: {formatLocalDateTime(storageStats.messageCacheUpdatedAt)}</Text>}
             <Group gap="xs">
-              <Text size="sm" c="dimmed">Attachment drafts</Text>
-              <Code>{storageStats.attachmentDraftSessions} sessions / {formatBytes(storageStats.attachmentDraftBytes)}</Code>
-            </Group>
-            {storageStats.attachmentDraftUpdatedAt > 0 && <Text size="xs" c="dimmed">Last attachment draft write: {formatLocalDateTime(storageStats.attachmentDraftUpdatedAt)}</Text>}
-            <Group gap="xs">
               <Button variant="light" loading={storageBusy} onClick={onRefreshStorageStats}>Refresh storage stats</Button>
               <Button color="red" variant="light" loading={storageBusy} onClick={() => {
-                if (window.confirm("Clear local caches? This will remove all locally cached message content and saved attachment drafts for all sessions. The cache will be rebuilt as you view sessions. This cannot be undone.")) {
+                if (window.confirm("Clear local cache? This will remove locally cached message content for all sessions. The cache will be rebuilt as you view sessions. This cannot be undone.")) {
                   onClearMessageCache();
                 }
               }}>Clear local caches</Button>
@@ -427,9 +422,6 @@ export type StorageStats = {
   messageCacheSessions: number;
   messageCacheMessages: number;
   messageCacheUpdatedAt: number;
-  attachmentDraftSessions: number;
-  attachmentDraftBytes: number;
-  attachmentDraftUpdatedAt: number;
 };
 
 export function emptyStorageStats(): StorageStats {
@@ -440,9 +432,6 @@ export function emptyStorageStats(): StorageStats {
     messageCacheSessions: 0,
     messageCacheMessages: 0,
     messageCacheUpdatedAt: 0,
-    attachmentDraftSessions: 0,
-    attachmentDraftBytes: 0,
-    attachmentDraftUpdatedAt: 0,
   };
 }
 

@@ -123,7 +123,7 @@ describe("SettingsModal", () => {
     await userEvent.click(screen.getByRole("button", { name: "Clear local caches" }));
 
     expect(confirmSpy).toHaveBeenCalledOnce();
-    expect(confirmSpy.mock.calls[0][0]).toContain("Clear local caches");
+    expect(confirmSpy.mock.calls[0][0]).toContain("Clear local cache?");
     expect(onClearMessageCache).toHaveBeenCalledOnce();
   });
 

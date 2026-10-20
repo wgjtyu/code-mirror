@@ -77,7 +77,7 @@ export type DirectPayload = {
   body?: unknown;
   headers?: Record<string, string>;
 };
-// 直连数据面目前的实际目标是 OpenCode；控制消息带 target 字段，Agent 侧按它
+// 直连数据面只服务 Pi；控制消息带 target 字段，Agent 侧按它
 // 分发，Pi 的那条分支作为后续扩展点保留（ADR-0094）。
 export type DirectTarget = "pi";
 export type DirectTransportState = "unavailable" | "warming" | "ready" | "closed";
@@ -948,24 +948,14 @@ export function closeAllDirectTransports() { for (const id of [...transports.key
 
 export function directTransportLevel(deviceId: string): DirectLevel { return transports.get(deviceId)?.level ?? "readOnly"; }
 
-const DIRECT_OPENCODE_READ_PATHS = new Set(["/global/health", "/cm/models", "/cm/model-limits", "/agent", "/config", "/command", "/lsp", "/mcp", "/path", "/permission", "/question", "/vcs", "/vcs/diff", "/file/status", "/file", "/file/content", "/session/status"]);
 
-// Pi 直连操作集合。Agent 会再校验一次，这里是本地预筛（与
-// protocol.PiDirectReadOperations / PiDirectWriteOperations 一致，ADR-0097）。
+// Pi 直连操作集合。Agent 会再校验一次，这里是本地预筛。
 const PI_DIRECT_READ_OPERATIONS = new Set(["chat.history", "model.list", "approval.list", "approval.history"]);
-// 直连写集合镜像 protocol.PiDirectWriteOperations。chat.prompt / chat.cancel 在
-// 通知改为 Agent 主动上报后加入（ADR-0099）。
 const PI_DIRECT_WRITE_OPERATIONS = new Set(["chat.prompt", "chat.cancel", "model.set", "approval.respond", "approval.clear"]);
 
-// isEligibleDirectRequest 判断一条请求能否走直连。它镜像 Agent 侧的
-// protocol.IsAllowedDirectRequest：只读租约只放行读，且 Cloud 必须自己处理或
-// 观察的写入始终留给中继（ADR-0028、ADR-0094）。
+// isEligibleDirectRequest 判断一条请求能否走直连。只读租约只放行读操作。
 export function isEligibleDirectRequest(target: DirectTarget, payload: DirectPayload, level: DirectLevel): boolean {
-  if (target === "pi") return isEligibleDirectPiRequest(payload, level);
-  if (target !== "pi") return false;
-  if (payload.method === "GET") return isEligibleDirectReadPath(payload.path);
-  if (level === "readOnly") return false;
-  return isEligibleDirectWritePath(payload.method, payload.path);
+  return target === "pi" && isEligibleDirectPiRequest(payload, level);
 }
 
 // isEligibleDirectPiRequest 校验直连 Pi 命令的形状：操作必须在直连允许集内，
@@ -981,50 +971,3 @@ function isEligibleDirectPiRequest(payload: DirectPayload, level: DirectLevel): 
   if (typeof cmd.nativeId !== "string" || cmd.nativeId === "" || cmd.nativeId.length > 256) return false;
   return true;
 }
-
-// canonicalDirectPayload 拒绝非规范路径、带正文的读请求和超过单帧上限的正文。
-// 正文按 UTF-8 字节计算：CJK 文本的字节数远大于 JavaScript 字符数。
-function canonicalDirectPayload(payload: DirectPayload): boolean {
-  if (!/^\/(?!\/)[A-Za-z0-9_/-]*$/.test(payload.path) || payload.path.includes("..") || payload.path.includes("//")) return false;
-  if (payload.body === undefined) return true;
-  if (payload.method === "GET") return false;
-  try {
-    return new TextEncoder().encode(JSON.stringify(payload.body)).length <= DIRECT_MAX_REQUEST_BODY_BYTES;
-  } catch {
-    return false;
-  }
-}
-
-// isEligibleDirectReadPath 是本地镜像的只读路径 allowlist。Cloud 元数据依赖
-// 的项目与会话读取不在此处，它们继续走中继。
-function isEligibleDirectReadPath(path: string): boolean {
-  if (DIRECT_OPENCODE_READ_PATHS.has(path)) return true;
-  if (path === "/event") return false;
-  const parts = path.split("/");
-  if (parts.length < 4 || parts[1] !== "session" || !/^ses[A-Za-z0-9_-]*$/.test(parts[2])) return false;
-  if (parts[3] === "message") {
-    if (parts.length === 4) return true;
-    if (parts.length === 5 && isDirectSegment(parts[4])) return true;
-    if (parts.length === 8 && isDirectSegment(parts[4]) && parts[5] === "part" && isDirectSegment(parts[6]) && parts[7] === "blob") return true;
-    return parts.length === 9 && isDirectSegment(parts[4]) && parts[5] === "part" && isDirectSegment(parts[6]) && parts[7] === "blob" && isDirectSegment(parts[8]);
-  }
-  return (parts[3] === "todo" || parts[3] === "diff") && parts.length === 4;
-}
-
-// isEligibleDirectWritePath 镜像中继的写入 allowlist，减去 Cloud 必须自己处理
-// 或观察的写入：会话创建和标题重生成（Cloud 元数据）、prompt_async 和阻塞式
-// message（Cloud 用它挂载失败即拒的完成通知）、会话删除（Cloud 的专用删除路由）
-// 和提问回复（Cloud 先校验提问与会话的关系）。留下的是终止、权限响应和重启。
-function isEligibleDirectWritePath(method: string, path: string): boolean {
-  if (method === "POST") {
-    if (path === "/cm/restart") return true;
-    if (/^\/session\/[A-Za-z0-9_-]+\/permissions\/per[A-Za-z0-9_-]*$/.test(path)) return true;
-    return /^\/session\/[A-Za-z0-9_-]+\/abort$/.test(path);
-  }
-  return false;
-}
-
-function isDirectSegment(value: string): boolean {
-  return typeof value === "string" && value.length > 0 && value.length <= 256 && /^[A-Za-z0-9_-]+$/.test(value);
-}
-
