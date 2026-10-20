@@ -160,3 +160,50 @@ func TestSinglePiEventSessionIDAllowsBaseline(t *testing.T) {
 		t.Fatal("unexpected query key accepted")
 	}
 }
+
+func TestPiCatalogIndexPreservesTitleAndActivity(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	user := currentUser(t, server, cookie)
+	device := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi)).Device
+	meta := insertPiEventSession(t, server, device, user.ID, "/work/proj", "native_1")
+	if _, err := server.resources.db.Exec(
+		`UPDATE pi_sessions SET title = ?, modified_at = ? WHERE id = ?`,
+		"Old title", "2026-01-01T00:00:00Z", meta.ID,
+	); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	scope, err := server.piInteractionScope(user, device.ID)
+	if err != nil {
+		t.Fatalf("scope: %v", err)
+	}
+	server.applyPiCatalogIndex(device.ID, protocol.PiSessionStatusIndexEvent{
+		Type: "session-status-index.replaced", Epoch: "abcdefghijklmnop", Sequence: 1,
+		Refs: []protocol.PiSessionStatusIndexRef{{SessionID: "native_1", Cwd: "/work/proj", Status: "idle"}},
+	}, scope)
+	var title, modified string
+	if err := server.resources.db.QueryRow(`SELECT title, modified_at FROM pi_sessions WHERE id = ?`, meta.ID).Scan(&title, &modified); err != nil {
+		t.Fatalf("read session: %v", err)
+	}
+	if title != "Old title" {
+		t.Fatalf("title overwritten: %q", title)
+	}
+	if modified != "2026-01-01T00:00:00Z" {
+		t.Fatalf("modified_at overwritten: %q", modified)
+	}
+	project, err := server.resources.projectByDirectory(device.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/work/proj")
+	if err != nil {
+		t.Fatalf("project: %v", err)
+	}
+	cards, _, ok := server.piCatalogCards(device.ID, project)
+	if !ok || len(cards) != 1 {
+		t.Fatalf("cards = %+v ok=%t", cards, ok)
+	}
+	if cards[0].Title != "Old title" {
+		t.Fatalf("card title = %q", cards[0].Title)
+	}
+	want := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	if cards[0].LastActivityTime != want {
+		t.Fatalf("last activity = %d want %d", cards[0].LastActivityTime, want)
+	}
+}

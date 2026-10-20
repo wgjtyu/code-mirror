@@ -999,8 +999,14 @@ export class SidecarSessionCatalog {
       }
       const title = existing?.title || entry.title
       if (title) next.title = title
-      if (existing?.createdAt) next.createdAt = existing.createdAt
-      if (existing?.modifiedAt) next.modifiedAt = existing.modifiedAt
+      // 索引扫描有 20 秒间隔，首次订阅时索引可能还是空的。活动会话必须
+      // 用自己的时间补齐，否则 Cloud 会把缺失的 modifiedAt 当成当前时间。
+      const createdAt = existing?.createdAt || entry.createdAt
+      if (createdAt) next.createdAt = createdAt
+      const modifiedAt = existing?.modifiedAt
+        ? latestIso(existing.modifiedAt, entry.modifiedAt)
+        : entry.modifiedAt
+      if (modifiedAt) next.modifiedAt = modifiedAt
       statuses.set(key, next)
     }
     if (override) statuses.set(activeKey(override.cwd, override.sessionId), override)

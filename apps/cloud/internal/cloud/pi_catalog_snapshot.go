@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
 	"code-mirror/packages/protocol"
@@ -15,6 +16,12 @@ type piCatalogSnapshot struct {
 	Sequence  uint64
 	AppliedAt time.Time
 	Refs      []protocol.PiSessionStatusIndexRef
+}
+
+type piCatalogRowFallback struct {
+	title      string
+	createdAt  string
+	modifiedAt string
 }
 
 // piCatalogMaxAge 限制快照可以替代实时读取的时间。桥接在订阅建立和内容变化
@@ -84,16 +91,24 @@ func (s *Server) applyPiCatalogIndex(deviceID string, event protocol.PiSessionSt
 		if !ok {
 			continue
 		}
+		// 状态索引可能来自旧版 bridge，或来自索引扫描完成前的首次推送。
+		// 缺少标题或时间时保留已落库的值，不能用空值和当前时间覆盖。
+		title := strings.TrimSpace(ref.Title)
 		modified := now
+		modifiedText := ""
 		if ref.ModifiedAt != "" {
 			if parsed, err := time.Parse(time.RFC3339Nano, ref.ModifiedAt); err == nil {
 				modified = parsed
+				modifiedText = modified.Format(time.RFC3339Nano)
 			}
 		}
 		if _, err := s.resources.db.Exec(`
-UPDATE pi_sessions SET title = ?, modified_at = ?, seen_at = ?
+UPDATE pi_sessions SET
+  title = CASE WHEN ? <> '' THEN ? ELSE title END,
+  modified_at = CASE WHEN ? <> '' THEN ? ELSE modified_at END,
+  seen_at = ?
 WHERE device_id = ? AND cwd = ? AND native_id = ?`,
-			nullString(ref.Title), modified.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
+			title, title, modifiedText, modifiedText, now.Format(time.RFC3339Nano),
 			deviceID, ref.Cwd, ref.SessionID); err != nil {
 			continue
 		}
@@ -110,6 +125,10 @@ WHERE device_id = ? AND cwd = ? AND native_id = ?`,
 				createdAuthoritative = true
 			}
 		}
+		insertTitle := title
+		if insertTitle == "" {
+			insertTitle = "Pi session"
+		}
 		_ = s.upsertPiSession(&piSessionRow{
 			ID:                     PiSessionID(deviceID, ref.Cwd, ref.SessionID, s.resources.hmacSecret),
 			DeviceID:               deviceID,
@@ -117,7 +136,7 @@ WHERE device_id = ? AND cwd = ? AND native_id = ?`,
 			OwnerUserID:            ownerUserID,
 			NativeID:               ref.SessionID,
 			Cwd:                    ref.Cwd,
-			Title:                  ref.Title,
+			Title:                  insertTitle,
 			Active:                 true,
 			CreatedAt:              created,
 			CreatedAtAuthoritative: createdAuthoritative,
@@ -157,26 +176,60 @@ func (s *Server) piCatalogCards(deviceID string, project projectResource) ([]pro
 		return nil, "", false
 	}
 	directory := cleanDirectory(project.Directory)
+	// 快照来自状态索引，可能缺少标题或时间；用已落库的会话行补齐，
+	// 避免目录卡片显示 “Untitled session” 或把快照时间当成最后活动时间。
+	fallbacks := map[string]piCatalogRowFallback{}
+	if s.resources != nil && s.resources.db != nil {
+		rows, err := s.resources.db.Query(`
+SELECT cwd, native_id, COALESCE(title, ''), COALESCE(created_at, ''), COALESCE(modified_at, '')
+FROM pi_sessions WHERE device_id = ? AND project_id = ?`, deviceID, project.ID)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var cwd, nativeID string
+				var fallback piCatalogRowFallback
+				if rows.Scan(&cwd, &nativeID, &fallback.title, &fallback.createdAt, &fallback.modifiedAt) == nil {
+					fallbacks[cleanDirectory(cwd)+"\x00"+nativeID] = fallback
+				}
+			}
+		}
+	}
 	cards := make([]protocol.SessionCatalogCard, 0)
 	for _, ref := range snapshot.Refs {
 		if cleanDirectory(ref.Cwd) != directory {
 			continue
 		}
+		fallback := fallbacks[directory+"\x00"+ref.SessionID]
+		title := strings.TrimSpace(ref.Title)
+		if title == "" {
+			title = strings.TrimSpace(fallback.title)
+		}
+		if title == "" {
+			title = "Pi session"
+		}
+		modifiedText := ref.ModifiedAt
+		if modifiedText == "" {
+			modifiedText = fallback.modifiedAt
+		}
 		updated := snapshot.AppliedAt
-		if ref.ModifiedAt != "" {
-			if parsed, err := time.Parse(time.RFC3339Nano, ref.ModifiedAt); err == nil {
+		if modifiedText != "" {
+			if parsed, err := time.Parse(time.RFC3339Nano, modifiedText); err == nil {
 				updated = parsed
 			}
 		}
+		createdText := ref.CreatedAt
+		if createdText == "" {
+			createdText = fallback.createdAt
+		}
 		created := updated
-		if ref.CreatedAt != "" {
-			if parsed, err := time.Parse(time.RFC3339Nano, ref.CreatedAt); err == nil {
+		if createdText != "" {
+			if parsed, err := time.Parse(time.RFC3339Nano, createdText); err == nil {
 				created = parsed
 			}
 		}
 		cards = append(cards, protocol.SessionCatalogCard{
 			ID:               PiSessionID(deviceID, ref.Cwd, ref.SessionID, s.resources.hmacSecret),
-			Title:            ref.Title,
+			Title:            title,
 			Directory:        "pi-project:" + project.ID,
 			ProjectID:        project.ID,
 			CreatedAt:        created.Format(time.RFC3339Nano),

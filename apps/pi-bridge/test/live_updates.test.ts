@@ -1023,3 +1023,18 @@ test('a new subscription forces one status index even when content is unchanged'
     await bridge.handle('chat.subscribe', { subscriptionId: 'second' })
     await waitFor(() => statusFrames().length > baseline)
 })
+
+test('session status index includes active title and activity time', async (t) => {
+    const { frames, prompt } = await liveBridge(t)
+    await prompt()
+    await waitFor(() => frames.some((frame) => frame.kind === 'event' && frame.event === 'pi-session-status-index'))
+    const status = frames
+        .filter((frame) => frame.kind === 'event' && frame.event === 'pi-session-status-index')
+        .at(-1) as { body: { refs: Array<{ sessionId: string; cwd: string; title?: string; modifiedAt?: string; createdAt?: string }> } }
+    const sessionRef = status.body.refs.find((item) => item.sessionId === ref.sessionId && item.cwd === ref.cwd)
+    assert.ok(sessionRef, 'active session missing from status index')
+    assert.ok(sessionRef.title, 'active session title missing')
+    assert.ok(sessionRef.modifiedAt, 'active session modifiedAt missing')
+    assert.ok(sessionRef.createdAt, 'active session createdAt missing')
+    assert.ok(Number.isFinite(Date.parse(sessionRef.modifiedAt!)))
+})

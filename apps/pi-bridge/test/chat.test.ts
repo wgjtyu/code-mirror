@@ -933,21 +933,24 @@ test('session status snapshots keep reused native ids isolated by cwd', async ()
     },
     dispose: async () => {},
   }))
+  // 活动会话会携带 createdAt/modifiedAt；这里只比较状态与身份字段。
+  const core = () => catalog.sessionStatuses().map(({ sessionId, cwd, status, title }) => ({ sessionId, cwd, status, title }))
   await catalog.createSession({ cwd: '/work/a' })
   await catalog.createSession({ cwd: '/work/b' })
-  assert.deepEqual(catalog.sessionStatuses(), [
+  assert.deepEqual(core(), [
     { sessionId: 'pi_chat', cwd: '/work/a', status: 'idle', title: 'Pi session' },
     { sessionId: 'pi_chat', cwd: '/work/b', status: 'idle', title: 'Pi session' },
   ])
+  assert.ok(catalog.sessionStatuses().every((ref) => ref.createdAt && ref.modifiedAt))
 
   await catalog.chatPrompt({ cwd: '/work/a', sessionId: 'pi_chat', prompt: 'run' })
-  assert.deepEqual(catalog.sessionStatuses(), [
+  assert.deepEqual(core(), [
     { sessionId: 'pi_chat', cwd: '/work/a', status: 'busy', title: 'Pi session' },
     { sessionId: 'pi_chat', cwd: '/work/b', status: 'idle', title: 'Pi session' },
   ])
   settleRun()
   await new Promise((resolve) => setImmediate(resolve))
-  assert.deepEqual(catalog.sessionStatuses(), [
+  assert.deepEqual(core(), [
     { sessionId: 'pi_chat', cwd: '/work/a', status: 'idle', title: 'Pi session' },
     { sessionId: 'pi_chat', cwd: '/work/b', status: 'idle', title: 'Pi session' },
   ])
