@@ -903,10 +903,15 @@ func (r *PiRuntime) ensurePiApprovalStore() (*PiApprovalStore, error) {
 		if store != nil {
 			_ = store.Close()
 		}
+		// 不缓存失败状态：数据库可能只是被短暂占用，下一次工具调用应重试。
+		// 同时记录原因，避免 bash 只看到 tool_broker_unavailable 而无法定位。
+		r.approvalStoreOpened = false
 		r.approvalStoreErr = err
+		r.logger.Warn("pi approval store unavailable", zap.Error(err))
 		return nil, err
 	}
 	r.approvalStore = store
+	r.approvalStoreErr = nil
 	return store, nil
 }
 

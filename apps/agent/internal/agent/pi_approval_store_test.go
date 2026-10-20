@@ -14,8 +14,19 @@ import (
 	"time"
 
 	"code-mirror/packages/protocol"
-	_ "modernc.org/sqlite"
 )
+
+func TestPiApprovalStoreDriverRegistered(t *testing.T) {
+	// 回归用例：驱动只能由生产代码注册，测试文件不得自行导入。
+	// 删除 opencode_store.go 时曾丢失该导入，导致所有 bash 工具返回
+	// tool_broker_unavailable。
+	for _, driver := range sql.Drivers() {
+		if driver == "sqlite" {
+			return
+		}
+	}
+	t.Fatalf("sqlite driver is not registered; openPiApprovalStore will fail with unknown driver")
+}
 
 func TestPiApprovalStoreDoesNotPersistPlaintextScope(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config", "state.db")
