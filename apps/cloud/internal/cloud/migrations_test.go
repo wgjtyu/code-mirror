@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -325,12 +326,16 @@ func TestOpenCloudDBConfiguresSQLitePragmas(t *testing.T) {
 	}
 	defer db.Close()
 
+	// 关闭空闲连接，强制下面的查询使用连接池新建的连接，验证 busy_timeout
+	// 不只作用于打开数据库时使用的那一条连接。
+	db.SetMaxIdleConns(0)
+
 	var busyTimeout int
 	if err := db.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil {
 		t.Fatalf("query busy_timeout: %v", err)
 	}
-	if busyTimeout != 5000 {
-		t.Fatalf("expected busy_timeout 5000, got %d", busyTimeout)
+	if busyTimeout != cloudSQLiteBusyTimeoutMS {
+		t.Fatalf("expected busy_timeout %d, got %d", cloudSQLiteBusyTimeoutMS, busyTimeout)
 	}
 
 	var journalMode string
@@ -339,6 +344,53 @@ func TestOpenCloudDBConfiguresSQLitePragmas(t *testing.T) {
 	}
 	if journalMode != "wal" {
 		t.Fatalf("expected journal_mode wal, got %q", journalMode)
+	}
+}
+
+// TestOpenCloudDBWaitsForConcurrentWriter 验证并发写入会在 busy_timeout 内
+// 等待写锁，而不是立刻返回 SQLITE_BUSY。
+func TestOpenCloudDBWaitsForConcurrentWriter(t *testing.T) {
+	db, err := openCloudDB(filepath.Join(t.TempDir(), "code-mirror.db"))
+	if err != nil {
+		t.Fatalf("open cloud db: %v", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(2)
+	db.SetMaxIdleConns(2)
+
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE busy_probe (id INTEGER PRIMARY KEY, value TEXT)`); err != nil {
+		t.Fatalf("create probe table: %v", err)
+	}
+
+	writer, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("reserve writer connection: %v", err)
+	}
+	defer writer.Close()
+	if _, err := writer.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatalf("begin write transaction: %v", err)
+	}
+
+	inserted := make(chan error, 1)
+	go func() {
+		_, err := db.ExecContext(ctx, `INSERT INTO busy_probe (value) VALUES ('waiter')`)
+		inserted <- err
+	}()
+
+	// 让第二个连接先进入等待，再释放写锁。
+	time.Sleep(200 * time.Millisecond)
+	if _, err := writer.ExecContext(ctx, "ROLLBACK"); err != nil {
+		t.Fatalf("release write transaction: %v", err)
+	}
+
+	select {
+	case err := <-inserted:
+		if err != nil {
+			t.Fatalf("concurrent writer failed instead of waiting for the lock: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("concurrent writer did not finish after the lock was released")
 	}
 }
 

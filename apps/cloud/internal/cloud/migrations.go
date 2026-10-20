@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -31,7 +33,7 @@ func openCloudDB(dbPath string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", cloudSQLiteDSN(dbPath))
 	if err != nil {
 		return nil, err
 	}
@@ -46,10 +48,22 @@ func openCloudDB(dbPath string) (*sql.DB, error) {
 	return db, nil
 }
 
-func configureCloudDB(db *sql.DB) error {
-	if _, err := db.Exec("PRAGMA busy_timeout = 5000"); err != nil {
-		return err
+// cloudSQLiteBusyTimeoutMS 是单条连接等待写锁的最长时间。
+const cloudSQLiteBusyTimeoutMS = 5000
+
+// cloudSQLiteDSN 把 busy_timeout 放进 DSN。PRAGMA 是连接级设置，只在打开
+// 数据库时执行一次只会影响连接池里的那一条连接；连接池后续新建的连接仍为 0，
+// 并发写入会立刻返回 SQLITE_BUSY。DSN 参数由驱动在每次建立连接时应用。
+func cloudSQLiteDSN(dbPath string) string {
+	separator := "?"
+	if strings.Contains(dbPath, "?") {
+		separator = "&"
 	}
+	return dbPath + separator + "_pragma=busy_timeout(" + strconv.Itoa(cloudSQLiteBusyTimeoutMS) + ")"
+}
+
+func configureCloudDB(db *sql.DB) error {
+	// journal_mode 是数据库文件里的持久设置，执行一次即可。
 	if _, err := db.Exec("PRAGMA journal_mode = WAL"); err != nil {
 		return err
 	}
