@@ -82,6 +82,8 @@ export function useRouteHydration({
   const location = useLocation();
   const requestIdRef = useRef(0);
   const previousPathnameRef = useRef<string | undefined>(undefined);
+  // 进入另一个项目时立即清空旧会话，避免在项目解析完成前显示上个项目的内容。
+  const lastProjectRouteRef = useRef<string>("");
   const previousAuthorizedResourcesRef = useRef<{
     projects: Set<string>;
     sessions: Set<string>;
@@ -552,6 +554,14 @@ export function useRouteHydration({
           setSelectedDeviceId(route.deviceId);
         }
 
+        if ("projectId" in route && route.projectId) {
+          const projectRouteKey = `${route.deviceId}:${route.projectId}`;
+          if (lastProjectRouteRef.current !== projectRouteKey) {
+            lastProjectRouteRef.current = projectRouteKey;
+            useWebStore.getState().bindProjectContext(route.deviceId, "");
+          }
+        }
+
         if (route.name === "projects" || route.name === "recentSessions") {
           if (enteredTopLevel) {
             setProjectPath("");
@@ -568,39 +578,46 @@ export function useRouteHydration({
           return;
         }
 
-        let piProject;
-        try {
-          const entries = await listPiProjects(route.deviceId, { signal });
-          rememberPiCatalog(route.deviceId, entries);
-          piProject = entries.find((entry) => entry.id === route.projectId);
-          if (!isCurrentHydration()) return;
-        } catch (err) {
-          if (isCurrentHydration()) {
-            if (isNotFoundOrForbiddenError(err)) {
-              setError("Pi project not found or you don't have access");
-              navigate(routeToPath(parentRoute(route)), { replace: true });
-            } else {
-              setError("Pi project catalog is temporarily unavailable");
-              retryPiCatalog();
+        // 已有项目资源时直接使用它，避免等待 project.list 才能恢复本地会话缓存。
+        let project: ProjectResource | undefined = projectResources.find(
+          (entry) => entry.deviceId === route.deviceId && entry.id === route.projectId,
+        );
+        if (!project) {
+          let piProject;
+          try {
+            const entries = await listPiProjects(route.deviceId, { signal });
+            rememberPiCatalog(route.deviceId, entries);
+            piProject = entries.find((entry) => entry.id === route.projectId);
+            if (!isCurrentHydration()) return;
+          } catch (err) {
+            if (isCurrentHydration()) {
+              if (isNotFoundOrForbiddenError(err)) {
+                setError("Pi project not found or you don't have access");
+                navigate(routeToPath(parentRoute(route)), { replace: true });
+              } else {
+                setError("Pi project catalog is temporarily unavailable");
+                retryPiCatalog();
+              }
             }
+            return;
           }
-          return;
+          if (!piProject) {
+            setError("Pi project not found or you don't have access");
+            navigate(routeToPath(parentRoute(route)), { replace: true });
+            return;
+          }
+          project = {
+            id: piProject.id,
+            deviceId: piProject.deviceId,
+            ownerUserId: "",
+            directory: piProjectWorkspaceKey(piProject.id),
+            title: piProject.title,
+            accessRole: piProject.accessRole,
+            createdAt: "",
+            updatedAt: piProject.updatedAt || "",
+          };
         }
-        if (!piProject) {
-          setError("Pi project not found or you don't have access");
-          navigate(routeToPath(parentRoute(route)), { replace: true });
-          return;
-        }
-        const project: ProjectResource = {
-          id: piProject.id,
-          deviceId: piProject.deviceId,
-          ownerUserId: "",
-          directory: piProjectWorkspaceKey(piProject.id),
-          title: piProject.title,
-          accessRole: piProject.accessRole,
-          createdAt: "",
-          updatedAt: piProject.updatedAt || "",
-        };
+        if (!project) return;
 
         const directoryChanged = activeDirectory !== project.directory;
         if (directoryChanged) {
@@ -612,7 +629,7 @@ export function useRouteHydration({
           await loadSessions(project.directory, {
             activateSession: isMobileConsole,
             deviceId: route.deviceId,
-            piProjectId: piProject ? route.projectId : undefined,
+            piProjectId: route.projectId,
             signal,
           });
           if (!isCurrentHydration()) return;
