@@ -61,6 +61,8 @@ type pushSubscription struct {
 	EndpointPrefix string
 	P256DHKey      string
 	AuthKey        string
+	// ClientID 标识注册这个订阅的浏览器客户端（ADR-0117）。推送抑制按它判定。
+	ClientID       string
 	ExpirationTime *int64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time

@@ -32,12 +32,27 @@ type directConfigResponse struct {
 
 type browserDirectOfferRequest struct {
 	OfferSDP string `json:"offerSdp"`
+	// ClientID 标识申请直连租约的浏览器客户端（ADR-0118）。租约是客户端的
+	// 存在性信号之一：租约活着说明这个客户端还活着。
+	ClientID string `json:"clientId"`
+}
+
+// browserDirectRenewRequest 是浏览器续约直连租约的请求体。客户端 id 只留在
+// Cloud：Agent 不需要它，也不该看到它。
+type browserDirectRenewRequest struct {
+	LeaseID string `json:"leaseId"`
+	// ExpiresAt 只是为了兼容旧客户端的请求体，Cloud 自己决定租约到期时间。
+	ExpiresAt time.Time `json:"expiresAt,omitempty"`
+	// ClientID 标识续约的浏览器客户端（ADR-0118）。
+	ClientID string `json:"clientId"`
 }
 
 type directLease struct {
 	leaseID  string
 	userID   string
 	deviceID string
+	// clientID 标识持有这个租约的浏览器客户端（ADR-0118）。
+	clientID string
 	// readOnly is the authorized level Cloud granted at offer time. Renewal
 	// re-decides the level; a role change requires a new lease.
 	readOnly  bool
@@ -129,6 +144,35 @@ func (r *directLeaseRegistry) renew(leaseID string, userID string, deviceID stri
 	entry.expiresAt = expiresAt
 	r.scheduleLocked(entry, onExpire)
 	return entry, true
+}
+
+// setClientID 记录持有租约的浏览器客户端（ADR-0118）。租约续约时刷新。
+func (r *directLeaseRegistry) setClientID(leaseID string, clientID string) {
+	if clientID == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry := r.entries[leaseID]; entry != nil {
+		entry.clientID = clientID
+	}
+}
+
+// hasActiveForClient 报告某个客户端是否持有活跃租约（ADR-0118）。直连数据面
+// 是客户端的另一个存在性通道：页面可能只靠直连活着。
+func (r *directLeaseRegistry) hasActiveForClient(userID string, clientID string) bool {
+	if userID == "" || clientID == "" {
+		return false
+	}
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, entry := range r.entries {
+		if entry.userID == userID && entry.clientID == clientID && entry.active && entry.expiresAt.After(now) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *directLeaseRegistry) removeOwned(userID string, deviceID string, leaseID string) *directLease {
@@ -330,7 +374,11 @@ func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 	// keeps a read-only lease, and a user whose access is only a project or
 	// session share never reaches this handler with device access at all.
 	readOnly := !s.canAccessDevice(user, deviceID, resourceRoleOperator)
-	lease := &directLease{leaseID: "lease_" + leaseToken, userID: user.ID, deviceID: deviceID, readOnly: readOnly, tunnel: tunnel, expiresAt: expiresAt}
+	clientID := strings.TrimSpace(browserRequest.ClientID)
+	if clientID != "" && !validWebClientID(clientID) {
+		clientID = ""
+	}
+	lease := &directLease{leaseID: "lease_" + leaseToken, userID: user.ID, deviceID: deviceID, clientID: clientID, readOnly: readOnly, tunnel: tunnel, expiresAt: expiresAt}
 	if err := s.directLeases.reserve(lease, s.expireDirectLease); err != nil {
 		writeError(w, http.StatusTooManyRequests, "direct_saturated", "direct lease limit reached")
 		return
@@ -449,7 +497,7 @@ func (s *Server) handleDirectRenew(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "direct_disabled", "direct mode is disabled")
 		return
 	}
-	var request protocol.DirectRenewRequest
+	var request browserDirectRenewRequest
 	if err := readJSON(r, &request); err != nil || request.LeaseID == "" {
 		writeError(w, http.StatusBadRequest, "invalid_direct_renew", "invalid direct renew")
 		return
@@ -467,6 +515,13 @@ func (s *Server) handleDirectRenew(w http.ResponseWriter, r *http.Request) {
 	if !valid {
 		writeError(w, http.StatusNotFound, "direct_lease_not_found", "direct lease not found")
 		return
+	}
+	// 续约说明这个客户端还活着：刷新租约的客户端 id，并刷新它的活动时间。
+	if clientID := strings.TrimSpace(request.ClientID); validWebClientID(clientID) {
+		s.directLeases.setClientID(lease.leaseID, clientID)
+		if sessionToken, ok := s.authSessionTokenForRequest(r); ok {
+			s.recordWebClientActivity(user.ID, sessionToken, clientID)
+		}
 	}
 	body, _ := json.Marshal(protocol.DirectRenewRequest{LeaseID: lease.leaseID, ExpiresAt: expiresAt})
 	ctx, cancel := context.WithTimeout(r.Context(), directSignalingTimeout)

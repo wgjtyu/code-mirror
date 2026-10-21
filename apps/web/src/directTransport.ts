@@ -1,3 +1,4 @@
+import { clientID } from "./clientIdentity";
 export const DIRECT_VERSION = 1;
 export const DIRECT_LABEL = "code-mirror-direct-v1";
 export const DIRECT_HEADER_BYTES = 20;
@@ -333,7 +334,7 @@ class Transport {
       if (!this.isCurrent(generation)) return;
       const offerSdp = pc.localDescription?.sdp;
       if (!offerSdp) throw new DirectTransportUnavailableError();
-      const answer = await this.fetchJSON<DirectAnswer>(`/api/devices/${encodeURIComponent(this.deviceId)}/direct/offer`, { method: "POST", body: JSON.stringify({ offerSdp }) }, controller.signal);
+      const answer = await this.fetchJSON<DirectAnswer>(`/api/devices/${encodeURIComponent(this.deviceId)}/direct/offer`, { method: "POST", body: JSON.stringify({ offerSdp, clientId: clientID() }) }, controller.signal);
       if (!this.isCurrent(generation)) return;
       if (typeof answer.leaseId === "string" && answer.leaseId) this.leaseId = answer.leaseId;
       const expiry = Date.parse(answer.expiresAt);
@@ -424,7 +425,7 @@ class Transport {
     const leaseId = this.leaseId;
     if (!leaseId || this.state !== "ready") return;
     try {
-      const answer = await this.fetchJSON<DirectAnswer>(`/api/devices/${encodeURIComponent(this.deviceId)}/direct/renew`, { method: "POST", body: JSON.stringify({ leaseId }) }, undefined);
+      const answer = await this.fetchJSON<DirectAnswer>(`/api/devices/${encodeURIComponent(this.deviceId)}/direct/renew`, { method: "POST", body: JSON.stringify({ leaseId, clientId: clientID() }) }, undefined);
       if (this.leaseId !== leaseId) return;
       const expiry = Date.parse(answer.expiresAt);
       if (!Number.isFinite(expiry) || expiry <= Date.now()) throw new DirectTransportUnavailableError("invalid direct renewal");

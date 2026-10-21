@@ -1,4 +1,5 @@
 import { piEventsURL } from "./api";
+import { clientID } from "./clientIdentity";
 import { subscribeDirectEventStream } from "./directTransport";
 import { useWebStore } from "./store";
 
@@ -112,7 +113,7 @@ export function subscribePiSessionEvents(
 
   const startRelay = () => {
     if (closed || relay) return;
-    const next = new EventSource(piEventsURL(deviceId, sessionId, baseline?.relay), { withCredentials: true });
+    const next = new EventSource(piEventsURL(deviceId, sessionId, baseline?.relay, clientID()), { withCredentials: true });
     relay = next;
     next.addEventListener("connected", () => {
       if (closed || relay !== next) return;

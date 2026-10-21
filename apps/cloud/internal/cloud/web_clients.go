@@ -147,24 +147,78 @@ func (s *Server) lastConnectedClient(userID string) (string, string, bool) {
 	return clientID, lastSeenAt, true
 }
 
-// pushSuppressed 判断这次通知是否应当抑制推送（ADR-0117）。
+// pushSuppressed 判断这次通知是否应当抑制推送（ADR-0117、ADR-0118）。
 //
-// 抑制条件是「用户最后连接的客户端当前仍然在线」。没有客户端记录的账号
-// （例如尚未升级的旧客户端）沿用设备级判定，等客户端升级后再切换。
+// 抑制条件是「推送目标所属的客户端当前仍然在线」。推送目标是最后活动的
+// 订阅（ADR-0099），所以判定对象是接收方本身：别的客户端即使连着同一台
+// Pi 设备，也不影响这次推送。
+//
+// 目标订阅没有客户端归属时（尚未升级的旧客户端），沿用设备级判定。
 func (s *Server) pushSuppressed(userID string, deviceID string, liveLeaseIDs []string) bool {
 	if s == nil || userID == "" {
 		return false
 	}
-	clientID, lastSeenAt, found := s.lastConnectedClient(userID)
-	if !found {
+	target, found := s.lastActiveSubscription(userID)
+	if !found || target.ClientID == "" {
+		// 没有带客户端归属的订阅（尚未升级的旧客户端）：沿用设备级判定。
 		return s.piClientPresent(userID, deviceID, liveLeaseIDs)
+	}
+	return s.clientActive(userID, target.ClientID)
+}
+
+// clientActive 报告某个客户端当前是否在线（ADR-0118）。
+//
+// 客户端的在线状态由它的连接决定：账号级事件流、设备级事件流、直连租约。
+// 直连租约也是信号：页面可能只靠直连数据面活着，账号事件流已经断了。
+func (s *Server) clientActive(userID string, clientID string) bool {
+	if s == nil || userID == "" || clientID == "" {
+		return false
 	}
 	if s.webClients != nil && s.webClients.present(userID, clientID) {
 		return true
 	}
+	if s.directLeases != nil && s.directLeases.hasActiveForClient(userID, clientID) {
+		return true
+	}
 	// 连接计数兜底：浏览器被强杀时 Cloud 收不到断开事件，但心跳会停。
+	lastSeenAt, found := s.webClientLastSeen(userID, clientID)
+	if !found {
+		return false
+	}
 	if seen, err := time.Parse(time.RFC3339Nano, lastSeenAt); err == nil {
 		return time.Since(seen) <= webClientActiveWindow
 	}
 	return false
+}
+
+// lastActiveSubscription 返回用户最后活动的订阅：推送目标（ADR-0099）。
+func (s *Server) lastActiveSubscription(userID string) (pushSubscription, bool) {
+	if s == nil || s.pushDB == nil || userID == "" {
+		return pushSubscription{}, false
+	}
+	var subscription pushSubscription
+	err := s.pushDB.QueryRow(`SELECT id, user_id, auth_session_token, endpoint, endpoint_prefix, p256dh_key, auth_key, COALESCE(client_id, '')
+FROM web_push_subscriptions WHERE user_id = ? ORDER BY COALESCE(last_activity_at, updated_at) DESC, created_at DESC LIMIT 1`, userID).
+		Scan(&subscription.ID, &subscription.UserID, &subscription.AuthSessionID, &subscription.Endpoint, &subscription.EndpointPrefix,
+			&subscription.P256DHKey, &subscription.AuthKey, &subscription.ClientID)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			zap.L().Warn("push subscription lookup failed", zap.String("userID", userID), zap.Error(err))
+		}
+		return pushSubscription{}, false
+	}
+	return subscription, true
+}
+
+// webClientLastSeen 返回客户端的最近活动时间。
+func (s *Server) webClientLastSeen(userID string, clientID string) (string, bool) {
+	if s == nil || s.pushDB == nil || userID == "" || clientID == "" {
+		return "", false
+	}
+	var lastSeenAt string
+	err := s.pushDB.QueryRow("SELECT last_seen_at FROM web_clients WHERE user_id = ? AND id = ?", userID, clientID).Scan(&lastSeenAt)
+	if err != nil {
+		return "", false
+	}
+	return lastSeenAt, true
 }

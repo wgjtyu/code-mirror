@@ -1264,12 +1264,15 @@ export async function listPiChatHistory(deviceId: string, sessionId: string, opt
 
 export type PiRelayEventBaseline = { sessionId: string; messageId: string };
 
-export function piEventsURL(deviceId: string, sessionId: string, baseline?: PiRelayEventBaseline): string {
+export function piEventsURL(deviceId: string, sessionId: string, baseline?: PiRelayEventBaseline, clientID = ""): string {
   const params = new URLSearchParams({ sessionId });
   if (baseline) {
     params.set("baselineSessionId", baseline.sessionId);
     params.set("baselineMessageId", baseline.messageId);
   }
+  // 客户端 id 让 Cloud 把这条设备级事件流也算作该客户端的在场信号
+  // (ADR-0118)。
+  if (clientID) params.set("clientId", clientID);
   return `/api/devices/${encodeURIComponent(deviceId)}/coding-agent/events?${params.toString()}`;
 }
 

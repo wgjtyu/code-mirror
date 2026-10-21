@@ -26,6 +26,24 @@ func pushOutboxRows(t *testing.T, server *Server, userID string) int {
 	return count
 }
 
+// seedSubscriptionWithClient 造一条带客户端归属的订阅。
+func seedSubscriptionWithClient(t *testing.T, server *Server, user User, sessionToken string, endpoint string, p256dh string, auth string, clientID string) pushSubscription {
+	t.Helper()
+	request := validPushSubscriptionRequest()
+	request.Endpoint = endpoint
+	request.Keys.P256DH = p256dh
+	request.Keys.Auth = auth
+	request.ClientID = clientID
+	if err := server.upsertWebPushSubscription(user.ID, sessionToken, request); err != nil {
+		t.Fatalf("upsert subscription: %v", err)
+	}
+	var id string
+	if err := server.pushDB.QueryRow("SELECT id FROM web_push_subscriptions WHERE endpoint = ?", endpoint).Scan(&id); err != nil {
+		t.Fatalf("load subscription: %v", err)
+	}
+	return pushSubscription{ID: id, UserID: user.ID, AuthSessionID: sessionToken, Endpoint: endpoint, ClientID: clientID}
+}
+
 // ageWebClient 把客户端的最近活动时间改到过去，模拟心跳停止。
 func ageWebClient(t *testing.T, server *Server, userID string, clientID string) {
 	t.Helper()
@@ -98,50 +116,79 @@ func TestWebClientConnectionAndActivityRecords(t *testing.T) {
 	}
 }
 
-func TestPushSuppressedUsesLastConnectedClient(t *testing.T) {
+func TestPushSuppressedUsesTargetSubscriptionClient(t *testing.T) {
 	server, cookie, admin := webClientTestServer(t)
-	server.recordWebClientConnection(admin.ID, cookie.Value, "client_1")
+	seedSubscriptionWithClient(t, server, admin, cookie.Value, "https://push.example.com/sub/phone", "p256dh-phone", "auth-phone", "client_phone")
+	server.recordWebClientConnection(admin.ID, cookie.Value, "client_phone")
 
-	// 客户端有连接 → 抑制。
-	server.webClients.add(admin.ID, "client_1")
+	// 目标客户端有连接 → 抑制。
+	server.webClients.add(admin.ID, "client_phone")
 	if !server.pushSuppressed(admin.ID, "dev_1", nil) {
-		t.Fatal("a connected client must suppress the push")
+		t.Fatal("a connected target client must suppress the push")
 	}
 
 	// 连接断开但心跳还新鲜 → 宽限窗口内仍然抑制。
-	server.webClients.remove(admin.ID, "client_1")
+	server.webClients.remove(admin.ID, "client_phone")
 	if !server.pushSuppressed(admin.ID, "dev_1", nil) {
 		t.Fatal("a fresh activity must keep the push suppressed inside the grace window")
 	}
 
 	// 心跳停摆 → 不抑制。
-	ageWebClient(t, server, admin.ID, "client_1")
+	ageWebClient(t, server, admin.ID, "client_phone")
 	if server.pushSuppressed(admin.ID, "dev_1", nil) {
-		t.Fatal("a stale client must not suppress the push")
+		t.Fatal("a stale target client must not suppress the push")
 	}
 }
 
-func TestPushSuppressedIgnoresOtherClientConnections(t *testing.T) {
+func TestPushSuppressedIgnoresUnrelatedClient(t *testing.T) {
 	server, cookie, admin := webClientTestServer(t)
-	// 最后连接的客户端是手机，已经离线。
+	seedSubscriptionWithClient(t, server, admin, cookie.Value, "https://push.example.com/sub/phone", "p256dh-phone", "auth-phone", "client_phone")
 	server.recordWebClientConnection(admin.ID, cookie.Value, "client_phone")
 	ageWebClient(t, server, admin.ID, "client_phone")
-	// 桌面浏览器连着这台 Pi 设备，但它不是最后连接的客户端。
+
+	// 桌面客户端连着这台 Pi 设备，但它不是推送目标。
+	server.webClients.add(admin.ID, "client_desktop")
+	defer server.webClients.remove(admin.ID, "client_desktop")
 	server.piNotifyPresence.add(admin.ID, "dev_1")
 	defer server.piNotifyPresence.remove(admin.ID, "dev_1")
 
 	if server.pushSuppressed(admin.ID, "dev_1", nil) {
-		t.Fatal("another client connected to the same device must not suppress the push")
+		t.Fatal("an unrelated client must not suppress the push to the target")
+	}
+}
+
+func TestPushSuppressedCountsDirectLeaseAsPresence(t *testing.T) {
+	server, cookie, admin := webClientTestServer(t)
+	seedSubscriptionWithClient(t, server, admin, cookie.Value, "https://push.example.com/sub/phone", "p256dh-phone", "auth-phone", "client_phone")
+	server.recordWebClientConnection(admin.ID, cookie.Value, "client_phone")
+	ageWebClient(t, server, admin.ID, "client_phone")
+
+	// 页面只靠直连数据面活着：账号事件流断了，但租约还在。
+	lease := &directLease{leaseID: "lease_1", userID: admin.ID, deviceID: "dev_1", clientID: "client_phone", active: true, expiresAt: time.Now().Add(time.Hour)}
+	if err := server.directLeases.reserve(lease, func(*directLease) {}); err != nil {
+		t.Fatal(err)
+	}
+	if !server.pushSuppressed(admin.ID, "dev_1", nil) {
+		t.Fatal("an active direct lease must count as presence")
+	}
+}
+
+func TestPushSuppressedWithoutSubscriptionDoesNotSuppress(t *testing.T) {
+	server, _, admin := webClientTestServer(t)
+	// 没有订阅就没有推送目标，不抑制。
+	if server.pushSuppressed(admin.ID, "dev_1", nil) {
+		t.Fatal("without a target subscription the push must not be suppressed")
 	}
 }
 
 func TestPushSuppressedFallsBackToDevicePresence(t *testing.T) {
-	server, _, admin := webClientTestServer(t)
-	// 没有客户端记录（客户端尚未升级）→ 沿用设备级判定。
+	server, cookie, admin := webClientTestServer(t)
+	// 目标订阅没有客户端归属（客户端尚未升级）→ 沿用设备级判定。
+	seedSubscriptionWithClient(t, server, admin, cookie.Value, "https://push.example.com/sub/legacy", "p256dh-legacy", "auth-legacy", "")
 	server.piNotifyPresence.add(admin.ID, "dev_1")
 	defer server.piNotifyPresence.remove(admin.ID, "dev_1")
 	if !server.pushSuppressed(admin.ID, "dev_1", nil) {
-		t.Fatal("without client records the device presence must decide")
+		t.Fatal("a legacy subscription must fall back to the device presence")
 	}
 }
 
@@ -149,11 +196,10 @@ func TestPiNotifyApprovalPushesWhenLastClientOffline(t *testing.T) {
 	server, cookie, admin := webClientTestServer(t)
 	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
 	session := insertPiEventSession(t, server, device, admin.ID, "/native/project", "native_1")
-	seedSubscriptionWithKeys(t, server, admin, cookie.Value, "https://push.example.com/sub/phone", "p256dh-phone", "auth-phone")
-
-	// 桌面浏览器连着这台设备（设备级在场），手机是最后连接的客户端但已离线。
+	// 桌面浏览器连着这台设备（设备级在场），手机是推送目标但已离线。
 	server.piNotifyPresence.add(admin.ID, device.ID)
 	defer server.piNotifyPresence.remove(admin.ID, device.ID)
+	seedSubscriptionWithClient(t, server, admin, cookie.Value, "https://push.example.com/sub/phone", "p256dh-phone", "auth-phone", "client_phone")
 	server.recordWebClientConnection(admin.ID, cookie.Value, "client_phone")
 	ageWebClient(t, server, admin.ID, "client_phone")
 

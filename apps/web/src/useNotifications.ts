@@ -249,8 +249,10 @@ function piCompletionNotificationTitle(subject: string) {
     // notifications. Query the actual PushManager state (not the async hook
     // status) so the page does not also surface the same event during startup
     // reconciliation.
-    // Pi 完成通知在用户在场时不会入队 Web Push（ADR-0109），因此无论提示
-    // 来自直连事件还是 Cloud 历史，都允许页面自己显示原生通知。
+    // Pi 完成通知允许页面自己显示原生通知（ADR-0109）。它可能同时由 Cloud 的
+    // Web Push 送达（ADR-0118）：客户端在后台时 Cloud 会入队推送，页面自己
+    // 也收到同一条事件。两个生产者用同一个 tag，系统会把它们合并成一条
+    // 通知，而不是各弹一次。
     const directPiCompletion = item.sourceKey?.startsWith("task:pi-notify:") ?? false;
     const cloudPushHandled = !item.directDelivery && !directPiCompletion && !!item.sourceKey
       && (item.sourceKey.startsWith("task:") || item.sourceKey.startsWith("pi:"));
@@ -260,7 +262,7 @@ function piCompletionNotificationTitle(subject: string) {
       showNativeNotification(item, { tag: item.sourceKey, renotify: false });
       return;
     }
-    showNativeNotification(item, {});
+    showNativeNotification(item, item.sourceKey ? { tag: item.sourceKey, renotify: false } : {});
   }
 
   return {

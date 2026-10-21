@@ -42,6 +42,15 @@ func (s *Server) handleDevicePiEvents(w http.ResponseWriter, r *http.Request) {
 	// presence 登记（ADR-0099）：连接打开期间该用户在此设备上算「在看」。
 	s.piPresenceAdd(user.ID, deviceID)
 	defer s.piPresenceRemove(user.ID, deviceID)
+	// 客户端在场登记（ADR-0118）：设备级事件流也是客户端的一个通道，页面
+	// 可能只靠它活着。
+	if clientID := strings.TrimSpace(r.URL.Query().Get("clientId")); validWebClientID(clientID) {
+		s.webClients.add(user.ID, clientID)
+		defer s.webClients.remove(user.ID, clientID)
+		if sessionToken, ok := s.authSessionTokenForRequest(r); ok {
+			s.recordWebClientConnection(user.ID, sessionToken, clientID)
+		}
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming_unavailable", "streaming is not supported")
