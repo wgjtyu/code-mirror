@@ -121,13 +121,14 @@ type Server struct {
 	directCloseQueue      chan directCloseJob
 	// piNotify 支撑 ADR-0099：presence 登记表与提示发起者记录。
 	piNotifyPresence     *piPresenceRegistry
+	webClients           *webClientRegistry
 	piPromptActors       *piPromptActorStore
 	pushDB               *sql.DB
 	pushDispatcher       *pushDispatcher
 	serverChan           *serverChanStore
 	serverChanDispatcher *serverChanDispatcher
-	deviceLifecycleMu sync.Mutex
-	deviceLocks       *deviceLockRegistry
+	deviceLifecycleMu    sync.Mutex
+	deviceLocks          *deviceLockRegistry
 	// piCatalogMu 保护 piCatalog。快照让项目目录直接从设备推送结果组装，
 	// 不再逐次经隧道读取设备（ADR-0113）。
 	piCatalogMu sync.RWMutex
@@ -207,6 +208,7 @@ func newServer(config Config, directCloseWorkers int) *Server {
 		directSettings:        newDirectSettingsStore(db),
 		directCloseQueue:      make(chan directCloseJob, directGlobalLeaseCap),
 		piNotifyPresence:      newPiPresenceRegistry(),
+		webClients:            newWebClientRegistry(),
 		piPromptActors:        newPiPromptActorStore(),
 		pushDB:                db,
 		serverChan:            newServerChanStore(db),
@@ -275,6 +277,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/admin/users/{id}/push-subscriptions", s.requireAdmin(s.handleAdminListUserPushSubscriptions))
 	s.mux.HandleFunc("GET /api/admin/users/{id}/sessions", s.requireAdmin(s.handleAdminListUserSessions))
 	s.mux.HandleFunc("GET /api/admin/users/{id}/devices", s.requireAdmin(s.handleAdminListUserDevices))
+	s.mux.HandleFunc("GET /api/admin/users/{id}/clients", s.requireAdmin(s.handleAdminListUserClients))
 	s.mux.HandleFunc("GET /api/admin/registration/settings", s.requireAdmin(s.handleAdminRegistrationSettings))
 	s.mux.HandleFunc("PATCH /api/admin/registration/settings", s.requireAdmin(s.handleAdminUpdateRegistrationSettings))
 	s.mux.HandleFunc("GET /api/admin/direct/settings", s.requireAdmin(s.handleAdminDirectSettings))

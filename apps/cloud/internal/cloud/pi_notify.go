@@ -231,7 +231,7 @@ func (s *Server) handlePiNotifyCompleted(deviceID string, event protocol.PiNotif
 	}
 	// 在场只抑制推送，不抑制历史（ADR-0109）。Web 端通过直连事件自行提示，
 	// 这里仍写行，保证其他客户端与稍后打开的通知中心能看到记录。
-	present := s.piClientPresent(userID, deviceID, event.LiveLeaseIDs)
+	present := s.pushSuppressed(userID, deviceID, event.LiveLeaseIDs)
 	meta, _ := s.piSessionByID(canonicalID)
 	projectPath := ""
 	if meta != nil && meta.ProjectID != "" {
@@ -298,7 +298,9 @@ func (s *Server) notifyPiApprovalToAbsentUsers(deviceID string, meta *piSessionR
 		if !s.canAccessPiSession(user, meta, resourceRoleViewer) {
 			continue
 		}
-		if s.piClientPresent(userID, deviceID, liveLeaseIDs) {
+		// 存在性按「用户最后连接的客户端」判定（ADR-0117）：其他客户端即使
+		// 连着同一台 Pi 设备，也不影响这次推送。
+		if s.pushSuppressed(userID, deviceID, liveLeaseIDs) {
 			continue
 		}
 		s.createPiApprovalNotification(userID, deviceID, meta, approvalID)
@@ -340,29 +342,35 @@ func (s *Server) ensureNotificationPushEnqueued(userID string, notification Noti
 	}
 	tx, err := s.pushDB.Begin()
 	if err != nil {
+		zap.L().Warn("push enqueue could not begin", zap.String("userID", userID), zap.Error(err))
 		return
 	}
 	defer tx.Rollback()
 	var enqueued int
 	if err := tx.QueryRow(`SELECT (SELECT COUNT(1) FROM push_outbox WHERE notification_id = ?) + (SELECT COUNT(1) FROM serverchan_push_outbox WHERE notification_id = ?)`, notification.ID, notification.ID).Scan(&enqueued); err != nil {
+		zap.L().Warn("push enqueue could not read the outbox", zap.String("userID", userID), zap.Error(err))
 		return
 	}
 	if enqueued > 0 {
 		return
 	}
 	if _, err := enqueueServerChanTx(tx, userID, notification); err != nil {
+		zap.L().Warn("push enqueue could not snapshot the ServerChan row", zap.String("userID", userID), zap.Error(err))
 		return
 	}
 	if lastDevice {
 		if _, err := enqueueLastDeviceOutboxTx(tx, userID, notification); err != nil {
+			zap.L().Warn("push enqueue could not snapshot the last used device", zap.String("userID", userID), zap.Error(err))
 			return
 		}
 	} else if isInteractionNotificationSourceKey(notification.SourceKey) {
 		if _, err := enqueueInteractionOutboxTx(tx, userID, notification); err != nil {
+			zap.L().Warn("push enqueue could not snapshot the interaction rows", zap.String("userID", userID), zap.Error(err))
 			return
 		}
 	}
 	if err := tx.Commit(); err != nil {
+		zap.L().Warn("push enqueue could not commit", zap.String("userID", userID), zap.Error(err))
 		return
 	}
 	s.wakeServerChanDispatcher()
@@ -397,6 +405,10 @@ func (s *Server) sweepPendingPiApprovals(userID, deviceID string) {
 			continue
 		}
 		for _, approval := range approvals {
+			// 补扫的判定与事件时一致：最后连接的客户端仍然在线就不推。
+			if s.pushSuppressed(userID, deviceID, nil) {
+				continue
+			}
 			s.createPiApprovalNotification(userID, deviceID, session, approval.ID)
 		}
 	}

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWebStore } from "./store";
 import { useWebPush } from "./useWebPush";
 import { urlBase64ToUint8Array } from "./webPush";
+import { clientID as clientIdentity } from "./clientIdentity";
 
 const { getPushConfig, upsertPushSubscription, deletePushSubscription, reportPushActivity, logFrontend } = vi.hoisted(() => ({
   getPushConfig: vi.fn(),
@@ -168,8 +169,67 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
       endpoint: "https://push.example.test/sub/1",
       expirationTime: null,
       keys: { p256dh: "p", auth: "a" },
-    });
+    }, expect.any(String));
     expect(result.current.subscriptionEndpoint).toBe("https://push.example.test/sub/1");
+  });
+
+  it("sends the browser client id with the subscription and the activity ack", async () => {
+    installBrowserGlobals();
+    getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+    upsertPushSubscription.mockResolvedValue({ ok: true });
+    reportPushActivity.mockResolvedValue({ ok: true });
+
+    const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+    await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+
+    const clientID = clientIdentity();
+    expect(clientID).not.toBe("");
+    expect(upsertPushSubscription).toHaveBeenCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/1" }), clientID);
+    await waitFor(() => expect(reportPushActivity).toHaveBeenCalled());
+    expect(reportPushActivity).toHaveBeenCalledWith("https://push.example.test/sub/1", expect.objectContaining({ clientID }));
+  });
+
+  it("reports activity on the heartbeat while the page is visible", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+
+      renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalled());
+      const before = reportPushActivity.mock.calls.length;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(reportPushActivity.mock.calls.length).toBeGreaterThan(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not report activity on the heartbeat while the page is hidden", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+      setVisibility("hidden");
+
+      renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(upsertPushSubscription).toHaveBeenCalled());
+      const before = reportPushActivity.mock.calls.length;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(reportPushActivity.mock.calls.length).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("subscribes, upserts the server subscription, and reports subscribed state", async () => {
@@ -382,7 +442,7 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
       endpoint: "https://push.example.test/sub/2",
       expirationTime: null,
       keys: { p256dh: "p2", auth: "a2" },
-    });
+    }, expect.any(String));
     expect(result.current.subscriptionEndpoint).toBe("https://push.example.test/sub/2");
   });
 
@@ -421,7 +481,7 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
       endpoint: "https://push.example.test/sub/2",
       expirationTime: null,
       keys: { p256dh: "p2", auth: "a2" },
-    });
+    }, expect.any(String));
     expect(result.current.status.state).toBe("subscribed");
   });
 
@@ -448,7 +508,7 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
       endpoint: "https://push.example.test/sub/2",
       expirationTime: null,
       keys: { p256dh: "p2", auth: "a2" },
-    });
+    }, expect.any(String));
     expect(result.current.subscriptionEndpoint).toBe("https://push.example.test/sub/2");
   });
 
@@ -486,7 +546,7 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
       endpoint: "https://push.example.test/sub/2",
       expirationTime: null,
       keys: { p256dh: "p2", auth: "a2" },
-    });
+    }, expect.any(String));
     expect(result.current.status.state).toBe("subscribed");
   });
 
@@ -508,7 +568,7 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
       endpoint: "https://push.example.test/sub/1",
       expirationTime: null,
       keys: { p256dh: "p", auth: "a" },
-    });
+    }, expect.any(String));
     expect(result.current.subscriptionEndpoint).toBe("https://push.example.test/sub/1");
   });
 
@@ -735,7 +795,7 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
       await act(async () => {
         await result.current.reconcile();
       });
-      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }));
+      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }), expect.any(String));
 
       await act(async () => {
         first.resolve({ ok: true });
@@ -870,7 +930,7 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
       await act(async () => {
         await result.current.reconcile();
       });
-      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }));
+      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }), expect.any(String));
 
       // A later visible trigger must not acknowledge the failed replacement.
       window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
@@ -977,7 +1037,7 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
       await act(async () => {
         await result.current.reconcile();
       });
-      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }));
+      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }), expect.any(String));
 
       // The in-flight A ACK then fails, retaining A as pending against the B binding.
       await act(async () => {
@@ -1014,7 +1074,7 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
       await act(async () => {
         await result.current.reconcile();
       });
-      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }));
+      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }), expect.any(String));
       await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(2));
       expectAck("https://push.example.test/sub/2");
 
@@ -1057,7 +1117,7 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
       await act(async () => {
         await result.current.reconcile();
       });
-      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }));
+      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }), expect.any(String));
       expect(reportPushActivity).toHaveBeenCalledTimes(1);
 
       // A rejects with a non-AbortError after the replace.
@@ -1092,7 +1152,7 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
       const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
       // A's mount upsert is in flight and nothing is bound yet.
       await waitFor(() => expect(upsertPushSubscription).toHaveBeenCalledTimes(1));
-      expect(upsertPushSubscription).toHaveBeenCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/1" }));
+      expect(upsertPushSubscription).toHaveBeenCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/1" }), expect.any(String));
       expect(reportPushActivity).not.toHaveBeenCalled();
 
       // B replaces A while A's upsert is still pending; B's upsert stays in flight.
@@ -1101,7 +1161,7 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
         void result.current.reconcile();
       });
       await waitFor(() => expect(upsertPushSubscription).toHaveBeenCalledTimes(2));
-      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }));
+      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }), expect.any(String));
 
       // Visible triggers while both upserts are pending must never ACK A.
       window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
@@ -1143,7 +1203,7 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
         subscribePromise = result.current.subscribe();
       });
       await waitFor(() => expect(upsertPushSubscription).toHaveBeenCalledTimes(1));
-      expect(upsertPushSubscription).toHaveBeenCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/1" }));
+      expect(upsertPushSubscription).toHaveBeenCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/1" }), expect.any(String));
       expect(reportPushActivity).not.toHaveBeenCalled();
 
       // Disable while the subscribe upsert is in flight clears the candidate.

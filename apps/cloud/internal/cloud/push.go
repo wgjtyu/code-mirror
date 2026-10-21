@@ -614,6 +614,12 @@ func (s *Server) runPushRetention() {
 	// by the expiry sweep) and deployments where VAPID delivery was disabled
 	// after rows were enqueued.
 	s.boundedPushDelete("id", "DELETE FROM push_outbox WHERE state = ? AND created_at <= ?", string(pushOutboxPending), now.Add(-pushPendingRetention).Format(time.RFC3339Nano))
+	// Client rows (ADR-0117): a client whose auth session is gone can never
+	// report again, and a client that has not been seen for a long time is
+	// gone for good (the browser cleared its site data and got a new id).
+	// Removing them keeps the "last connected client" lookup meaningful.
+	s.boundedPushDelete("rowid", "DELETE FROM web_clients WHERE auth_session_token NOT IN (SELECT token FROM auth_sessions)")
+	s.boundedPushDelete("rowid", "DELETE FROM web_clients WHERE last_seen_at <= ?", now.Add(-webClientRetention).Format(time.RFC3339Nano))
 	// Expired auth sessions: their subscriptions, outbox rows, and watches can
 	// never deliver again and are removed together with the session row.
 	s.boundedPushDelete("id", "DELETE FROM push_outbox WHERE auth_session_token IN (SELECT token FROM auth_sessions WHERE expires_at <= ?)", nowText)
@@ -984,6 +990,9 @@ type pushSubscriptionRequest struct {
 	Endpoint       string               `json:"endpoint"`
 	ExpirationTime *int64               `json:"expirationTime"`
 	Keys           pushSubscriptionKeys `json:"keys"`
+	// ClientID 标识注册这次订阅的浏览器客户端（ADR-0117）。它是推送判定
+	// 把「最后活动的订阅」和「最后连接的客户端」对上的依据。
+	ClientID string `json:"clientId"`
 }
 
 type pushSubscriptionDeleteRequest struct {
@@ -996,6 +1005,9 @@ type pushSubscriptionDeleteRequest struct {
 // endpoint can record its last-activity timestamp.
 type pushSubscriptionActivityRequest struct {
 	Endpoint string `json:"endpoint"`
+	// ClientID 标识上报活动的浏览器客户端（ADR-0117）。它刷新该客户端的
+	// 最近活动时间，也用于兜底连接计数泄漏。
+	ClientID string `json:"clientId"`
 }
 
 type pushSubscriptionResponse struct {
@@ -1133,6 +1145,10 @@ func validatePushSubscriptionRequest(request pushSubscriptionRequest) error {
 	}
 	p256dh := strings.TrimSpace(request.Keys.P256DH)
 	auth := strings.TrimSpace(request.Keys.Auth)
+	// 客户端 id 是可选的：尚未升级的客户端不发送它，Cloud 仍按旧规则工作。
+	if clientID := strings.TrimSpace(request.ClientID); clientID != "" && !validWebClientID(clientID) {
+		return errors.New("clientId is invalid")
+	}
 	if p256dh == "" || auth == "" {
 		return errors.New("p256dh and auth keys are required")
 	}
@@ -1299,6 +1315,12 @@ func (s *Server) handlePushSubscriptionActivity(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
+	// 客户端 id 可选：尚未升级的客户端不发送它。
+	clientID := strings.TrimSpace(request.ClientID)
+	if clientID != "" && !validWebClientID(clientID) {
+		writeError(w, http.StatusBadRequest, "invalid_push_subscription", "clientId is invalid")
+		return
+	}
 	if err := s.acknowledgeWebPushActivity(user.ID, sessionToken, endpoint); err != nil {
 		zap.L().Error("could not acknowledge push activity",
 			zap.String("userID", user.ID),
@@ -1306,6 +1328,11 @@ func (s *Server) handlePushSubscriptionActivity(w http.ResponseWriter, r *http.R
 			zap.Error(err))
 		writeError(w, http.StatusServiceUnavailable, "push_subscription_unavailable", "could not acknowledge push activity")
 		return
+	}
+	// 活动同时刷新客户端的最近活动时间（ADR-0117）。连接计数无法覆盖的
+	// 断开场景由这个时间兜底。
+	if clientID != "" {
+		s.recordWebClientActivity(user.ID, sessionToken, clientID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1362,6 +1389,9 @@ func (s *Server) upsertWebPushSubscription(userID string, sessionToken string, r
 	endpointPrefix := pushEndpointPrefix(endpoint)
 	p256dh := strings.TrimSpace(request.Keys.P256DH)
 	auth := strings.TrimSpace(request.Keys.Auth)
+	// 客户端 id 标识注册这次订阅的浏览器（ADR-0117）。空值表示客户端尚未
+	// 升级，订阅不记录归属，推送判定沿用旧规则。
+	clientID := strings.TrimSpace(request.ClientID)
 	// Reassociation of an existing endpoint must be serialized against in-flight
 	// delivery of that subscription, so the update and its outbox cancellation
 	// cannot race a send that already claimed the subscription. A lock-discovery
@@ -1373,7 +1403,7 @@ func (s *Server) upsertWebPushSubscription(userID string, sessionToken string, r
 	// The rows this registration replaces need the same treatment: their
 	// pending payloads are encrypted to the retired endpoint, and their
 	// delivery locks keep an in-flight send from racing the removal.
-	supersededIDs, err := s.supersededSubscriptionIDs(userID, sessionToken, p256dh, auth)
+	supersededIDs, err := s.supersededSubscriptionIDs(userID, sessionToken, clientID, p256dh, auth)
 	if err != nil {
 		return err
 	}
@@ -1407,9 +1437,9 @@ func (s *Server) upsertWebPushSubscription(userID string, sessionToken string, r
 			expiration.Int64 = *request.ExpirationTime
 			expiration.Valid = true
 		}
-		if _, err := tx.Exec(`INSERT INTO web_push_subscriptions (id, user_id, auth_session_token, endpoint, endpoint_prefix, p256dh_key, auth_key, expiration_time, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		if _, err := tx.Exec(`INSERT INTO web_push_subscriptions (id, user_id, auth_session_token, endpoint, endpoint_prefix, p256dh_key, auth_key, client_id, expiration_time, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			subscriptionID, userID, sessionToken, endpoint, endpointPrefix,
-			p256dh, auth,
+			p256dh, auth, nullableText(clientID),
 			expiration, now, now); err != nil {
 			return err
 		}
@@ -1430,9 +1460,9 @@ func (s *Server) upsertWebPushSubscription(userID string, sessionToken string, r
 				return err
 			}
 		}
-		if _, err := tx.Exec(`UPDATE web_push_subscriptions SET user_id = ?, auth_session_token = ?, endpoint_prefix = ?, p256dh_key = ?, auth_key = ?, expiration_time = ?, updated_at = ? WHERE id = ?`,
+		if _, err := tx.Exec(`UPDATE web_push_subscriptions SET user_id = ?, auth_session_token = ?, endpoint_prefix = ?, p256dh_key = ?, auth_key = ?, client_id = COALESCE(?, client_id), expiration_time = ?, updated_at = ? WHERE id = ?`,
 			userID, sessionToken, endpointPrefix,
-			p256dh, auth,
+			p256dh, auth, nullableText(clientID),
 			nullableInt64(request.ExpirationTime), now, existingID); err != nil {
 			return err
 		}
@@ -1451,6 +1481,15 @@ func (s *Server) upsertWebPushSubscription(userID string, sessionToken string, r
 		return err
 	}
 	return tx.Commit()
+}
+
+// nullableText 把空字符串变成 SQL NULL。客户端 id 为空表示客户端尚未升级，
+// 不应覆盖已有的归属。
+func nullableText(value string) sql.NullString {
+	if value == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: value, Valid: true}
 }
 
 func nullableInt64(value *int64) sql.NullInt64 {
@@ -1651,15 +1690,24 @@ func (s *Server) subscriptionIDsForSession(sessionToken string) ([]string, error
 // subscription, and the client key pair that identifies the browser's push
 // registration. A row is superseded when it shares either identity with the
 // row being written.
-func (s *Server) supersededSubscriptionIDs(userID string, sessionToken string, p256dh string, auth string) ([]string, error) {
+func (s *Server) supersededSubscriptionIDs(userID string, sessionToken string, clientID string, p256dh string, auth string) ([]string, error) {
 	if s == nil || s.pushDB == nil {
 		return nil, errors.New("push store unavailable")
 	}
 	if userID == "" {
 		return nil, nil
 	}
-	rows, err := s.pushDB.Query(`SELECT id FROM web_push_subscriptions
-WHERE user_id = ? AND (auth_session_token = ? OR (p256dh_key = ? AND auth_key = ?))`, userID, sessionToken, p256dh, auth)
+	query := `SELECT id FROM web_push_subscriptions
+WHERE user_id = ? AND (auth_session_token = ? OR (p256dh_key = ? AND auth_key = ?))`
+	args := []any{userID, sessionToken, p256dh, auth}
+	if clientID != "" {
+		// 客户端 id 是设备身份的一部分（ADR-0117）：同一浏览器的重新注册
+		// 取代自己的旧订阅。
+		query = `SELECT id FROM web_push_subscriptions
+WHERE user_id = ? AND (auth_session_token = ? OR client_id = ? OR (p256dh_key = ? AND auth_key = ?))`
+		args = []any{userID, sessionToken, clientID, p256dh, auth}
+	}
+	rows, err := s.pushDB.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

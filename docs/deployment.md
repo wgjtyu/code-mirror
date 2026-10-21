@@ -234,7 +234,7 @@ After deployment, confirm the summary line reports idle Web Push enabled and Clo
 
 ### Native push delivery
 
-Native pushes are not capped per subscription. Every eligible notification is enqueued for every subscription of the account, and the only throttle is connection-based presence: while a Web client of the account is connected, Cloud enqueues no push (ADR-0099, ADR-0102). A push-service `2xx` is only acceptance, never proof that the device displayed or opened the notification. A foreground activity acknowledgement records the subscription's last-activity timestamp, which last-device targeting uses; it no longer resets a counter or cancels queued pushes.
+Native pushes are not capped per subscription. The only throttle is connection-based presence: Cloud suppresses the push while the account's last connected browser client is still online (ADR-0099, ADR-0102, ADR-0117). The client is the browser installation that last opened a connection; other clients on the same Pi device do not suppress the push. A push-service `2xx` is only acceptance, never proof that the device displayed or opened the notification. A foreground activity acknowledgement records the subscription's last-activity timestamp, which last-device targeting uses, and refreshes the client's liveness; it no longer resets a counter or cancels queued pushes. The admin console lists each client's last connection and last activity.
 
 The durable Cloud notification history remains authoritative and is available even when a device misses a native notification; the visible client reconciles it through the HTTP snapshot plus SSE invalidation stream, not over WSS. See ADR-0102 for the removal of the former unopened-push budget.
 

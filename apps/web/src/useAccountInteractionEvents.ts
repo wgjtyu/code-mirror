@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { interactionEventsURL, isPiProjectWorkspaceKey, listPiApprovals, piProjectIdFromWorkspaceKey } from "./api";
+import { clientID } from "./clientIdentity";
 import { interactionCompositeKeyForItem, parseInteractionCompositeKey } from "./interactionIdentity";
 import { logPiApprovalDiagnostic } from "./piApprovalDiagnostics";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
@@ -55,7 +56,7 @@ export function useAccountInteractionEvents({
     useEffect(() => {
         if (auth !== "authenticated" || !currentUserId) return;
         const trustedUserId = currentUserId;
-        const source = new EventSource(interactionEventsURL(), { withCredentials: true });
+        const source = new EventSource(interactionEventsURL(clientID()), { withCredentials: true });
         const refs = new Map<string, InteractionSource>();
         const refreshes = new Map<string, Promise<boolean>>();
         const refreshControllers = new Map<string, AbortController>();

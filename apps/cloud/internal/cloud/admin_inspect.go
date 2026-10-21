@@ -41,6 +41,15 @@ type AdminPushSubscription struct {
 	UpdatedAt          string  `json:"updatedAt"`
 }
 
+// AdminWebClient 描述一个浏览器客户端的可见明细（ADR-0117）。
+type AdminWebClient struct {
+	ID                 string `json:"id"`
+	SessionFingerprint string `json:"sessionFingerprint"`
+	LastConnectedAt    string `json:"lastConnectedAt"`
+	LastSeenAt         string `json:"lastSeenAt"`
+	CreatedAt          string `json:"createdAt"`
+}
+
 // AdminAuthSession 描述一条登录会话的可见明细。
 type AdminAuthSession struct {
 	Fingerprint       string   `json:"fingerprint"`
@@ -91,6 +100,45 @@ func (s *Server) handleAdminListUserSessions(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
+}
+
+// handleAdminListUserClients 返回某个用户的浏览器客户端（ADR-0117）。客户端
+// id 是随机值，只用于存在性判定；登录令牌只返回指纹。
+func (s *Server) handleAdminListUserClients(w http.ResponseWriter, r *http.Request) {
+	userID := r.PathValue("id")
+	if !s.adminUserExists(userID) {
+		writeError(w, http.StatusNotFound, "user_not_found", "user not found")
+		return
+	}
+	clients, err := s.adminListWebClients(userID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "clients_list_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"clients": clients})
+}
+
+// adminListWebClients 读取用户的客户端行，按最近连接时间排序。
+func (s *Server) adminListWebClients(userID string) ([]AdminWebClient, error) {
+	if s == nil || s.pushDB == nil {
+		return []AdminWebClient{}, nil
+	}
+	rows, err := s.pushDB.Query(`SELECT id, auth_session_token, last_connected_at, last_seen_at, created_at FROM web_clients WHERE user_id = ? ORDER BY last_connected_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	clients := make([]AdminWebClient, 0)
+	for rows.Next() {
+		var client AdminWebClient
+		var sessionToken string
+		if err := rows.Scan(&client.ID, &sessionToken, &client.LastConnectedAt, &client.LastSeenAt, &client.CreatedAt); err != nil {
+			return nil, err
+		}
+		client.SessionFingerprint = adminFingerprint(sessionToken)
+		clients = append(clients, client)
+	}
+	return clients, rows.Err()
 }
 
 // handleAdminListUserDevices 返回某个用户拥有或被授权访问的终端。

@@ -1,5 +1,6 @@
 import { type RefObject, useCallback, useEffect, useRef } from "react";
 import { type CloudNotification, type CreateCloudNotification, clearNotifications, createNotification as createCloudNotification, deleteNotification, listNotifications, markNotificationsRead as markCloudNotificationsRead, notificationEventsURL } from "./api";
+import { clientID } from "./clientIdentity";
 import { type CurrentUser } from "./api";
 import { isInboxInteractionNotification } from "./notificationDisplay";
 import { type NotificationHistoryItem, useWebStore } from "./store";
@@ -209,7 +210,7 @@ export function useCloudNotifications({ currentUser, presentRef }: { currentUser
         return;
       }
       bootstrapped = true;
-      events = new EventSource(notificationEventsURL(), { withCredentials: true });
+      events = new EventSource(notificationEventsURL(clientID()), { withCredentials: true });
       events.addEventListener("revision", (event) => {
         try {
           const nextRevision = Number(JSON.parse((event as MessageEvent<string>).data).revision);

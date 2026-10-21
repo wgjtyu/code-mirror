@@ -387,12 +387,19 @@ export function clearNotifications(throughRevision: number) {
   return request<{ revision: number; changed: boolean }>(`/api/notifications?${new URLSearchParams({ throughRevision: String(throughRevision) })}`, { method: "DELETE" });
 }
 
-export function notificationEventsURL() {
-  return "/api/notifications/events";
+// 事件流 URL 带上客户端 id（ADR-0117）。Cloud 用它登记「这个客户端在线」，
+// 并在断开时撤销登记。
+export function notificationEventsURL(clientID = "") {
+  return withClientID("/api/notifications/events", clientID);
 }
 
-export function interactionEventsURL() {
-  return "/api/interactions/events";
+export function interactionEventsURL(clientID = "") {
+  return withClientID("/api/interactions/events", clientID);
+}
+
+function withClientID(path: string, clientID: string) {
+  if (!clientID) return path;
+  return `${path}?${new URLSearchParams({ clientId: clientID }).toString()}`;
 }
 
 export type PushConfig = {
@@ -415,10 +422,10 @@ export function getPushConfig(options: RequestSignalOptions = {}) {
   return request<PushConfig>("/api/push/config", { signal: options.signal });
 }
 
-export function upsertPushSubscription(payload: PushSubscriptionInput) {
+export function upsertPushSubscription(payload: PushSubscriptionInput, clientID = "") {
   return request<{ ok: true }>("/api/push/subscriptions", {
     method: "PUT",
-    body: JSON.stringify(payload),
+    body: JSON.stringify(clientID ? { ...payload, clientId: clientID } : payload),
   });
 }
 
@@ -429,10 +436,12 @@ export function deletePushSubscription(endpoint: string) {
   });
 }
 
-export function reportPushActivity(endpoint: string, options: RequestSignalOptions = {}) {
+export function reportPushActivity(endpoint: string, options: RequestSignalOptions & { clientID?: string } = {}) {
+  const body: { endpoint: string; clientId?: string } = { endpoint };
+  if (options.clientID) body.clientId = options.clientID;
   return request<{ ok: true }>("/api/push/subscriptions/activity", {
     method: "POST",
-    body: JSON.stringify({ endpoint }),
+    body: JSON.stringify(body),
     signal: options.signal,
   });
 }
@@ -547,6 +556,20 @@ export type AdminUserDevice = {
 export async function listAdminUserPushSubscriptions(userId: string) {
   return request<{ subscriptions: AdminPushSubscription[] }>(
     `/api/admin/users/${encodeURIComponent(userId)}/push-subscriptions`,
+  );
+}
+
+export type AdminWebClient = {
+  id: string;
+  sessionFingerprint: string;
+  lastConnectedAt: string;
+  lastSeenAt: string;
+  createdAt: string;
+};
+
+export async function listAdminUserClients(userId: string) {
+  return request<{ clients: AdminWebClient[] }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/clients`,
   );
 }
 

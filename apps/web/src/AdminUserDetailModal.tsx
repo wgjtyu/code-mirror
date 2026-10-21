@@ -17,6 +17,8 @@ import {
   AdminPushSubscription,
   AdminUser,
   AdminUserDevice,
+  AdminWebClient,
+  listAdminUserClients,
   listAdminUserDevices,
   listAdminUserPushSubscriptions,
   listAdminUserSessions,
@@ -34,6 +36,7 @@ export function AdminUserDetailModal({
   onClose: () => void;
 }) {
   const [subscriptions, setSubscriptions] = useState<AdminPushSubscription[]>([]);
+  const [clients, setClients] = useState<AdminWebClient[]>([]);
   const [sessions, setSessions] = useState<AdminAuthSession[]>([]);
   const [devices, setDevices] = useState<AdminUserDevice[]>([]);
   const [loading, setLoading] = useState(false);
@@ -44,14 +47,16 @@ export function AdminUserDetailModal({
     setError("");
     try {
       // 三份明细互相独立，所以一起请求，任意一个失败都会显示错误。
-      const [subscriptionData, sessionData, deviceData] = await Promise.all([
+      const [subscriptionData, sessionData, deviceData, clientData] = await Promise.all([
         listAdminUserPushSubscriptions(userID),
         listAdminUserSessions(userID),
         listAdminUserDevices(userID),
+        listAdminUserClients(userID),
       ]);
       setSubscriptions(subscriptionData.subscriptions ?? []);
       setSessions(sessionData.sessions ?? []);
       setDevices(deviceData.devices ?? []);
+      setClients(clientData.clients ?? []);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -64,6 +69,7 @@ export function AdminUserDetailModal({
     setSubscriptions([]);
     setSessions([]);
     setDevices([]);
+    setClients([]);
     void load(user.id);
   }, [opened, user, load]);
 
@@ -89,6 +95,7 @@ export function AdminUserDetailModal({
             <Tabs.Tab value="subscriptions">推送订阅 ({subscriptions.length})</Tabs.Tab>
             <Tabs.Tab value="sessions">登录会话 ({sessions.length})</Tabs.Tab>
             <Tabs.Tab value="devices">终端 ({devices.length})</Tabs.Tab>
+            <Tabs.Tab value="clients">客户端 ({clients.length})</Tabs.Tab>
           </Tabs.List>
 
           <Tabs.Panel value="subscriptions" pt="md">
@@ -184,6 +191,43 @@ export function AdminUserDetailModal({
                         <div className="empty-state compact">
                           <strong>没有登录会话</strong>
                           <span>该用户当前没有活跃的登录会话。</span>
+                        </div>
+                      </Table.Td>
+                    </Table.Tr>
+                  )}
+                </Table.Tbody>
+              </Table>
+            </ScrollArea>
+          </Tabs.Panel>
+
+          <Tabs.Panel value="clients" pt="md">
+            <ScrollArea>
+              <Table verticalSpacing="sm" highlightOnHover miw={760}>
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>客户端 ID</Table.Th>
+                    <Table.Th>会话指纹</Table.Th>
+                    <Table.Th>最近连接</Table.Th>
+                    <Table.Th>最近活动</Table.Th>
+                    <Table.Th>创建时间</Table.Th>
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {clients.map((entry) => (
+                    <Table.Tr key={entry.id}>
+                      <Table.Td><Code className="wrap-code">{entry.id}</Code></Table.Td>
+                      <Table.Td><Code className="wrap-code">{entry.sessionFingerprint}</Code></Table.Td>
+                      <Table.Td><Text size="sm" c="dimmed">{formatDateTime(entry.lastConnectedAt)}</Text></Table.Td>
+                      <Table.Td><Text size="sm" c="dimmed">{formatDateTime(entry.lastSeenAt)}</Text></Table.Td>
+                      <Table.Td><Text size="sm" c="dimmed">{formatDateTime(entry.createdAt)}</Text></Table.Td>
+                    </Table.Tr>
+                  ))}
+                  {clients.length === 0 && !loading && (
+                    <Table.Tr>
+                      <Table.Td colSpan={5}>
+                        <div className="empty-state compact">
+                          <strong>没有客户端记录</strong>
+                          <span>该用户还没有上报过浏览器客户端。</span>
                         </div>
                       </Table.Td>
                     </Table.Tr>

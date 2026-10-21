@@ -73,6 +73,19 @@ function stubDetailFetch(overrides: Record<string, unknown> = {}) {
         ],
       });
     }
+    if (url.endsWith("/clients")) {
+      return jsonResponse({
+        clients: [
+          {
+            id: "client_phone",
+            sessionFingerprint: "9876543210ff",
+            lastConnectedAt: "2026-01-02T03:04:05Z",
+            lastSeenAt: "2026-01-02T03:05:05Z",
+            createdAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+      });
+    }
     const key = Object.keys(overrides).find((candidate) => url.endsWith(candidate));
     if (key) return jsonResponse(overrides[key]);
     return jsonResponse({});
@@ -94,14 +107,15 @@ afterEach(() => {
 });
 
 describe("AdminUserDetailModal", () => {
-  it("loads the three detail lists for the user", async () => {
+  it("loads the detail lists for the user", async () => {
     const requested = stubDetailFetch();
     renderDetail();
 
-    await waitFor(() => expect(requested).toHaveLength(3));
+    await waitFor(() => expect(requested).toHaveLength(4));
     expect(requested).toContain("/api/admin/users/usr_alice/push-subscriptions");
     expect(requested).toContain("/api/admin/users/usr_alice/sessions");
     expect(requested).toContain("/api/admin/users/usr_alice/devices");
+    expect(requested).toContain("/api/admin/users/usr_alice/clients");
 
     // 推送订阅表格显示端点前缀、指纹和状态。
     expect(await screen.findByText("https://push.example.co…")).toBeTruthy();

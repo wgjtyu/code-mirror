@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PushConfig, deletePushSubscription, getPushConfig, logFrontend, reportPushActivity, upsertPushSubscription } from "./api";
+import { clientID } from "./clientIdentity";
 import {
   WEB_PUSH_MESSAGE_EVENT,
   WEB_PUSH_SERVICE_WORKER_URL,
@@ -31,6 +32,9 @@ export type WebPushStatus = {
   reason?: "ios-requires-installed" | "browser-unsupported" | "cloud-disabled" | "permission-denied" | "permission-default";
   subscriptionEndpoint?: string;
 };
+
+// PUSH_ACTIVITY_HEARTBEAT_MS 是可见页面上报活动的心跳间隔。
+const PUSH_ACTIVITY_HEARTBEAT_MS = 60_000;
 
 type WebNotificationPermission = NotificationPermission | "unsupported";
 
@@ -128,7 +132,7 @@ export function useWebPush({
     activityAbortRef.current = controller;
     let failed = false;
     try {
-      await reportPushActivity(pending.endpoint, { signal: controller.signal });
+      await reportPushActivity(pending.endpoint, { signal: controller.signal, clientID: clientID() });
     } catch (error) {
       if (!isAbortError(error)) failed = true;
     }
@@ -212,6 +216,13 @@ export function useWebPush({
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.addEventListener("message", handlePushMessage);
     }
+    // 活动心跳（ADR-0117）。页面可见时定期上报，让 Cloud 知道这个客户端
+    // 还活着：连接计数无法覆盖浏览器被强杀的场景，Cloud 用这个时间兜底。
+    // 页面切到后台时 requestActivity 不会发请求，心跳自然停摆。
+    const heartbeat = window.setInterval(() => {
+      if (!isPageVisible()) return;
+      requestActivity();
+    }, PUSH_ACTIVITY_HEARTBEAT_MS);
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("pageshow", handlePageshow);
@@ -219,6 +230,7 @@ export function useWebPush({
       if ("serviceWorker" in navigator) {
         navigator.serviceWorker.removeEventListener("message", handlePushMessage);
       }
+      window.clearInterval(heartbeat);
     };
     function handleOnline() {
       void reconcileState();
@@ -289,7 +301,7 @@ export function useWebPush({
         setStatus({ state: "subscribed", subscriptionEndpoint: record.endpoint });
         const bind = bindUpsertedEndpoint(record);
         try {
-          await upsertPushSubscription(record);
+          await upsertPushSubscription(record, clientID());
           bind();
         } catch (error) {
           if (!isAbortError(error)) {
@@ -389,7 +401,7 @@ export function useWebPush({
       }
       setSubscriptionEndpoint(record.endpoint);
       const bind = bindUpsertedEndpoint(record);
-      await upsertPushSubscription(record);
+      await upsertPushSubscription(record, clientID());
       bind();
       setStatus({ state: "subscribed", subscriptionEndpoint: record.endpoint });
     } catch (error) {

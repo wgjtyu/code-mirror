@@ -146,6 +146,19 @@ func (s *Server) handleAccountInteractionEvents(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	// 客户端身份（ADR-0117）。客户端 id 由浏览器生成，同一浏览器的所有标签页
+	// 共用。账号级事件流是「客户端是否在线」的来源：iOS 的 PWA 切后台会被
+	// 系统挂起，连接断开，客户端随之判为离线。
+	clientID := strings.TrimSpace(r.URL.Query().Get("clientId"))
+	if validWebClientID(clientID) {
+		s.webClients.add(user.ID, clientID)
+		defer s.webClients.remove(user.ID, clientID)
+		sessionToken, ok := s.authSessionTokenForRequest(r)
+		if ok {
+			s.recordWebClientConnection(user.ID, sessionToken, clientID)
+		}
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
