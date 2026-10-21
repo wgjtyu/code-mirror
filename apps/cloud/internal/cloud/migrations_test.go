@@ -203,6 +203,99 @@ func TestOpenCloudDBWaitsForConcurrentWriter(t *testing.T) {
 	}
 }
 
+// TestOpenCloudDBReadThenWriteTransactionWaitsForWriter 验证先读后写的事务会在
+// BEGIN 阶段等待写锁，而不是在写入时立即返回 SQLITE_BUSY。
+func TestOpenCloudDBReadThenWriteTransactionWaitsForWriter(t *testing.T) {
+	db, err := openCloudDB(filepath.Join(t.TempDir(), "code-mirror.db"))
+	if err != nil {
+		t.Fatalf("open cloud db: %v", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(2)
+	db.SetMaxIdleConns(2)
+
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE tx_probe (id INTEGER PRIMARY KEY, value TEXT)`); err != nil {
+		t.Fatalf("create probe table: %v", err)
+	}
+
+	holder, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin holder transaction: %v", err)
+	}
+	if _, err := holder.ExecContext(ctx, `INSERT INTO tx_probe (value) VALUES ('holder')`); err != nil {
+		t.Fatalf("insert holder row: %v", err)
+	}
+	released := make(chan struct{})
+	go func() {
+		// 给读后写事务留出进入等待的时间，再释放写锁。
+		time.Sleep(200 * time.Millisecond)
+		_ = holder.Commit()
+		close(released)
+	}()
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin read-then-write transaction: %v", err)
+	}
+	defer tx.Rollback()
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tx_probe`).Scan(&count); err != nil {
+		t.Fatalf("read probe table: %v", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tx_probe (value) VALUES ('reader')`); err != nil {
+		t.Fatalf("read-then-write transaction failed instead of waiting: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit read-then-write transaction: %v", err)
+	}
+	<-released
+}
+
+// TestOpenCloudDBReadOnlyTransactionStaysDeferred 验证只读事务不会因为
+// _txlock=immediate 而等待其他写事务。
+func TestOpenCloudDBReadOnlyTransactionStaysDeferred(t *testing.T) {
+	db, err := openCloudDB(filepath.Join(t.TempDir(), "code-mirror.db"))
+	if err != nil {
+		t.Fatalf("open cloud db: %v", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(2)
+	db.SetMaxIdleConns(2)
+
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE read_probe (id INTEGER PRIMARY KEY, value TEXT)`); err != nil {
+		t.Fatalf("create probe table: %v", err)
+	}
+
+	holder, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin holder transaction: %v", err)
+	}
+	if _, err := holder.ExecContext(ctx, `INSERT INTO read_probe (value) VALUES ('holder')`); err != nil {
+		t.Fatalf("insert holder row: %v", err)
+	}
+
+	start := time.Now()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("begin read-only transaction: %v", err)
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM read_probe`).Scan(&count); err != nil {
+		t.Fatalf("read probe table: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit read-only transaction: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 150*time.Millisecond {
+		t.Fatalf("read-only transaction waited for the writer: %v", elapsed)
+	}
+	if err := holder.Commit(); err != nil {
+		t.Fatalf("commit holder transaction: %v", err)
+	}
+}
+
 func openTestCloudDB(t *testing.T) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "code-mirror.db"))

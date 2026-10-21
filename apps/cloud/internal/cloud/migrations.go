@@ -51,15 +51,20 @@ func openCloudDB(dbPath string) (*sql.DB, error) {
 // cloudSQLiteBusyTimeoutMS 是单条连接等待写锁的最长时间。
 const cloudSQLiteBusyTimeoutMS = 5000
 
-// cloudSQLiteDSN 把 busy_timeout 放进 DSN。PRAGMA 是连接级设置，只在打开
-// 数据库时执行一次只会影响连接池里的那一条连接；连接池后续新建的连接仍为 0，
-// 并发写入会立刻返回 SQLITE_BUSY。DSN 参数由驱动在每次建立连接时应用。
+// cloudSQLiteDSN 把 busy_timeout 和写事务锁模式放进 DSN。PRAGMA 是连接级
+// 设置，只在打开数据库时执行一次只会影响连接池里的那一条连接；连接池后续
+// 新建的连接仍为 0，并发写入会立刻返回 SQLITE_BUSY。DSN 参数由驱动在每次
+// 建立连接时应用。
+// _txlock=immediate 让写事务在 BEGIN 时获取写锁。默认的 deferred 事务如果
+// 先读后写，遇到其他写事务会立即返回 SQLITE_BUSY，busy_timeout 不会生效。
 func cloudSQLiteDSN(dbPath string) string {
 	separator := "?"
 	if strings.Contains(dbPath, "?") {
 		separator = "&"
 	}
-	return dbPath + separator + "_pragma=busy_timeout(" + strconv.Itoa(cloudSQLiteBusyTimeoutMS) + ")"
+	return dbPath + separator +
+		"_pragma=busy_timeout(" + strconv.Itoa(cloudSQLiteBusyTimeoutMS) + ")" +
+		"&_txlock=immediate"
 }
 
 func configureCloudDB(db *sql.DB) error {

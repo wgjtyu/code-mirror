@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -55,7 +56,8 @@ func (s *resourceStore) listSessionPreferences(userID string, deviceID string, p
 	if s == nil || s.db == nil {
 		return response, errors.New("session preferences require database")
 	}
-	tx, err := s.db.Begin()
+	// 只读事务保持 deferred，避免占用写锁；_txlock=immediate 只作用于写事务。
+	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return response, err
 	}
