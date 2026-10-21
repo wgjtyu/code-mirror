@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AdminPage } from "./AdminPage";
 import { AuthProvider } from "./auth";
+import type { AdminUser } from "./api";
 
 type DirectSettingsBody = { stunUrls: string[]; defaultStunUrls: string[]; maxStunUrls: number };
 
@@ -14,7 +15,7 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 // stubAdminFetch 只实现 AdminPage 会调用的后台接口，避免引入其它页面的测试夹具。
-function stubAdminFetch(initialDirect: DirectSettingsBody) {
+function stubAdminFetch(initialDirect: DirectSettingsBody, users: AdminUser[] = []) {
   let direct = initialDirect;
   const patched: string[][] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -23,7 +24,10 @@ function stubAdminFetch(initialDirect: DirectSettingsBody) {
     if (url.endsWith("/api/me")) {
       return jsonResponse({ id: "usr_admin", username: "admin", role: "admin", disabled: false, emailVerified: true });
     }
-    if (url.endsWith("/api/admin/users")) return jsonResponse({ users: [] });
+    if (url.endsWith("/api/admin/users")) return jsonResponse({ users });
+    if (url.endsWith("/push-subscriptions")) return jsonResponse({ subscriptions: [] });
+    if (url.endsWith("/sessions")) return jsonResponse({ sessions: [] });
+    if (url.endsWith("/devices")) return jsonResponse({ devices: [] });
     if (url.endsWith("/api/admin/registration/settings")) return jsonResponse({ enabled: false, requireInvite: false });
     if (url.endsWith("/api/admin/invites")) return jsonResponse({ invites: [] });
     if (url.endsWith("/api/admin/direct/settings")) {
@@ -110,5 +114,30 @@ describe("AdminPage direct STUN settings", () => {
     expect(patched[0]).toEqual(["stun:stun.default.test:3478"]);
     const inputs = screen.getAllByPlaceholderText("stun:stun.example.com:3478");
     expect((inputs[0] as HTMLInputElement).value).toBe("stun:stun.default.test:3478");
+  });
+});
+
+describe("AdminPage user detail", () => {
+  it("opens the subscription and terminal detail for a user", async () => {
+    const member: AdminUser = {
+      id: "usr_alice",
+      username: "alice",
+      email: "",
+      role: "member",
+      disabled: false,
+      emailVerified: true,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    stubAdminFetch(defaultSettings, [member]);
+    renderAdmin();
+
+    await screen.findAllByText("alice");
+    // 桌面表格和移动卡片各有一个入口，这里点第一个。
+    await userEvent.click((await screen.findAllByRole("button", { name: "明细" }))[0]);
+
+    expect(await screen.findByRole("tab", { name: /推送订阅/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /登录会话/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /终端/ })).toBeTruthy();
   });
 });

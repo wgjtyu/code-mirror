@@ -507,6 +507,61 @@ export async function enableAdminUser(userId: string) {
   });
 }
 
+// AdminPushSubscription 描述后台展示的一条推送订阅。推送端点只返回前缀，
+// 会话令牌只返回指纹，明细里不包含完整凭据。
+export type AdminPushSubscription = {
+  id: string;
+  endpointPrefix: string;
+  keyFingerprint: string;
+  sessionFingerprint: string;
+  expirationTime: number | null;
+  expired: boolean;
+  sessionValid: boolean;
+  pendingOutbox: number;
+  lastActivityAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+// AdminAuthSession 描述后台展示的一条登录会话。令牌只返回指纹。
+export type AdminAuthSession = {
+  fingerprint: string;
+  createdAt: string;
+  expiresAt: string;
+  expired: boolean;
+  subscriptionIds: string[];
+  subscriptionCount: number;
+};
+
+// AdminUserDevice 描述后台展示的一台终端。
+export type AdminUserDevice = {
+  id: string;
+  name: string;
+  accessRole: string;
+  revoked: boolean;
+  online: boolean;
+  createdAt: string;
+  lastActivityAt: string | null;
+};
+
+export async function listAdminUserPushSubscriptions(userId: string) {
+  return request<{ subscriptions: AdminPushSubscription[] }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/push-subscriptions`,
+  );
+}
+
+export async function listAdminUserSessions(userId: string) {
+  return request<{ sessions: AdminAuthSession[] }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/sessions`,
+  );
+}
+
+export async function listAdminUserDevices(userId: string) {
+  return request<{ devices: AdminUserDevice[] }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/devices`,
+  );
+}
+
 export async function getAdminRegistrationSettings() {
   return request<RegistrationSettings>("/api/admin/registration/settings");
 }

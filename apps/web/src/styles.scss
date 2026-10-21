@@ -3537,7 +3537,7 @@ button.tool-card-summary:hover {
 
 .admin-user-actions.full {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .admin-user-actions.full .mantine-Button-root {

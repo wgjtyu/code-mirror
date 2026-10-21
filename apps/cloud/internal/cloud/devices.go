@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 )
@@ -62,6 +63,49 @@ func (s *deviceStore) list(user User, sharedDeviceRoles map[string]string) []Dev
 		devices = append(devices, public)
 	}
 	return devices
+}
+
+// listForAdmin 返回用户拥有或被授权访问的终端。后台管理页按用户查看终端，
+// 所以这里不按调用者的角色过滤，只按归属和授权过滤。
+func (s *deviceStore) listForAdmin(userID string, sharedDeviceRoles map[string]string) []Device {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	devices := make([]Device, 0)
+	for _, device := range s.devices {
+		accessRole := adminDeviceAccessRole(userID, device, sharedDeviceRoles[device.ID])
+		if accessRole == "" {
+			continue
+		}
+		public := publicDevice(device)
+		public.AccessRole = accessRole
+		devices = append(devices, public)
+	}
+	sort.Slice(devices, func(i, j int) bool {
+		if devices[i].CreatedAt.Equal(devices[j].CreatedAt) {
+			return devices[i].ID < devices[j].ID
+		}
+		return devices[i].CreatedAt.Before(devices[j].CreatedAt)
+	})
+	return devices
+}
+
+// adminDeviceAccessRole 判断用户与终端的关系。拥有者返回 owner，被授权的
+// 终端返回授权角色，无关终端返回空字符串。
+func adminDeviceAccessRole(userID string, device *Device, grantRole string) string {
+	if device == nil {
+		return ""
+	}
+	if device.OwnerUserID == "" {
+		return "owner"
+	}
+	if userID != "" && device.OwnerUserID == userID {
+		return "owner"
+	}
+	if grantRole == resourceRoleOperator || grantRole == resourceRoleViewer {
+		return grantRole
+	}
+	return ""
 }
 
 func (s *deviceStore) create(ownerUserID string, name string) (*Device, string, error) {

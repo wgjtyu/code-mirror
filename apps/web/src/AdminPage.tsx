@@ -46,6 +46,7 @@ import {
   updateAdminUser,
 } from "./api";
 import { useAuth } from "./auth";
+import { AdminUserDetailModal } from "./AdminUserDetailModal";
 
 type UserRole = AdminUser["role"];
 
@@ -79,6 +80,7 @@ export function AdminPage() {
   const [editRole, setEditRole] = useState<UserRole>("member");
   const [editError, setEditError] = useState("");
   const [disableTarget, setDisableTarget] = useState<AdminUser | null>(null);
+  const [detailTarget, setDetailTarget] = useState<AdminUser | null>(null);
   const [newInviteNote, setNewInviteNote] = useState("");
   const [newInviteMaxUses, setNewInviteMaxUses] = useState<number | string>(1);
   const [newInviteExpiresAt, setNewInviteExpiresAt] = useState("");
@@ -385,6 +387,8 @@ export function AdminPage() {
         </Stack>
       </Modal>
 
+      <AdminUserDetailModal user={detailTarget} opened={Boolean(detailTarget)} onClose={() => setDetailTarget(null)} />
+
       <Modal opened={Boolean(createdInviteCode)} onClose={() => setCreatedInviteCode("")} title="Invite code created" centered closeButtonProps={{ "aria-label": "Close invite code dialog" }}>
         <Stack gap="md">
           <Alert color="blue" title="Copy this code now">The full invite code is only shown once.</Alert>
@@ -497,7 +501,7 @@ export function AdminPage() {
                           <Table.Td><Badge color={user.role === "admin" ? "blue" : "gray"} variant="light">{user.role}</Badge></Table.Td>
                           <Table.Td><Badge color={user.disabled ? "red" : "green"} variant="light">{user.disabled ? "disabled" : "active"}</Badge></Table.Td>
                           <Table.Td><Text size="sm" c="dimmed">{formatDate(user.createdAt)}</Text></Table.Td>
-                          <Table.Td><UserActions user={user} activeUserId={activeUserId} onEdit={openEditUser} onReset={openResetPassword} onDisable={requestDisableUser} onSetEnabled={setUserEnabled} /></Table.Td>
+                          <Table.Td><UserActions user={user} activeUserId={activeUserId} onEdit={openEditUser} onReset={openResetPassword} onDisable={requestDisableUser} onSetEnabled={setUserEnabled} onShowDetail={() => setDetailTarget(user)} /></Table.Td>
                         </Table.Tr>
                       ))}
                       {users.length === 0 && !loadingUsers && (
@@ -530,7 +534,7 @@ export function AdminPage() {
                         </Group>
                       </Group>
                       <Text size="sm" c="dimmed">Created {formatDate(user.createdAt)}</Text>
-                      <UserActions user={user} activeUserId={activeUserId} onEdit={openEditUser} onReset={openResetPassword} onDisable={requestDisableUser} onSetEnabled={setUserEnabled} fullWidth />
+                      <UserActions user={user} activeUserId={activeUserId} onEdit={openEditUser} onReset={openResetPassword} onDisable={requestDisableUser} onSetEnabled={setUserEnabled} onShowDetail={() => setDetailTarget(user)} fullWidth />
                     </Stack>
                   </Card>
                 ))}
@@ -710,6 +714,7 @@ function UserActions({
   onReset,
   onDisable,
   onSetEnabled,
+  onShowDetail,
   fullWidth = false,
 }: {
   user: AdminUser;
@@ -718,6 +723,7 @@ function UserActions({
   onReset: (user: AdminUser) => void;
   onDisable: (user: AdminUser) => void;
   onSetEnabled: (user: AdminUser, enabled: boolean) => void;
+  onShowDetail: (user: AdminUser) => void;
   fullWidth?: boolean;
 }) {
   return (
@@ -729,6 +735,7 @@ function UserActions({
       ) : (
         <Button size="xs" color="orange" variant="light" onClick={() => onDisable(user)} loading={activeUserId === user.id}>Disable</Button>
       )}
+      <Button size="xs" variant="subtle" onClick={() => onShowDetail(user)}>明细</Button>
     </Group>
   );
 }
