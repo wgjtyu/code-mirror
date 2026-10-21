@@ -184,18 +184,41 @@ export function InboxInteractionPage() {
   }
 
   return (
-    <StandalonePage title="Approval request" onBack={leaveAfterLater} backDisabled={busy}>
+    <StandalonePage title="Permission request" onBack={leaveAfterLater} backDisabled={busy}>
       <Stack gap="md" className="inbox-interaction-page" data-testid="inbox-interaction-page">
         <InboxSingleInteraction
           piApproval={piApproval}
           approvingPiApprovalAction={inboxProps.approvingPiApprovalAction}
+          projectResources={inboxProps.projectResources}
           sessionProjectIndex={inboxProps.sessionProjectIndex}
           sessionTitles={inboxProps.sessionTitles}
           onRespondPiApproval={inboxProps.onRespondPiApproval}
           readOnly={!canOperate}
         />
-        <Group justify="flex-end">
-          <Button variant="subtle" onClick={leaveAfterLater} disabled={busy}>Later</Button>
+        <Group gap="xs" className="inbox-interaction-page-actions" justify="space-between">
+          <Button
+            color="blue"
+            variant="light"
+            size="md"
+            data-testid="inbox-interaction-later-button"
+            onClick={leaveAfterLater}
+            disabled={busy}
+          >
+            Later
+          </Button>
+          <Button
+            color="blue"
+            variant="subtle"
+            size="md"
+            onClick={() => {
+              if (busy) return;
+              if (activeKey) later(activeKey);
+              navigate(inboxPath);
+            }}
+            disabled={busy}
+          >
+            Open Inbox
+          </Button>
         </Group>
       </Stack>
     </StandalonePage>

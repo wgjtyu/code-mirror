@@ -1833,6 +1833,7 @@ export function App() {
     inboxHistory: inboxHistory.filter(
       (entry) => entry.item.deviceId === selectedDeviceId,
     ),
+    projectResources,
     approvingPiApprovalAction,
     sessionProjectIndex,
     sessionTitles: sessionTitleIndex,
@@ -1932,6 +1933,7 @@ export function App() {
                 <InboxInteractionModal
                   interaction={active}
                   approvingPiApprovalAction={approvingPiApprovalAction}
+                  projectResources={projectResources}
                   sessionProjectIndex={sessionProjectIndex}
                   sessionTitles={sessionTitleIndex}
                   pendingQueueCount={inboxPresentation.next.length}
