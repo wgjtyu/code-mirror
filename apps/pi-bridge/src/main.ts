@@ -408,8 +408,11 @@ interface PendingToolRequest {
 
 type FixedToolErrorCode = 'invalid_tool_input' | 'approval_expired' | 'approval_rejected' | 'tool_timed_out' | 'tool_broker_unavailable' | 'tool_broker_busy' | 'tool_canceled' | 'tool_failed' | 'tool_broker_shutdown'
 
-function fixedToolError(code: FixedToolErrorCode): Error {
-  return new Error(code)
+function fixedToolError(code: FixedToolErrorCode, output = ''): Error {
+  // 失败结果可以携带已脱敏的工具输出。模型必须同时看到错误码和输出，
+  // 否则非零退出、超时等情况只剩一个无法诊断的错误码。
+  const detail = output.trim()
+  return new Error(detail ? `${code}\n\n${detail}` : code)
 }
 
 export class ToolBroker {
@@ -475,7 +478,11 @@ export class ToolBroker {
     const record = asRecord(value)
     const id = typeof record?.id === 'string' ? record.id : ''
     const pending = id ? this.pending.get(id) : undefined
-    if (!record || !hasExactKeys(record, record.ok === true ? ['type', 'id', 'ok', ...(record.output === undefined ? [] : ['output'])] : ['type', 'id', 'ok', ...(record.error === undefined ? [] : ['error'])])) {
+    // 失败帧也允许 output：Agent 会返回失败前的部分输出与退出状态。
+    const expectedKeys = record?.ok === true
+      ? ['type', 'id', 'ok', ...(record?.output === undefined ? [] : ['output'])]
+      : ['type', 'id', 'ok', ...(record?.error === undefined ? [] : ['error']), ...(record?.output === undefined ? [] : ['output'])]
+    if (!record || !hasExactKeys(record, expectedKeys)) {
       if (pending) this.rejectMalformed(id, pending)
       return 'malformed'
     }
@@ -487,7 +494,7 @@ export class ToolBroker {
       && typeof record.ok === 'boolean'
       && validOutput
       && validError
-      && (record.ok ? record.error === undefined : record.output === undefined)
+      && (record.ok ? record.error === undefined : true)
     if (!validShape) {
       if (pending) this.rejectMalformed(id, pending)
       return 'malformed'
@@ -498,7 +505,8 @@ export class ToolBroker {
     if (record.ok) pending.resolve((record.output as string | undefined) ?? '')
     else {
         const code = typeof record.error === 'string' && SAFE_BROKER_RESULT_ERROR_CODES.has(record.error) ? record.error as FixedToolErrorCode : 'tool_failed'
-        pending.reject(fixedToolError(code))
+        const output = typeof record.output === 'string' ? record.output : ''
+        pending.reject(fixedToolError(code, output))
     }
     return 'settled'
   }

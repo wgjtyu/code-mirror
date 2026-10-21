@@ -1719,6 +1719,43 @@ func boundedPiText(value string) string {
 	return value
 }
 
+// piShellExitError 表示 shell 已正常启动，但以非零状态结束。
+// 输出仍需返回给调用方，错误类型只用于区分普通启动失败。
+type piShellExitError struct {
+	status string
+}
+
+func (e *piShellExitError) Error() string {
+	return e.status
+}
+
+// withPiShellStatus 把退出状态追加到输出末尾，并为状态文本预留空间，
+// 保证结果不超过桥接层允许的 32 KiB 上限。
+func withPiShellStatus(output, status string) string {
+	suffix := "\n\n" + status
+	limit := piToolOutputLimit - len(suffix)
+	if limit < 0 {
+		limit = 0
+	}
+	if len(output) > limit {
+		output = output[:limit]
+		for len(output) > 0 && !utf8.ValidString(output) {
+			output = output[:len(output)-1]
+		}
+	}
+	return output + suffix
+}
+
+func piShellExitStatus(state *os.ProcessState) string {
+	if state == nil {
+		return "Command exited"
+	}
+	if code := state.ExitCode(); code >= 0 {
+		return fmt.Sprintf("Command exited with code %d", code)
+	}
+	return "Command terminated by signal"
+}
+
 func executePiShell(ctx context.Context, cwd, command string, timeoutMS *int) (string, error) {
 	timeout := piToolShellDefaultTimeout
 	if timeoutMS != nil {
@@ -1739,10 +1776,21 @@ func executePiShell(ctx context.Context, cwd, command string, timeoutMS *int) (s
 	go func() { done <- cmd.Wait() }()
 	select {
 	case err := <-done:
+		if err == nil {
+			return output.String(), nil
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			status := piShellExitStatus(exitErr.ProcessState)
+			return withPiShellStatus(output.String(), status), &piShellExitError{status: status}
+		}
 		return output.String(), err
 	case <-commandCtx.Done():
 		killPiToolProcess(cmd)
 		<-done
+		if errors.Is(commandCtx.Err(), context.DeadlineExceeded) {
+			return withPiShellStatus(output.String(), fmt.Sprintf("Command timed out after %s", timeout)), commandCtx.Err()
+		}
 		return output.String(), commandCtx.Err()
 	}
 }

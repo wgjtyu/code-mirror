@@ -282,6 +282,23 @@ test('broker preserves allowlisted result errors and folds unknown codes', async
     broker.shutdown()
 })
 
+test('broker keeps failure output with the error code', async () => {
+    const frames: Array<Record<string, unknown>> = []
+    const broker = new ToolBroker((frame) => { frames.push(frame) })
+    const pending = broker.request('bash', { command: 'false' }, { sessionId: 'pi_session' }, '/work/proj')
+    assert.equal(broker.handleResult({ type: 'tool_result', id: frames.at(-1)!.id, ok: false, error: 'tool_failed', output: 'partial-out\n\nCommand exited with code 3' }), 'settled')
+    await assert.rejects(pending, /^Error: tool_failed\n\npartial-out\n\nCommand exited with code 3$/)
+
+    const timedOut = broker.request('bash', { command: 'sleep 5' }, { sessionId: 'pi_session' }, '/work/proj')
+    assert.equal(broker.handleResult({ type: 'tool_result', id: frames.at(-1)!.id, ok: false, error: 'tool_timed_out', output: 'before-timeout' }), 'settled')
+    await assert.rejects(timedOut, /^Error: tool_timed_out\n\nbefore-timeout$/)
+
+    const malformed = broker.request('bash', { command: 'false' }, { sessionId: 'pi_session' }, '/work/proj')
+    assert.equal(broker.handleResult({ type: 'tool_result', id: frames.at(-1)!.id, ok: false, error: 'tool_failed', output: 'x', extra: true }), 'malformed')
+    await assert.rejects(malformed, /^Error: tool_failed$/)
+    broker.shutdown()
+})
+
 test('broker bounds pending requests and clears malformed results and shutdown', async () => {
   const frames: Array<Record<string, unknown>> = []
   const broker = new ToolBroker((frame) => { frames.push(frame) })

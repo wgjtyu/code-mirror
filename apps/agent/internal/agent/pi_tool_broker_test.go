@@ -791,6 +791,48 @@ func TestPiToolBrokerShellTimeoutClassification(t *testing.T) {
 	}
 }
 
+func TestPiToolBrokerShellExitKeepsOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell assertion is POSIX-specific")
+	}
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_exit", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "printf 'partial-out'; exit 3"}})
+	approval := waitPiApproval(t, rt)
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+		t.Fatal(err)
+	}
+	result := nextPiToolResult(t, sink)
+	if result.OK || result.Error != "tool_failed" {
+		t.Fatalf("exit result = %#v", result)
+	}
+	// 非零退出仍要返回输出和退出码，否则模型只能看到 tool_failed。
+	if !strings.Contains(result.Output, "partial-out") || !strings.Contains(result.Output, "Command exited with code 3") {
+		t.Fatalf("exit output = %q", result.Output)
+	}
+}
+
+func TestPiToolBrokerShellTimeoutKeepsOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell assertion is POSIX-specific")
+	}
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+	timeoutMS := 50
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_timeout_output", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "printf 'before-timeout'; sleep 5", Timeout: &timeoutMS}})
+	approval := waitPiApproval(t, rt)
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+		t.Fatal(err)
+	}
+	result := nextPiToolResult(t, sink)
+	if result.OK || result.Error != "tool_timed_out" {
+		t.Fatalf("timeout result = %#v", result)
+	}
+	if !strings.Contains(result.Output, "before-timeout") || !strings.Contains(result.Output, "Command timed out") {
+		t.Fatalf("timeout output = %q", result.Output)
+	}
+}
+
 func TestPiToolBrokerShellTimeoutStartsAfterApproval(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell assertion is POSIX-specific")
