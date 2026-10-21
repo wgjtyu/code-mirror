@@ -559,6 +559,20 @@ var (
 	pushRetentionMaxBatches = 100
 )
 
+// supersededSubscriptionPredicate matches a subscription whose auth session row
+// no longer exists. It is written against the outer table name so it can be
+// embedded in the bounded delete statements and in the correlated subquery
+// that boundedPushDelete builds.
+const supersededSubscriptionPredicate = `NOT EXISTS (SELECT 1 FROM auth_sessions a WHERE a.token = web_push_subscriptions.auth_session_token)`
+
+// replacedSubscriptionPredicate matches a subscription that a newer
+// subscription of the same device replaced. The device identity is the auth
+// session that registered the subscription, or the client key pair that
+// identifies the browser's push registration. The correlated subquery compares
+// against the outer table name, because boundedPushDelete rewrites the
+// statement into a delete over a subquery of the same table.
+const replacedSubscriptionPredicate = `EXISTS (SELECT 1 FROM web_push_subscriptions n WHERE n.user_id = web_push_subscriptions.user_id AND (n.auth_session_token = web_push_subscriptions.auth_session_token OR (n.p256dh_key = web_push_subscriptions.p256dh_key AND n.auth_key = web_push_subscriptions.auth_key)) AND (n.created_at > web_push_subscriptions.created_at OR (n.created_at = web_push_subscriptions.created_at AND n.id > web_push_subscriptions.id)))`
+
 // runPushRetention deletes expired subscriptions, expired prompt watches, and
 // terminal outbox/delivery history past the retention window. It is bounded and
 // idempotent; deliveries that finish after a row is removed simply update zero
@@ -580,6 +594,20 @@ func (s *Server) runPushRetention() {
 	// delivered.
 	s.boundedPushDelete("id", "DELETE FROM push_outbox WHERE state = ? AND subscription_id NOT IN (SELECT id FROM web_push_subscriptions)", string(pushOutboxPending))
 	s.boundedPushDelete("id", "DELETE FROM push_outbox WHERE state = ? AND auth_session_token NOT IN (SELECT token FROM auth_sessions)", string(pushOutboxPending))
+	// Subscriptions whose auth session row is gone can never deliver again:
+	// the dispatcher joins auth_sessions, so it never picks them up, and the
+	// 404/410 invalidation only runs for a subscription the dispatcher tried
+	// to deliver to. Without this rule such a row stays forever, because the
+	// expiry sweep needs an expiration_time and the session sweep needs the
+	// session row. The outbox cleanup above already drops their pending work.
+	s.boundedPushDelete("id", "DELETE FROM push_outbox WHERE subscription_id IN (SELECT id FROM web_push_subscriptions WHERE "+supersededSubscriptionPredicate+")")
+	s.boundedPushDelete("id", "DELETE FROM web_push_subscriptions WHERE "+supersededSubscriptionPredicate)
+	// Superseded subscriptions: a device keeps one push subscription, so a row
+	// that a newer row of the same device replaces is retired. The browser
+	// only reports the new subscription, so the retired row would never be
+	// probed and never removed.
+	s.boundedPushDelete("id", "DELETE FROM push_outbox WHERE subscription_id IN (SELECT id FROM web_push_subscriptions WHERE "+replacedSubscriptionPredicate+")")
+	s.boundedPushDelete("id", "DELETE FROM web_push_subscriptions WHERE "+replacedSubscriptionPredicate)
 	// Stale pending outbox rows that outlived the payload TTL plus retry
 	// budget. This bounds pending work even when its subscription and session
 	// are still valid, covering subscriptions with no expiration (never pruned
@@ -1342,10 +1370,19 @@ func (s *Server) upsertWebPushSubscription(userID string, sessionToken string, r
 	if err != nil {
 		return err
 	}
-	if endpointSubscriptionID != "" {
-		unlock := s.deliveryLocks.lock(endpointSubscriptionID)
-		defer unlock()
+	// The rows this registration replaces need the same treatment: their
+	// pending payloads are encrypted to the retired endpoint, and their
+	// delivery locks keep an in-flight send from racing the removal.
+	supersededIDs, err := s.supersededSubscriptionIDs(userID, sessionToken, p256dh, auth)
+	if err != nil {
+		return err
 	}
+	lockIDs := append([]string{}, supersededIDs...)
+	if endpointSubscriptionID != "" {
+		lockIDs = append(lockIDs, endpointSubscriptionID)
+	}
+	unlock := s.deliveryLocks.lockMany(lockIDs)
+	defer unlock()
 	tx, err := s.pushDB.Begin()
 	if err != nil {
 		return err
@@ -1376,29 +1413,41 @@ func (s *Server) upsertWebPushSubscription(userID string, sessionToken string, r
 			expiration, now, now); err != nil {
 			return err
 		}
-		return tx.Commit()
-	}
-	if err != nil {
+	} else if err != nil {
 		return err
-	}
-	// Reassociation of an endpoint cancels the old outbox work even when the
-	// user is unchanged but the session or keys changed: the pending payloads
-	// were authorized for (and encrypted to) the previous identity only. It
-	// also clears the activity timestamp, because the endpoint is bound to a
-	// fresh identity. An ordinary same-identity PUT is not an activity
-	// acknowledgement (ADR-0102) and must not touch the timestamp.
-	if existingUserID != userID || existingSession != sessionToken || existingP256 != p256dh || existingAuth != auth {
-		if _, err := tx.Exec("DELETE FROM push_outbox WHERE subscription_id = ?", existingID); err != nil {
+	} else {
+		// Reassociation of an endpoint cancels the old outbox work even when the
+		// user is unchanged but the session or keys changed: the pending payloads
+		// were authorized for (and encrypted to) the previous identity only. It
+		// also clears the activity timestamp, because the endpoint is bound to a
+		// fresh identity. An ordinary same-identity PUT is not an activity
+		// acknowledgement (ADR-0102) and must not touch the timestamp.
+		if existingUserID != userID || existingSession != sessionToken || existingP256 != p256dh || existingAuth != auth {
+			if _, err := tx.Exec("DELETE FROM push_outbox WHERE subscription_id = ?", existingID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("UPDATE web_push_subscriptions SET last_activity_at = NULL WHERE id = ?", existingID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE web_push_subscriptions SET user_id = ?, auth_session_token = ?, endpoint_prefix = ?, p256dh_key = ?, auth_key = ?, expiration_time = ?, updated_at = ? WHERE id = ?`,
+			userID, sessionToken, endpointPrefix,
+			p256dh, auth,
+			nullableInt64(request.ExpirationTime), now, existingID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("UPDATE web_push_subscriptions SET last_activity_at = NULL WHERE id = ?", existingID); err != nil {
-			return err
+	}
+	// A device keeps one push subscription. The rows this registration replaces
+	// are retired, so they and their pending payloads are removed here instead
+	// of waiting for a delivery attempt that will never come. The endpoint's own
+	// row stays: it is the subscription the client just registered.
+	retiredIDs := make([]string, 0, len(supersededIDs))
+	for _, id := range supersededIDs {
+		if id != "" && id != existingID {
+			retiredIDs = append(retiredIDs, id)
 		}
 	}
-	if _, err := tx.Exec(`UPDATE web_push_subscriptions SET user_id = ?, auth_session_token = ?, endpoint_prefix = ?, p256dh_key = ?, auth_key = ?, expiration_time = ?, updated_at = ? WHERE id = ?`,
-		userID, sessionToken, endpointPrefix,
-		p256dh, auth,
-		nullableInt64(request.ExpirationTime), now, existingID); err != nil {
+	if err := deleteSupersededSubscriptionsTx(tx, retiredIDs); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1585,6 +1634,70 @@ func (s *Server) subscriptionIDsForSession(sessionToken string) ([]string, error
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+// supersededSubscriptionIDs returns the subscription rows that a new
+// registration for the same device replaces.
+//
+// A device keeps one push subscription. The push service rotates the endpoint
+// (and often the client key pair) when its token is replaced, and the browser
+// only reports the new subscription. The Cloud learns about the new endpoint
+// and never about the retired one, so the retired row stays forever: the
+// dispatcher never picks it up because it only enqueues for one subscription
+// per user, and the 404/410 invalidation only runs for a subscription the
+// dispatcher tried to deliver to.
+//
+// Two identities identify the device: the auth session that registered the
+// subscription, and the client key pair that identifies the browser's push
+// registration. A row is superseded when it shares either identity with the
+// row being written.
+func (s *Server) supersededSubscriptionIDs(userID string, sessionToken string, p256dh string, auth string) ([]string, error) {
+	if s == nil || s.pushDB == nil {
+		return nil, errors.New("push store unavailable")
+	}
+	if userID == "" {
+		return nil, nil
+	}
+	rows, err := s.pushDB.Query(`SELECT id FROM web_push_subscriptions
+WHERE user_id = ? AND (auth_session_token = ? OR (p256dh_key = ? AND auth_key = ?))`, userID, sessionToken, p256dh, auth)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// deleteSupersededSubscriptionsTx removes the rows that the subscription
+// written for the same device replaces, together with their pending outbox
+// work. The pending payloads were encrypted to the retired endpoint's keys,
+// so they can never be delivered.
+//
+// The caller must hold the delivery locks of every id in the list, so a send
+// that already claimed one of them finishes before the row disappears.
+func deleteSupersededSubscriptionsTx(tx *sql.Tx, ids []string) error {
+	if tx == nil {
+		return errors.New("push outbox unavailable")
+	}
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, err := tx.Exec("DELETE FROM push_outbox WHERE subscription_id = ?", id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM web_push_subscriptions WHERE id = ?", id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // lockUserSubscriptions acquires the per-subscription delivery locks for every

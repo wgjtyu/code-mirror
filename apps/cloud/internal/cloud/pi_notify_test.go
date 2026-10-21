@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -108,8 +109,10 @@ func TestPiNotifyCompletedPushesLastUsedDevice(t *testing.T) {
 	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
 	session := insertPiEventSession(t, server, device, admin.ID, "/native/project", "native_1")
 
-	oldSub := seedDispatchedSubscription(t, server, admin, cookie.Value, "https://push.example.com/sub/old")
-	newSub := seedDispatchedSubscription(t, server, admin, cookie.Value, "https://push.example.com/sub/new")
+	// 两台设备各有一个订阅：一个会话一个订阅。
+	oldSub := seedSubscriptionWithKeys(t, server, admin, cookie.Value, "https://push.example.com/sub/old", "p256dh-old-device", "auth-old-device")
+	otherCookie := loginWithCredentials(t, server, "admin", "secret", http.StatusOK)
+	newSub := seedSubscriptionWithKeys(t, server, admin, otherCookie.Value, "https://push.example.com/sub/new", "p256dh-new-device", "auth-new-device")
 	// oldSub 最近有前台活动 → 它是「最后使用的设备」（ADR-0099）。
 	if err := server.acknowledgeWebPushActivity(admin.ID, cookie.Value, oldSub.Endpoint); err != nil {
 		t.Fatal(err)
