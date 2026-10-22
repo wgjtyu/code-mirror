@@ -226,7 +226,12 @@ export function usePiBackgroundApprovalStreams({
         if (!changedEpoch && knownCursor?.epoch === replacement.epoch && replacement.eventId !== undefined) {
             const lastEventId = getPiChatLastEventId(trustedUserId, deviceId, sessionId);
             if (lastEventId !== undefined) {
-                if (replacement.eventId <= lastEventId) return;
+                // 编号回退通常表示重复帧，但 bridge 会在会话关闭后重置每会话计数；
+                // 内容修订号更新时必须按权威历史修复。
+                if (replacement.eventId <= lastEventId) {
+                    if (replacement.sequence > knownCursor.sequence) requireChatCompletion(replacement);
+                    return;
+                }
                 if (piChatEventGap(lastEventId, replacement)) {
                     requireChatCompletion(replacement);
                     return;

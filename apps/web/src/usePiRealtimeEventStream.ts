@@ -338,8 +338,20 @@ export function usePiRealtimeEventStream({
       const bytes = new TextEncoder().encode(data).byteLength;
       // 事件编号只在同一 epoch 内有意义；bridge 重启后从 1 重新计数。
       if (cursor?.epoch === replacement.epoch && replacement.eventId !== undefined && lastEventId !== undefined) {
-        // 已经应用过的事件直接忽略，避免重复帧触发无意义的修复。
-        if (replacement.eventId <= lastEventId) return;
+        if (replacement.eventId <= lastEventId) {
+          // 已应用的编号通常是重复帧。但 bridge 会在会话关闭后重置每会话计数，
+          // 而 epoch 只在进程重启时变化；此时正文仍可能更新。内容修订号更新就必
+          // 须按权威历史修复，不能按重复帧丢弃。
+          if (replacement.sequence <= cursor.sequence) return;
+          snapshotRequired = replacement;
+          invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
+          setRuntimeStatus(replacement.status);
+          cursor = undefined;
+          buffered = [];
+          bufferedBytes = 0;
+          void refreshAuthoritativeSnapshot();
+          return;
+        }
         // 事件编号不连续说明中间有事件没收到。用本地锚点拉增量，不应用这一帧。
         if (piChatEventGap(lastEventId, replacement)) {
           snapshotRequired = replacement;

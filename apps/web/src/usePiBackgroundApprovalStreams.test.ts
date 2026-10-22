@@ -137,6 +137,24 @@ describe("usePiBackgroundApprovalStreams", () => {
         expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_background");
     });
 
+    it("repairs when reused event ids carry newer content after a counter reset", async () => {
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        vi.mocked(listPiChatHistory).mockResolvedValue({ messages: [], cursor: { epoch, sequence: 1 }, status: "busy" });
+        const { notifyTaskCompleted } = renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        // 会话关闭后 bridge 重置了每会话事件计数，但 epoch 不变：本地已应用过更大的编号。
+        act(() => {
+            commitPiChatSnapshot("user-a", "dev_1", "pis_background", { epoch, sequence: 2, status: "busy", messages: [], eventId: 42 });
+        });
+        expect(notifyTaskCompleted).not.toHaveBeenCalled();
+        vi.mocked(listPiChatHistory).mockReset().mockResolvedValue({ messages: finalMessages, cursor: { epoch, sequence: 3 }, status: "idle" });
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+            type: "chat.delta", sessionId: "pis_background", epoch, sequence: 3, status: "idle", messages: [], eventId: 1, prevEventId: 0,
+        } }) })));
+        await waitFor(() => expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_background"][0].parts[0].text).toBe(finalMessages[0].text));
+        expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_background");
+    });
+
     it("repairs same-cursor idle history before retiring a background task", async () => {
         vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
         vi.mocked(listPiChatHistory).mockResolvedValueOnce({ messages: [], cursor: { epoch, sequence: 2 }, status: "busy" });
