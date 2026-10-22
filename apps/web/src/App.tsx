@@ -1256,10 +1256,11 @@ export function App() {
     notifyTaskCompleted,
     refreshSelectedSessionSnapshot: async () => {
       const sessionID = selectedSessionIdRef.current;
-      const directory = activeDirectoryRef.current;
+      // 页面切换期间 activeDirectory 可能暂时为空，优先使用已解析的会话目录。
+      const directory = activeDirectoryRef.current || derived.selectedSession?.directory || projectPathInput.trim();
       if (!sessionID || !directory) return { epoch: "", sequence: 0 };
       return loadMessages(sessionID, {
-        deviceId: selectedDeviceId,
+        deviceId: selectedDeviceIdRef.current,
         requestDirectory: directory,
         silent: true,
         force: true,
@@ -1276,6 +1277,23 @@ export function App() {
     auth,
     notifyPiApprovalRequested,
     onApprovalDiscovered: (approval) => onInboxInteractionDiscoveredRef.current("pi-approval", approval),
+    onPiSessionIdle: (deviceId, sessionId) => {
+      if (selectedDeviceIdRef.current !== deviceId || selectedSessionIdRef.current !== sessionId) return;
+      const directory = activeDirectoryRef.current || derived.selectedSession?.directory || projectPathInput.trim();
+      if (!directory) return;
+      void loadMessages(sessionId, {
+        deviceId,
+        requestDirectory: directory,
+        silent: true,
+        force: true,
+        scrollToEnd: false,
+        realtimeSnapshot: true,
+      }).then((boundary) => {
+        if (boundary?.status === "idle"
+          && selectedDeviceIdRef.current === deviceId
+          && selectedSessionIdRef.current === sessionId) notifyTaskCompleted(sessionId);
+      });
+    },
   });
   useSessionStatusEffects({
     auth,

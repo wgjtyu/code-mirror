@@ -7,7 +7,7 @@ import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { getSessionProjectInfo, sessionProjectIndexKey } from "./pending";
 import { type PendingPiApproval, useWebStore } from "./store";
 import type { SessionStatusType } from "./sessionStatus";
-import { prunePiChatScopes } from "./piChatCache";
+import { getPiChatCursor, prunePiChatScopes } from "./piChatCache";
 import { publishPiSessionActivity } from "./piSessionActivity";
 import { isPiPromptSubmissionInFlight } from "./piPromptTracking";
 import { addAccountInteractionCoverage, clearAccountInteractionCoverage, removeAccountInteractionCoverage } from "./accountInteractionCoverage";
@@ -27,6 +27,7 @@ type UseAccountInteractionEventsOptions = {
     auth: string;
     notifyPiApprovalRequested: (approval: PendingPiApproval) => void;
     onApprovalDiscovered?: (approval: PendingPiApproval) => void;
+    onPiSessionIdle?: (deviceId: string, sessionId: string) => void;
 };
 
 const eventTypes = [
@@ -46,12 +47,15 @@ export function useAccountInteractionEvents({
     auth,
     notifyPiApprovalRequested,
     onApprovalDiscovered,
+    onPiSessionIdle,
 }: UseAccountInteractionEventsOptions): void {
     const currentUserId = useWebStore((state) => state.currentUserId);
     const notifyRef = useRef(notifyPiApprovalRequested);
     const discoveredRef = useRef(onApprovalDiscovered);
+    const piSessionIdleRef = useRef(onPiSessionIdle);
     notifyRef.current = notifyPiApprovalRequested;
     discoveredRef.current = onApprovalDiscovered;
+    piSessionIdleRef.current = onPiSessionIdle;
 
     useEffect(() => {
         if (auth !== "authenticated" || !currentUserId) return;
@@ -345,6 +349,13 @@ export function useAccountInteractionEvents({
             const previous = piStatusVersions.get(snapshot.deviceId);
             if (previous?.epoch === snapshot.epoch && previous.sequence >= snapshot.sequence) return;
             piStatusVersions.set(snapshot.deviceId, { epoch: snapshot.epoch, sequence: snapshot.sequence });
+            // 状态索引与聊天事件走不同通道。若页面仍持有 busy 游标却先看到 idle，
+            // 说明聊天事件可能丢失，主动拉取一次权威历史，避免只更新状态不更新正文。
+            for (const ref of snapshot.refs) {
+                if (ref.status !== "idle") continue;
+                const cursor = getPiChatCursor(trustedUserId, ref.deviceId, ref.sessionId);
+                if (cursor?.status === "busy") piSessionIdleRef.current?.(ref.deviceId, ref.sessionId);
+            }
             replacePiRuntimeStatusSnapshot(snapshot.deviceId, snapshot.refs, scopes);
         });
         listen("pi_session_activity", (frame) => {
