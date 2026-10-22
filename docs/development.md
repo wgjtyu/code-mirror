@@ -124,8 +124,9 @@ replacements; version 8 added Agent-brokered `write`, `edit`, and `bash` tools
 with Pi-owned approvals; version 7 added bounded pre-ready startup-stage
 diagnostics, and version 6 added workspace-contained read-only tools. The
 protocol also supports the session catalog, text chat, bounded sequenced chat
-events, and native model catalog and selection operations. Agents still accept
-versions 4 through 11 with their reported capabilities disabled or reduced. Do
+events, manual context compaction through `chat.compact`, and native model
+catalog and selection operations. Agents still accept versions 4 through 12
+with their reported capabilities disabled or reduced. Do
 not configure the npm `pi`
 CLI, `pi.cmd`, or another CLI wrapper as the bridge.
 

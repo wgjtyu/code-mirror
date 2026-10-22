@@ -1,4 +1,4 @@
-import { RingProgress, Stack, Text, Tooltip } from "@mantine/core";
+import { Loader, RingProgress, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
 import { MessageBundle, ModelLimits, PiContextUsage, Session, TokenUsage } from "./api";
 
 export type ContextUsage = {
@@ -15,10 +15,18 @@ export function ContextUsageBadge({
   usage,
   contextWindow,
   unavailableReason,
+  onCompact,
+  compacting = false,
+  compactDisabled = false,
+  compactDisabledReason,
 }: {
   usage?: ContextUsage | null;
   contextWindow?: number;
   unavailableReason?: string;
+  onCompact?: () => void;
+  compacting?: boolean;
+  compactDisabled?: boolean;
+  compactDisabledReason?: string;
 }) {
   const color = usage?.percent === undefined ? "blue" : usage.percent >= 90 ? "red" : usage.percent >= 70 ? "orange" : "blue";
   const percent = usage?.percent ?? 0;
@@ -29,9 +37,28 @@ export function ContextUsageBadge({
     : usage.percent === undefined
     ? `${formatTokenCount(usage.used)} tokens`
     : `${formatTokenCount(usage.used)} / ${formatTokenCount(usage.limit || 0)} · ${usage.percent}% used`;
+  const compactHint = onCompact
+    ? compacting
+      ? "Compacting context..."
+      : compactDisabled
+        ? compactDisabledReason || "Compaction is currently unavailable."
+        : "Click to compact context."
+    : undefined;
+  const ariaLabel = `Context ${usage || contextWindow ? summary : "unavailable"}${compactHint ? `. ${compactHint}` : ""}`;
+  const ring = (
+    <RingProgress
+      size={32}
+      thickness={3}
+      roundCaps
+      sections={[{ value: percent, color }]}
+      label={compacting
+        ? <Loader color={color} size={12} aria-hidden="true" />
+        : !usage ? <Text size="xs" ta="center" aria-hidden="true">{contextWindow ? formatTokenCount(contextWindow) : "?"}</Text> : undefined}
+    />
+  );
   return (
     <Tooltip
-        events={{ hover: true, focus: true, touch: true }}
+      events={{ hover: true, focus: true, touch: true }}
       withArrow
       multiline
       w={280}
@@ -43,11 +70,25 @@ export function ContextUsageBadge({
           {usage?.tokens && <Text size="xs">Input {formatTokenCount(usage.tokens.input || 0)} · Output {formatTokenCount(usage.tokens.output || 0)} · Reasoning {formatTokenCount(usage.tokens.reasoning || 0)}</Text>}
           {usage?.tokens?.cache && <Text size="xs">Cache read {formatTokenCount(usage.tokens.cache.read || 0)} · write {formatTokenCount(usage.tokens.cache.write || 0)}</Text>}
           {usage?.cost !== undefined && usage.cost > 0 && <Text size="xs">Cost ${usage.cost.toFixed(4)}</Text>}
+          {compactHint && <Text size="xs" c="dimmed">{compactHint}</Text>}
         </Stack>
       )}
     >
-        <span className="context-usage-ring" tabIndex={0} aria-label={`Context ${usage || contextWindow ? summary : "unavailable"}`}>
-            <RingProgress size={32} thickness={3} roundCaps sections={[{ value: percent, color }]} label={!usage ? <Text size="xs" ta="center" aria-hidden="true">{contextWindow ? formatTokenCount(contextWindow) : "?"}</Text> : undefined} />
+      <span className="context-usage-trigger">
+        {onCompact ? (
+          <UnstyledButton
+            type="button"
+            className={`context-usage-ring${compactDisabled || compacting ? "" : " is-clickable"}`}
+            aria-label={ariaLabel}
+            aria-busy={compacting || undefined}
+            disabled={compactDisabled || compacting}
+            onClick={onCompact}
+          >
+            {ring}
+          </UnstyledButton>
+        ) : (
+          <span className="context-usage-ring" tabIndex={0} aria-label={ariaLabel}>{ring}</span>
+        )}
       </span>
     </Tooltip>
   );

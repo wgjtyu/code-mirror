@@ -1397,6 +1397,41 @@ func TestCodingAgentModelResponseValidationAndErrorMapping(t *testing.T) {
 	}
 }
 
+func TestPiRuntimeChatCompactResponseAndErrors(t *testing.T) {
+	rt := newTestRuntime(t, Config{})
+	cmd := protocol.PiAgentCommand{Operation: protocol.PiOpChatCompact, Cwd: "/work/proj", NativeID: "native_1"}
+
+	valid, err := rt.validateAndBuildEnvelope("compact-1", "/work/proj", "proj_x", cmd, piFrame{Kind: "result", ID: "compact-1", Ok: true, Status: http.StatusOK, Body: json.RawMessage(`{"compacted":true}`)})
+	if err != nil || valid.Status != http.StatusOK || !valid.OK {
+		t.Fatalf("valid compact = %+v err=%v", valid, err)
+	}
+	for name, body := range map[string]json.RawMessage{
+		"false":     json.RawMessage(`{"compacted":false}`),
+		"extra":     json.RawMessage(`{"compacted":true,"detail":"secret"}`),
+		"malformed": json.RawMessage(`{"compacted":"yes"}`),
+	} {
+		resp, err := rt.validateAndBuildEnvelope("compact-2", "/work/proj", "proj_x", cmd, piFrame{Kind: "result", ID: "compact-2", Ok: true, Status: http.StatusOK, Body: body})
+		if err != nil || resp.Status != http.StatusBadGateway || resp.OK {
+			t.Fatalf("%s invalid compact = %+v err=%v", name, resp, err)
+		}
+	}
+	for _, code := range []string{"session_busy", "nothing_to_compact", "compaction_canceled"} {
+		body, _ := json.Marshal(map[string]string{"error": code})
+		resp, err := rt.validateAndBuildEnvelope("compact-3", "/work/proj", "proj_x", cmd, piFrame{Kind: "result", ID: "compact-3", Ok: false, Status: http.StatusConflict, Body: body})
+		if err != nil || resp.Status != http.StatusConflict || resp.Error != code {
+			t.Fatalf("%s compact conflict = %+v err=%v", code, resp, err)
+		}
+	}
+	resp, err := rt.validateAndBuildEnvelope("compact-4", "/work/proj", "proj_x", cmd, piFrame{Kind: "result", ID: "compact-4", Ok: false, Status: http.StatusConflict, Body: json.RawMessage(`{"error":"secret_failure"}`)})
+	if err != nil || resp.Status != http.StatusBadGateway || strings.Contains(resp.Error, "secret") {
+		t.Fatalf("unknown compact conflict = %+v err=%v", resp, err)
+	}
+	resp, err = rt.validateAndBuildEnvelope("compact-5", "/work/proj", "proj_x", cmd, piFrame{Kind: "result", ID: "compact-5", Ok: false, Status: http.StatusNotImplemented, Body: json.RawMessage(`{"error":"chat unavailable"}`)})
+	if err != nil || resp.Status != http.StatusNotImplemented || resp.Error != "compact_unsupported" {
+		t.Fatalf("unsupported compact = %+v err=%v", resp, err)
+	}
+}
+
 func TestCodingAgentModelSidecarParamsContainOnlyAuthoritativeScope(t *testing.T) {
 	rt := newTestRuntime(t, Config{})
 	regenerate, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpSessionNameRegenerate, Cwd: "/work/proj", NativeID: "native_1"})
@@ -1406,6 +1441,10 @@ func TestCodingAgentModelSidecarParamsContainOnlyAuthoritativeScope(t *testing.T
 	list, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpModelList, Cwd: "/work/proj", NativeID: "native_1"})
 	if err != nil || string(list) != `{"cwd":"/work/proj","sessionId":"native_1"}` {
 		t.Fatalf("model.list params = %s err=%v", list, err)
+	}
+	compact, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpChatCompact, Cwd: "/work/proj", NativeID: "native_1"})
+	if err != nil || string(compact) != `{"cwd":"/work/proj","sessionId":"native_1"}` {
+		t.Fatalf("chat.compact params = %s err=%v", compact, err)
 	}
 	set, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpModelSet, Cwd: "/work/proj", NativeID: "native_1", ProviderID: "local", ModelID: "model-2", ThinkingLevel: protocol.PiThinkingHigh})
 	if err != nil {

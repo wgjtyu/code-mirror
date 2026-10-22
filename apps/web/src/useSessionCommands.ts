@@ -1,9 +1,10 @@
 import { notifications } from "@mantine/notifications";
 import { useRef, useState } from "react";
-import { CreateCloudNotification, PiThinkingLevel, Session, cancelPiChat, createPiSession, isValidPiSessionId, logFrontend, piProjectIdFromWorkspaceKey, regeneratePiSessionName, setPiModel } from "./api";
+import { CreateCloudNotification, PiThinkingLevel, Session, cancelPiChat, compactPiChat, createPiSession, isValidPiSessionId, logFrontend, piProjectIdFromWorkspaceKey, regeneratePiSessionName, setPiModel } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage, normalizeCreatedSession } from "./appHelpers";
 import { parseModelKey } from "./modelUtils";
+import { commitPiChatHistoryResult, fetchPiChatHistoryDelta } from "./piChatCache";
 import { SelectedModel, useWebStore } from "./store";
 
 type UseSessionCommandsOptions = {
@@ -179,6 +180,48 @@ export function useSessionCommands({
     }
   }
 
+  async function compactSelectedSession() {
+    const requestDeviceId = selectedDeviceId;
+    const requestSessionId = selectedSessionId;
+    const requestUserId = currentUserId;
+    const requestGeneration = identityRef.current.generation;
+    const requestSelectionGeneration = selectedIdentityRef.current.generation;
+    const requestSelectionKey = `${requestUserId}\0${requestDeviceId}\0${requestSessionId}`;
+    if (!requestDeviceId || !isValidPiSessionId(requestSessionId) || selectedSessionViewOnly
+      || sessionStatus !== "idle" || busyAction !== null) return;
+    const store = useWebStore.getState();
+    if (store.selectedDeviceId !== requestDeviceId || store.selectedSessionId !== requestSessionId) return;
+    setBusyAction("compactSession");
+    setError("");
+    try {
+      await compactPiChat(requestDeviceId, requestSessionId);
+      const current = useWebStore.getState();
+      if (identityRef.current.userId === requestUserId
+        && identityRef.current.generation === requestGeneration
+        && selectedIdentityRef.current.key === requestSelectionKey
+        && selectedIdentityRef.current.generation === requestSelectionGeneration
+        && current.selectedDeviceId === requestDeviceId
+        && current.selectedSessionId === requestSessionId) {
+        // 摘要完成后主动补齐历史，避免漏掉事件时上下文徽标停留在旧值。
+        void fetchPiChatHistoryDelta(requestUserId, requestDeviceId, requestSessionId).then((loaded) => {
+          if (loaded) commitPiChatHistoryResult(requestUserId, requestDeviceId, requestSessionId, loaded, { select: true });
+        }).catch(() => undefined);
+        notifications.show({ title: "Context compacted", message: "Older context was summarized.", color: "green" });
+      }
+    } catch (err) {
+      const current = useWebStore.getState();
+      if (identityRef.current.userId === requestUserId
+        && identityRef.current.generation === requestGeneration
+        && selectedIdentityRef.current.key === requestSelectionKey
+        && selectedIdentityRef.current.generation === requestSelectionGeneration
+        && current.selectedDeviceId === requestDeviceId
+        && current.selectedSessionId === requestSessionId) setError(errorMessage(err));
+      void logFrontend("warn", "frontend Pi context compaction failed", { deviceID: requestDeviceId, sessionID: requestSessionId, error: errorMessage(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   function changeSessionModel(nextModelKey: string | null, thinkingLevel: PiThinkingLevel = "medium") {
     if (!selectedSessionId || !nextModelKey) return;
     const nextModel = parseModelKey(nextModelKey);
@@ -241,6 +284,7 @@ export function useSessionCommands({
   return {
     abortSelectedSession,
     changeSessionModel,
+    compactSelectedSession,
     createSession,
     piModelChangePending: piModelChangesRef.current.has(selectedIdentity),
     regenerateSessionTitle,

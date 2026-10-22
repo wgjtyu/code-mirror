@@ -563,6 +563,101 @@ test('bridge chat operations use prompt preflight and abort the chat runtime', a
   assert.equal(aborted, 1)
 })
 
+test('bridge chat.compact compacts an idle session and maps failures', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const manager = makeManager()
+  let compactCalls = 0
+  let compacting = false
+  let compactError: Error | undefined
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async () => ({
+    session: {
+      abort: async () => {},
+      state: { messages: [] },
+      get isCompacting() { return compacting },
+      compact: async () => {
+        compactCalls++
+        if (compactError) throw compactError
+        return { summary: 'compacted' }
+      },
+    },
+    dispose: async () => {},
+  }))
+  const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
+  assert.equal((await bridge.handle('session.create', { cwd: '/work/proj' })).ok, true)
+
+  assert.deepEqual((await bridge.handle('chat.compact', { cwd: '/work/proj', sessionId: 'pi_chat' })).body, { compacted: true })
+  assert.equal(compactCalls, 1)
+
+  compacting = true
+  const busy = await bridge.handle('chat.compact', { cwd: '/work/proj', sessionId: 'pi_chat' })
+  assert.equal(busy.status, 409)
+  assert.deepEqual(busy.body, { error: 'session_busy' })
+  compacting = false
+
+  compactError = new Error('Nothing to compact (session too small)')
+  const empty = await bridge.handle('chat.compact', { cwd: '/work/proj', sessionId: 'pi_chat' })
+  assert.equal(empty.status, 409)
+  assert.deepEqual(empty.body, { error: 'nothing_to_compact' })
+
+  compactError = new Error('provider exploded with secret')
+  const failed = await bridge.handle('chat.compact', { cwd: '/work/proj', sessionId: 'pi_chat' })
+  assert.equal(failed.status, 500)
+  assert.deepEqual(failed.body, { error: 'compact_failed' })
+
+  const bad = await bridge.handle('chat.compact', { cwd: '/work/proj', sessionId: 'pi_chat', prompt: 'no' })
+  assert.equal(bad.status, 400)
+})
+
+test('bridge chat.compact aborts summarization when the request is canceled', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const manager = makeManager()
+  let abortCompaction = 0
+  let rejectCompact!: (error: Error) => void
+  let compactStarted!: () => void
+  const started = new Promise<void>((resolve) => { compactStarted = resolve })
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async () => ({
+    session: {
+      abort: async () => {},
+      state: { messages: [] },
+      abortCompaction: () => { abortCompaction++ },
+      compact: async () => {
+        compactStarted()
+        await new Promise<void>((_, reject) => { rejectCompact = reject })
+        return { summary: 'never' }
+      },
+    },
+    dispose: async () => {},
+  }))
+  const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
+  assert.equal((await bridge.handle('session.create', { cwd: '/work/proj' })).ok, true)
+  const controller = new AbortController()
+  const pending = bridge.handle('chat.compact', { cwd: '/work/proj', sessionId: 'pi_chat' }, controller.signal)
+  await started
+  controller.abort()
+  rejectCompact(new Error('Compaction cancelled'))
+  const result = await pending
+  assert.equal(abortCompaction, 1)
+  assert.equal(result.status, 409)
+  assert.deepEqual(result.body, { error: 'compaction_canceled' })
+})
+
+test('bridge chat.compact reports an unsupported old runtime', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const manager = makeManager()
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
+  assert.equal((await bridge.handle('session.create', { cwd: '/work/proj' })).ok, true)
+  const result = await bridge.handle('chat.compact', { cwd: '/work/proj', sessionId: 'pi_chat' })
+  assert.equal(result.status, 501)
+  assert.deepEqual(result.body, { error: 'compact_unsupported' })
+})
+
 test('chat history reports Pi context usage and drops out-of-range values', async () => {
   const catalog = new SidecarSessionCatalog()
   const manager = makeManager()

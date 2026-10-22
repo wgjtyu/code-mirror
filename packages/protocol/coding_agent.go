@@ -23,6 +23,7 @@ const (
 	PiOpChatHistory           = "chat.history"
 	PiOpChatPrompt            = "chat.prompt"
 	PiOpChatCancel            = "chat.cancel"
+	PiOpChatCompact           = "chat.compact"
 	PiOpModelList             = "model.list"
 	PiOpModelSet              = "model.set"
 	PiOpApprovalList          = "approval.list"
@@ -1431,6 +1432,10 @@ type PiChatCancelResult struct {
 	Canceled bool `json:"canceled"`
 }
 
+type PiChatCompactResult struct {
+	Compacted bool `json:"compacted"`
+}
+
 type PiModel struct {
 	ProviderID      string `json:"providerId"`
 	ProviderName    string `json:"providerName,omitempty"`
@@ -1660,7 +1665,7 @@ func (c PiAgentCommand) Validate() error {
 		if strings.ContainsAny(c.Title, "\x00\n\r\t") {
 			return fmt.Errorf("title contains invalid characters")
 		}
-	case PiOpSessionGet, PiOpSessionClose, PiOpSessionDelete, PiOpSessionNameRegenerate, PiOpChatCancel, PiOpModelList, PiOpApprovalList, PiOpApprovalClear:
+	case PiOpSessionGet, PiOpSessionClose, PiOpSessionDelete, PiOpSessionNameRegenerate, PiOpChatCancel, PiOpChatCompact, PiOpModelList, PiOpApprovalList, PiOpApprovalClear:
 		if c.Cwd == "" || c.NativeID == "" {
 			return fmt.Errorf("cwd and nativeId required")
 		}

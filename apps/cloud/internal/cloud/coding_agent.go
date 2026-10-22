@@ -27,6 +27,9 @@ const (
 	// cardinality so a malicious or buggy sidecar cannot force unbounded
 	// in-memory work before persistence.
 	maxPiListItems = 100000
+	// piCompactTimeout covers manual context compaction, which waits for the
+	// summarization model while ordinary coding-agent operations stay short.
+	piCompactTimeout = 3 * time.Minute
 	// maxCodedAgentBufferBody bounds the buffered response body so a
 	// successful coding-agent response is captured fully in memory before the
 	// per-device and lifecycle locks are released. It matches the sidecar body
@@ -347,6 +350,10 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 		s.piPromptActors.record(deviceID, authCtx.canonicalID, user.ID)
 	}
 
+	requestTimeout := 30 * time.Second
+	if operation == protocol.PiOpChatCompact {
+		requestTimeout = piCompactTimeout
+	}
 	forward := protocol.Envelope{
 		Type:        protocol.MessageTypeRequest,
 		Method:      http.MethodPost,
@@ -356,10 +363,10 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 		ProjectPath: authCtx.projectPath,
 		ProjectID:   authCtx.projectID,
 		Body:        cmdBody,
-		TimeoutMS:   30000,
+		TimeoutMS:   requestTimeout.Milliseconds(),
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
 	defer cancel()
 
 	response, err := tunnel.request(ctx, forward)
@@ -396,6 +403,24 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 		}
 		if operation == protocol.PiOpSessionNameRegenerate && response.Status == http.StatusConflict && response.Error == "session_busy" {
 			writeError(w, http.StatusConflict, "session_busy", "session is busy")
+			return
+		}
+		if operation == protocol.PiOpChatCompact {
+			switch {
+			case response.Status == http.StatusNotImplemented:
+				writeError(w, http.StatusNotImplemented, "compact_unsupported", "compaction is not supported by this device")
+				return
+			case response.Status == http.StatusConflict && response.Error == "session_busy":
+				writeError(w, http.StatusConflict, "session_busy", "session is busy")
+				return
+			case response.Status == http.StatusConflict && response.Error == "nothing_to_compact":
+				writeError(w, http.StatusConflict, "nothing_to_compact", "nothing to compact")
+				return
+			case response.Status == http.StatusConflict && response.Error == "compaction_canceled":
+				writeError(w, http.StatusConflict, "compaction_canceled", "compaction canceled")
+				return
+			}
+			writeError(w, http.StatusBadGateway, "coding_agent_failed", "compaction failed")
 			return
 		}
 		if operation == protocol.PiOpModelList || operation == protocol.PiOpModelSet {
@@ -515,6 +540,10 @@ var piOperationKeys = map[string]struct {
 		mandatory: map[string]bool{"operation": true, "sessionId": true},
 		optional:  map[string]bool{}, noNull: map[string]bool{},
 	},
+	protocol.PiOpChatCompact: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true},
+		optional:  map[string]bool{}, noNull: map[string]bool{},
+	},
 	protocol.PiOpModelList: {
 		mandatory: map[string]bool{"operation": true, "sessionId": true},
 		optional:  map[string]bool{}, noNull: map[string]bool{},
@@ -578,7 +607,7 @@ func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
 		dst = &piSessionListRequest{}
 	case protocol.PiOpSessionCreate:
 		dst = &piSessionCreateRequest{}
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
 		dst = &piSessionActionRequest{}
 	case protocol.PiOpChatHistory:
 		dst = &piChatHistoryRequest{}
@@ -867,7 +896,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			return ctx, piForbidden("title too long")
 		}
 		return ctx, nil
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear, protocol.PiOpApprovalHistory:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear, protocol.PiOpApprovalHistory:
 		var req piSessionActionRequest
 		if operation == protocol.PiOpChatPrompt {
 			var prompt piChatPromptRequest
@@ -924,7 +953,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			return ctx, piNotFound("session not found")
 		}
 		requiredRole := resourceRoleViewer
-		if operation == protocol.PiOpSessionClose || operation == protocol.PiOpSessionNameRegenerate || operation == protocol.PiOpChatPrompt || operation == protocol.PiOpChatCancel || operation == protocol.PiOpModelSet || operation == protocol.PiOpApprovalRespond || operation == protocol.PiOpApprovalClear || operation == protocol.PiOpApprovalHistory {
+		if operation == protocol.PiOpSessionClose || operation == protocol.PiOpSessionNameRegenerate || operation == protocol.PiOpChatPrompt || operation == protocol.PiOpChatCancel || operation == protocol.PiOpChatCompact || operation == protocol.PiOpModelSet || operation == protocol.PiOpApprovalRespond || operation == protocol.PiOpApprovalClear || operation == protocol.PiOpApprovalHistory {
 			requiredRole = resourceRoleOperator
 		}
 		if s.canAccessPiSession(user, meta, resourceRoleViewer) && !s.canAccessPiSession(user, meta, requiredRole) {
@@ -976,7 +1005,7 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 		}
 		cmd.Title = req.Title
 		return cmd, nil
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
 		cmd.Cwd = authCtx.projectPath
 		cmd.NativeID = authCtx.nativeID
 		return cmd, nil
@@ -1045,6 +1074,8 @@ func (s *Server) respondCodingAgent(w *codedAgentResponseWriter, operation strin
 		return respondPiChatPrompt(w, response.Body)
 	case protocol.PiOpChatCancel:
 		return respondPiChatCancel(w, response.Body)
+	case protocol.PiOpChatCompact:
+		return respondPiChatCompact(w, response.Body)
 	case protocol.PiOpModelList:
 		return respondPiModelList(w, response.Body)
 	case protocol.PiOpModelSet:
@@ -1119,6 +1150,16 @@ func respondPiChatCancel(w http.ResponseWriter, body json.RawMessage) error {
 	var result protocol.PiChatCancelResult
 	if err := decodeSidecarResponse(&result, body); err != nil || !result.Canceled {
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid chat.cancel response")
+		return nil
+	}
+	writeJSON(w, http.StatusOK, result)
+	return nil
+}
+
+func respondPiChatCompact(w http.ResponseWriter, body json.RawMessage) error {
+	var result protocol.PiChatCompactResult
+	if err := decodeSidecarResponse(&result, body); err != nil || !result.Compacted {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid chat.compact response")
 		return nil
 	}
 	writeJSON(w, http.StatusOK, result)

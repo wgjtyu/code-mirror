@@ -194,7 +194,14 @@ func TestPiChatCommandsAreTextOnlyAndScoped(t *testing.T) {
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid prompt rejected: %v", err)
 	}
+	compact := PiAgentCommand{Operation: PiOpChatCompact, Cwd: "/work/project", NativeID: "native_1"}
+	if err := compact.Validate(); err != nil {
+		t.Fatalf("valid compact rejected: %v", err)
+	}
 	for name, command := range map[string]PiAgentCommand{
+		"compact prompt":             {Operation: PiOpChatCompact, Cwd: "/work/project", NativeID: "native_1", Prompt: "no"},
+		"compact title":              {Operation: PiOpChatCompact, Cwd: "/work/project", NativeID: "native_1", Title: "no"},
+		"compact missing session":    {Operation: PiOpChatCompact, Cwd: "/work/project"},
 		"empty prompt":               {Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1"},
 		"provider field unavailable": {Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1", Prompt: "\x00"},
 		"history prompt":             {Operation: PiOpChatHistory, Cwd: "/work/project", NativeID: "native_1", Prompt: "no"},

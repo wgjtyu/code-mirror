@@ -39,6 +39,7 @@ type UseConsoleLayoutPropsOptions = {
   canonicalProjectId: string;
   canPrintMessage: (message: MessageBundle) => boolean;
   changeSessionModel: (modelKey: string | null, thinkingLevel?: PiThinkingLevel) => void;
+  compactSelectedSession: () => Promise<void> | void;
   createSession: () => Promise<void> | void;
   piModelChangePending: boolean;
   regenerateSessionTitle: (session: Session) => Promise<void> | void;
@@ -147,6 +148,7 @@ export function buildConsoleLayoutProps({
   canonicalProjectId,
   canPrintMessage,
   changeSessionModel,
+  compactSelectedSession,
   createSession,
   piModelChangePending,
   regenerateSessionTitle,
@@ -348,12 +350,28 @@ export function buildConsoleLayoutProps({
       busy: busyAction === "sendPrompt",
       approvalHistory: inboxHistory,
       contextUsage: selectedContextUsage,
+      contextCompactDisabled:
+        !selectedSessionId ||
+        selectedSessionViewOnly ||
+        sessionStatus !== "idle" ||
+        busyAction !== null,
+      contextCompactDisabledReason:
+        selectedSessionViewOnly
+          ? "View-only access."
+          : sessionStatus !== "idle"
+            ? "Wait for the session to become idle."
+            : busyAction !== null
+              ? "Another action is in progress."
+              : "",
+      contextCompactPending: busyAction === "compactSession",
+      onCompactContext: () => void compactSelectedSession(),
       piContextWindow: selectedPiContextWindow,
       deviceId: selectedDeviceId,
       disabled:
         !selectedSessionId ||
         selectedSessionViewOnly ||
         piModelChangePending ||
+        busyAction === "compactSession" ||
         !prompt.trim(),
       eventState,
       handlePromptKeyDown,
@@ -386,6 +404,7 @@ export function buildConsoleLayoutProps({
         !selectedSessionId ||
         selectedSessionViewOnly ||
         busyAction === "sendPrompt" ||
+        busyAction === "compactSession" ||
         sessionStatus !== "idle" || piModelChangePending,
       modelPickerInspectable: true,
       olderMessagesLoading,
@@ -414,7 +433,7 @@ export function buildConsoleLayoutProps({
       sessionStatusDetail,
       sessionTerminalError: selectedSessionTerminalError,
       stopSessionBusy: busyAction === "abortSession",
-      stopSessionDisabled: !selectedSessionId || selectedSessionViewOnly,
+      stopSessionDisabled: !selectedSessionId || selectedSessionViewOnly || busyAction === "compactSession",
       isMobileConsole,
     },
   };

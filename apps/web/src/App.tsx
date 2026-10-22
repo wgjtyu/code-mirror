@@ -1147,6 +1147,7 @@ export function App() {
   const {
     abortSelectedSession,
     changeSessionModel,
+    compactSelectedSession,
     createSession,
     piModelChangePending,
     regenerateSessionTitle,
@@ -1481,6 +1482,7 @@ export function App() {
     canonicalProjectId,
     canPrintMessage,
     changeSessionModel,
+    compactSelectedSession,
     createSession,
     piModelChangePending,
     regenerateSessionTitle,

@@ -101,6 +101,7 @@ export type SidecarOperation =
   | 'chat.history'
   | 'chat.prompt'
   | 'chat.cancel'
+  | 'chat.compact'
   | 'chat.subscribe'
   | 'chat.unsubscribe'
   | 'model.list'
@@ -171,6 +172,9 @@ interface AgentSessionRuntimeLike {
     setModel?(model: unknown): Promise<void>
     setThinkingLevel?(level: PiThinkingLevel): void
     prompt?(text: string, options?: { expandPromptTemplates?: boolean; preflightResult?: (accepted: boolean) => void }): Promise<void>
+    compact?(): Promise<unknown>
+    abortCompaction?(): void
+    isCompacting?: boolean
     abort(): Promise<void>
   }
   dispose(): Promise<void>
@@ -204,6 +208,13 @@ export interface PiToolCallResult {
 
 class ModelOperationError extends Error {
   constructor(readonly code: 'session_busy' | 'model_unavailable') {
+    super(code)
+  }
+}
+
+// ChatCompactError 只公开固定错误码，避免把 provider 或 SDK 的原始错误带给 Cloud。
+class ChatCompactError extends Error {
+  constructor(readonly code: 'session_busy' | 'nothing_to_compact' | 'compaction_canceled' | 'compact_unsupported' | 'compact_failed', readonly status: number) {
     super(code)
   }
 }
@@ -1643,6 +1654,31 @@ export class SidecarSessionCatalog {
     return { canceled: true }
   }
 
+  // chatCompact 等待 Pi 生成摘要后返回。请求超时或客户端断开时通过
+  // abortCompaction 取消总结，避免后台继续消耗模型额度。
+  async chatCompact(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<{ compacted: true }> {
+    const entry = await this.chatEntry(params)
+    if (params.signal?.aborted) throw new ChatCompactError('compaction_canceled', 409)
+    if (entry.chatRun || entry.runtime.session.isCompacting === true) throw new ChatCompactError('session_busy', 409)
+    const compact = entry.runtime.session.compact
+    if (!compact) throw new ChatCompactError('compact_unsupported', 501)
+    const onAbort = () => entry.runtime.session.abortCompaction?.()
+    params.signal?.addEventListener('abort', onAbort, { once: true })
+    try {
+      await compact.call(entry.runtime.session)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : ''
+      const aborted = params.signal?.aborted === true || (err instanceof Error && err.name === 'AbortError') || /compaction cancelled/i.test(message)
+      if (aborted) throw new ChatCompactError('compaction_canceled', 409)
+      if (/nothing to compact|already compacted/i.test(message)) throw new ChatCompactError('nothing_to_compact', 409)
+      throw new ChatCompactError('compact_failed', 500)
+    } finally {
+      params.signal?.removeEventListener('abort', onAbort)
+      this.updateChatMetadata(entry)
+    }
+    return { compacted: true }
+  }
+
   async modelCatalog(params: { signal?: AbortSignal }): Promise<{ models: PiModelResult[]; current: null }> {
     if (params.signal?.aborted) throw new Error('model catalog canceled')
     const snapshot = await this.catalogSnapshot(null)
@@ -2481,6 +2517,17 @@ export class PiBridge {
           this.queueChatReplacement(sessionId, cwd, 'idle')
           return { status: 200, ok: true, body: result }
         }
+        case 'chat.compact': {
+          if (!hasExactKeys(params, ['cwd', 'sessionId'])) return { status: 400, ok: false, body: { error: 'invalid chat.compact params' } }
+          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
+          if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
+          if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
+          this.closedSessions.delete(activeKey(cwd, sessionId))
+          const result = await this.catalog.chatCompact({ sessionId, cwd, signal })
+          this.queueChatReplacement(sessionId, cwd, 'idle')
+          return { status: 200, ok: true, body: result }
+        }
         case 'model.list': {
           if (!this.caps.modelCatalog) return { status: 501, ok: false, body: { error: 'model catalog unavailable' } }
           if (!hasExactKeys(params, ['cwd', 'sessionId'])) return { status: 400, ok: false, body: { error: 'invalid model.list params' } }
@@ -2583,6 +2630,7 @@ export class PiBridge {
       }
     } catch (err) {
       if (err instanceof ModelOperationError) return { status: 409, ok: false, body: { error: err.code } }
+      if (err instanceof ChatCompactError) return { status: err.status, ok: false, body: { error: err.code } }
       if (err instanceof ApprovalReviewResponseError) return { status: 502, ok: false, body: { error: err.code } }
       if (err instanceof ApprovalReviewInvocationError) return { status: 502, ok: false, body: { error: err.code } }
       return { status: 500, ok: false, body: { error: (err as Error).message } }

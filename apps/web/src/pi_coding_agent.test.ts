@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   closePiSession,
+  compactPiChat,
   createPiSession,
   getPiSession,
   isValidPiOperation,
@@ -29,6 +30,7 @@ export const _piRequestDiscriminated = {
   sessionGet: (): PiCodingAgentRequest => ({ operation: "session.get", sessionId: "s" }),
   sessionClose: (): PiCodingAgentRequest => ({ operation: "session.close", sessionId: "s" }),
   sessionNameRegenerate: (): PiCodingAgentRequest => ({ operation: "session.name.regenerate", sessionId: "s" }),
+  chatCompact: (): PiCodingAgentRequest => ({ operation: "chat.compact", sessionId: "s" }),
   modelList: (): PiCodingAgentRequest => ({ operation: "model.list", sessionId: "s" }),
   modelSet: (): PiCodingAgentRequest => ({ operation: "model.set", sessionId: "s", providerId: "p", modelId: "m", thinkingLevel: "high" }),
   approvalList: (): PiCodingAgentRequest => ({ operation: "approval.list", sessionId: "s" }),
@@ -107,6 +109,16 @@ describe("piCodingAgent api", () => {
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
     const body = JSON.parse(String(call[1].body))
     expect(body).toEqual({ operation: "session.get", sessionId: "pis_abc" })
+  })
+
+  it("compactPiChat sends only the canonical session id", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ compacted: true }), { status: 200 }),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    await compactPiChat("dev_1", "pis_abc")
+    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
+    expect(JSON.parse(String(call[1].body))).toEqual({ operation: "chat.compact", sessionId: "pis_abc" })
   })
 
   it("closePiSession idempotent", async () => {
@@ -259,7 +271,7 @@ describe("isValidPiSessionId", () => {
 
 describe("isValidPiOperation", () => {
   it("accepts closed set", () => {
-    for (const op of ["project.list", "session.list", "session.create", "session.get", "session.close", "session.name.regenerate", "model.list", "model.set", "approval.list", "approval.respond", "approval.clear", "approval.history"]) {
+    for (const op of ["project.list", "session.list", "session.create", "session.get", "session.close", "session.name.regenerate", "chat.history", "chat.prompt", "chat.cancel", "chat.compact", "model.list", "model.set", "approval.list", "approval.respond", "approval.clear", "approval.history"]) {
       expect(isValidPiOperation(op)).toBe(true)
     }
   })

@@ -1019,6 +1019,7 @@ export type PiCodingAgentOperation =
   | 'chat.history'
   | 'chat.prompt'
   | 'chat.cancel'
+  | 'chat.compact'
   | 'model.list'
   | 'model.set'
   | 'approval.list'
@@ -1115,6 +1116,7 @@ export type PiCodingAgentRequest =
   | { operation: 'chat.history'; sessionId: string; afterMessageId?: string }
   | { operation: 'chat.prompt'; sessionId: string; prompt: string }
   | { operation: 'chat.cancel'; sessionId: string }
+  | { operation: 'chat.compact'; sessionId: string }
   | { operation: 'model.list'; sessionId: string }
   | { operation: 'model.set'; sessionId: string; providerId: string; modelId: string; thinkingLevel: PiThinkingLevel }
   | { operation: 'approval.list'; sessionId: string }
@@ -1338,6 +1340,12 @@ export async function cancelPiChat(deviceId: string, sessionId: string, options:
   await piCodingAgentSend<{ canceled: true }>(deviceId, { operation: 'chat.cancel', sessionId }, options);
 }
 
+// compactPiChat 让 Pi 汇总旧上下文。请求在摘要完成后返回，期间会话保持
+// idle；调用方用本地 pending 状态阻止重复点击。
+export async function compactPiChat(deviceId: string, sessionId: string, options: RequestSignalOptions = {}): Promise<void> {
+  await piCodingAgentSend<{ compacted: true }>(deviceId, { operation: 'chat.compact', sessionId }, options);
+}
+
 export async function listPiApprovals(deviceId: string, sessionId: string, options: RequestSignalOptions = {}): Promise<PiApprovalList> {
   const data = await piCodingAgentSend<unknown>(deviceId, { operation: 'approval.list', sessionId }, options);
   const parsed = parsePiApprovalList(data, sessionId);
@@ -1455,6 +1463,7 @@ export function isValidPiOperation(value: unknown): value is PiCodingAgentOperat
     value === 'chat.history' ||
     value === 'chat.prompt' ||
     value === 'chat.cancel' ||
+    value === 'chat.compact' ||
     value === 'model.list' ||
     value === 'model.set' ||
     value === 'approval.list' ||

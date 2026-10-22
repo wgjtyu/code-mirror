@@ -18,6 +18,9 @@ export function ChatPanel({
   busy,
   canPrintMessage,
   approvalHistory = [],
+  contextCompactDisabled,
+  contextCompactDisabledReason,
+  contextCompactPending,
   contextUsage,
   deviceId,
   disabled,
@@ -36,6 +39,7 @@ export function ChatPanel({
   modelPickerInspectable = false,
   modelSelectDisabled,
   olderMessagesLoading,
+  onCompactContext,
   onModelPickerOpen,
   onLoadOlderMessages,
   onModelChange,
@@ -66,6 +70,9 @@ export function ChatPanel({
   busy: boolean;
   canPrintMessage: (message: MessageBundle) => boolean;
   approvalHistory?: InboxHistoryItem[];
+  contextCompactDisabled: boolean;
+  contextCompactDisabledReason?: string;
+  contextCompactPending: boolean;
   contextUsage: ContextUsage | null;
   deviceId: string;
   disabled: boolean;
@@ -85,6 +92,7 @@ export function ChatPanel({
   modelPickerInspectable?: boolean;
   modelSelectDisabled: boolean;
   olderMessagesLoading: boolean;
+  onCompactContext: () => void;
   onModelPickerOpen?: () => void;
   onLoadOlderMessages: () => void;
   onModelChange: (modelKey: string | null, thinkingLevel?: PiThinkingLevel) => void;
@@ -143,6 +151,10 @@ export function ChatPanel({
       usage={contextUsage}
       contextWindow={piTextOnly ? (piContextWindow ?? selectedModel?.context) : undefined}
       unavailableReason={piTextOnly && !contextUsage ? (piContextWindow ? "Pi has not reported context tokens yet" : "Pi does not provide context usage") : undefined}
+      onCompact={onCompactContext}
+      compacting={contextCompactPending}
+      compactDisabled={contextCompactDisabled}
+      compactDisabledReason={contextCompactDisabledReason}
     />
   );
   // Pi 会话展示最近一次生成的真实输出速度（tok/s）。

@@ -2580,7 +2580,7 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 	if (cmd.Operation == protocol.PiOpApprovalList || cmd.Operation == protocol.PiOpApprovalRespond || cmd.Operation == protocol.PiOpApprovalClear || cmd.Operation == protocol.PiOpApprovalHistory) && !r.supportsToolApprovals() {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "pi tool approvals are not supported by this sidecar"}, nil
 	}
-	if cmd.Operation == protocol.PiOpChatPrompt || cmd.Operation == protocol.PiOpChatCancel {
+	if cmd.Operation == protocol.PiOpChatPrompt || cmd.Operation == protocol.PiOpChatCancel || cmd.Operation == protocol.PiOpChatCompact {
 		r.mu.Lock()
 		restoringEvents := len(r.eventRestoring) > 0
 		r.mu.Unlock()
@@ -2640,7 +2640,7 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 }
 
 func isPiChatOperation(operation string) bool {
-	return operation == protocol.PiOpChatHistory || operation == protocol.PiOpChatPrompt || operation == protocol.PiOpChatCancel
+	return operation == protocol.PiOpChatHistory || operation == protocol.PiOpChatPrompt || operation == protocol.PiOpChatCancel || operation == protocol.PiOpChatCompact
 }
 
 func (r *PiRuntime) supportsChat() bool {
@@ -2716,7 +2716,7 @@ func validateCodingAgentEnvelopeScope(request protocol.Envelope, cmd protocol.Pi
 		if request.ProjectPath != "" || request.ProjectID != "" {
 			return fmt.Errorf("project.list must not carry project path/ID")
 		}
-	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionDelete, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear, protocol.PiOpApprovalHistory:
+	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionDelete, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear, protocol.PiOpApprovalHistory:
 		if request.ProjectID == "" {
 			return fmt.Errorf("%s requires projectId", cmd.Operation)
 		}
@@ -2744,7 +2744,7 @@ func (r *PiRuntime) buildSidecarParams(cmd protocol.PiAgentCommand) (json.RawMes
 			params["title"] = cmd.Title
 		}
 		return json.Marshal(params)
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionDelete, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpModelList:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionDelete, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList:
 		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID})
 	case protocol.PiOpChatHistory:
 		params := map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID}
@@ -2780,6 +2780,20 @@ func (r *PiRuntime) validateAndBuildEnvelope(id string, requestProjectPath strin
 			resp.Error = code
 			return resp, nil
 		}
+	}
+	if frame.Status == http.StatusConflict && !frame.Ok && cmd.Operation == protocol.PiOpChatCompact {
+		if code, ok := allowlistedCompactError(frame.Body); ok {
+			resp.Status = http.StatusConflict
+			resp.OK = false
+			resp.Error = code
+			return resp, nil
+		}
+	}
+	if frame.Status == http.StatusNotImplemented && !frame.Ok && cmd.Operation == protocol.PiOpChatCompact {
+		resp.Status = http.StatusNotImplemented
+		resp.OK = false
+		resp.Error = "compact_unsupported"
+		return resp, nil
 	}
 	if frame.Status < 200 || frame.Status >= 300 {
 		resp.Status = http.StatusBadGateway
@@ -2964,6 +2978,15 @@ func (r *PiRuntime) validateSidecarResponse(operation string, requestProjectPath
 			return fmt.Errorf("invalid chat cancel result")
 		}
 		return nil
+	case protocol.PiOpChatCompact:
+		if err := expectSingleKey(raw, "compacted"); err != nil {
+			return err
+		}
+		var result protocol.PiChatCompactResult
+		if err := decodeJSONExact(&result, body); err != nil || !result.Compacted {
+			return fmt.Errorf("invalid chat compact result")
+		}
+		return nil
 	case protocol.PiOpModelList:
 		if err := expectSingleKey(raw, "models", "current"); err != nil || string(raw["models"]) == "null" {
 			return fmt.Errorf("invalid model list")
@@ -3006,6 +3029,21 @@ func allowlistedModelError(body json.RawMessage) (string, bool) {
 		return "", false
 	}
 	return code, code == "session_busy" || code == "model_unavailable"
+}
+
+func allowlistedCompactError(body json.RawMessage) (string, bool) {
+	if hasDuplicateJSONKeys(body) {
+		return "", false
+	}
+	var raw map[string]json.RawMessage
+	if err := decodeJSONExact(&raw, body); err != nil || len(raw) != 1 {
+		return "", false
+	}
+	var code string
+	if err := decodeJSONExact(&code, raw["error"]); err != nil {
+		return "", false
+	}
+	return code, code == "session_busy" || code == "nothing_to_compact" || code == "compaction_canceled"
 }
 
 // workspaceScopeOK reports whether candidate is contained in the pinned,

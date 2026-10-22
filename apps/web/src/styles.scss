@@ -2013,14 +2013,38 @@ body {
   transform: scale(1);
 }
 
+.context-usage-trigger {
+  display: inline-flex;
+}
+
 .context-usage-ring {
   display: inline-flex;
   width: 28px;
   height: 28px;
   align-items: center;
   justify-content: center;
+  border: 0;
   border-radius: 999px;
+  padding: 0;
   background: rgb(var(--cm-rgb-blue-tint) / 0.76);
+  transition:
+    background 140ms ease,
+    transform 140ms ease;
+}
+
+.context-usage-ring.is-clickable {
+  cursor: pointer;
+}
+
+.context-usage-ring.is-clickable:hover,
+.context-usage-ring.is-clickable:focus-visible {
+  background: rgb(var(--cm-rgb-blue-tint-strong) / 0.92);
+  transform: scale(1.04);
+}
+
+.context-usage-ring:disabled {
+  cursor: default;
+  opacity: 0.68;
 }
 
 .context-usage-ring .mantine-RingProgress-root {

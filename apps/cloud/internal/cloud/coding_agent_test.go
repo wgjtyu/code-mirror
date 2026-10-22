@@ -134,6 +134,10 @@ func TestCodingAgentRequestDecodeViolations(t *testing.T) {
 		{"session.create with cwd", `{"operation":"session.create","projectId":"p1","cwd":"/x"}`, http.StatusBadRequest},
 		{"session.get with cwd", `{"operation":"session.get","sessionId":"pis_abc","cwd":"/x"}`, http.StatusBadRequest},
 		{"session.close with title", `{"operation":"session.close","sessionId":"pis_abc","title":"t"}`, http.StatusBadRequest},
+		{"chat.compact missing sessionId", `{"operation":"chat.compact"}`, http.StatusBadRequest},
+		{"chat.compact null sessionId", `{"operation":"chat.compact","sessionId":null}`, http.StatusBadRequest},
+		{"chat.compact with prompt", `{"operation":"chat.compact","sessionId":"pis_abc","prompt":"no"}`, http.StatusBadRequest},
+		{"chat.compact native sessionId", `{"operation":"chat.compact","sessionId":"native_1"}`, http.StatusForbidden},
 		{"model.list missing sessionId", `{"operation":"model.list"}`, http.StatusBadRequest},
 		{"model.list with providerId", `{"operation":"model.list","sessionId":"pis_abc","providerId":"local"}`, http.StatusBadRequest},
 		{"model.set missing providerId", `{"operation":"model.set","sessionId":"pis_abc","modelId":"model-1"}`, http.StatusBadRequest},
@@ -212,6 +216,37 @@ func TestDecodePiApprovalRequestsAcceptsCanonicalDecisions(t *testing.T) {
 		operation, _, err := decodePiPublicRequest(request)
 		if err != nil || operation != test.operation {
 			t.Errorf("decode %s: operation=%q err=%v", test.body, operation, err)
+		}
+	}
+}
+
+func TestDecodePiChatCompactRequest(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/coding-agent", strings.NewReader(`{"operation":"chat.compact","sessionId":"pis_session"}`))
+	operation, _, err := decodePiPublicRequest(request)
+	if err != nil || operation != protocol.PiOpChatCompact {
+		t.Fatalf("decode chat.compact: operation=%q err=%v", operation, err)
+	}
+}
+
+func TestRespondPiChatCompactValidatesResult(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	for name, test := range map[string]struct {
+		body string
+		want int
+	}{
+		"valid":     {body: `{"compacted":true}`, want: http.StatusOK},
+		"false":     {body: `{"compacted":false}`, want: http.StatusBadGateway},
+		"extra":     {body: `{"compacted":true,"detail":"secret"}`, want: http.StatusBadGateway},
+		"malformed": {body: `{"compacted":"yes"}`, want: http.StatusBadGateway},
+	} {
+		recorder := httptest.NewRecorder()
+		buf := newCodedAgentResponseWriter()
+		if err := server.respondCodingAgent(buf, protocol.PiOpChatCompact, "dev", User{}, piAuthContext{}, protocol.Envelope{Body: json.RawMessage(test.body)}, nil); err != nil {
+			t.Fatalf("%s: respond: %v", name, err)
+		}
+		buf.flush(recorder)
+		if recorder.Code != test.want {
+			t.Fatalf("%s: status = %d, want %d (body: %s)", name, recorder.Code, test.want, recorder.Body.String())
 		}
 	}
 }
