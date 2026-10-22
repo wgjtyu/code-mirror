@@ -526,9 +526,39 @@ function PiErrorBlock({ part }: { part: MessageBundle["parts"][number] }) {
 }
 
 function CompactionBlock({ part }: { part: MessageBundle["parts"][number] }) {
+  const summary = stringPartValue(part.summary).trim();
+  const tokensBefore = numberValue(part.tokensBefore);
   const automatic = booleanPartValue(part.auto) === true ? "Automatic" : "Manual";
   const overflow = booleanPartValue(part.overflow) === true ? " · context overflow" : "";
-  return <EventBlock title={`${automatic} compaction`} detail={`Conversation context compacted${overflow}`} badge="compact" color="blue" />;
+  const [expanded, setExpanded] = useState(false);
+  const bodyId = useId();
+  // 旧版 OpenCode 压缩事件只有标记，没有摘要，保持原有卡片。
+  if (!summary) return <EventBlock title={`${automatic} compaction`} detail={`Conversation context compacted${overflow}`} badge="compact" color="blue" />;
+  const detail = tokensBefore > 0 ? `Earlier context summarized from ${formatTokenCount(tokensBefore)} tokens` : "Earlier context summarized";
+  return (
+    <Card className="event-card compaction-card" withBorder>
+      <UnstyledButton
+        type="button"
+        className="tool-card-summary"
+        onClick={() => setExpanded((value) => !value)}
+        aria-expanded={expanded}
+        aria-controls={expanded ? bodyId : undefined}
+        aria-label={expanded ? "Collapse compaction summary" : "Expand compaction summary"}
+      >
+        <IconChevronRight aria-hidden="true" className={expanded ? "tool-card-chevron is-expanded" : "tool-card-chevron"} size={14} stroke={2.2} />
+        <Box component="span" className="tool-card-summary-text" miw={0}>
+          <Text component="span" fw={700} size="sm">Context compacted</Text>
+          <Text component="span" size="xs" c="dimmed">{detail}</Text>
+        </Box>
+        <Badge component="span" color="blue" variant="light">summary</Badge>
+      </UnstyledButton>
+      {expanded && (
+        <Box className="markdown-content compaction-summary-content" id={bodyId} mt="xs">
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{summary}</ReactMarkdown>
+        </Box>
+      )}
+    </Card>
+  );
 }
 
 function EventBlock({ title, detail, badge, color }: { title: string; detail: string; badge: string; color: string }) {

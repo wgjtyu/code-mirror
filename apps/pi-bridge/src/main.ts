@@ -9,7 +9,7 @@ import type { Readable, Writable } from 'node:stream'
 
 const sepAlt = sep === '/' ? '\\' : '/'
 
-export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v11'
+export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v12'
 export const EXPECTED_SDK_VERSION = '0.84.1'
 export const EXPECTED_SDK_PACKAGE = '@earendil-works/pi-coding-agent'
 // MAX_LINE_BYTES bounds an input line read from stdin. It mirrors the Go side's
@@ -665,8 +665,9 @@ export class SidecarSessionCatalog {
         let listening = true
         const unsubscribe = runtime.session.subscribe?.((event) => {
             if (!listening || entry.closing || entry.runtime !== runtime || this.activeEntry(entry.cwd, entry.nativeId) !== entry) return
-            if (!entry.chatRun) return
-            if (!['message_start', 'message_update', 'message_end', 'tool_execution_end'].includes(event.type)) return
+            // 压缩可以在空闲时由 Pi TUI 触发；即使没有 chatRun 也要发布摘要。
+            if (!entry.chatRun && event.type !== 'compaction_end') return
+            if (!['message_start', 'message_update', 'message_end', 'tool_execution_end', 'compaction_end'].includes(event.type)) return
             // 新生成开始时丢弃上一轮的速度，避免流式期间展示旧数据。
             if (event.type === 'message_start' && asRecord(event.message)?.role === 'assistant') entry.lastGeneration = undefined
             if (event.type === 'message_end') this.recordGeneration(entry, event.message)
@@ -1400,7 +1401,7 @@ export class SidecarSessionCatalog {
         const complete = entry.runtime.session.modelRuntime?.complete
         if (!model || !complete) throw new Error('model runtime unavailable')
         const transcript = normalizeTextMessages(entry.runtime.session.state?.messages || [])
-          .filter((message) => message.text)
+          .filter((message) => message.text && message.role !== 'compaction')
           .slice(-12)
           .map((message) => `${message.role}: ${message.text}`)
           .join('\n\n')
@@ -1905,10 +1906,13 @@ export interface PiChatMessageError {
 
 export interface PiChatMessage {
   id: string
-  role: 'user' | 'assistant'
+  // compaction 是 Pi 上下文压缩后插入的摘要消息，不是用户或助手发言。
+  role: 'user' | 'assistant' | 'compaction'
   text?: string
   tools?: PiToolCallResult[]
   createdAt: string
+  // 压缩前被摘要的上下文 token 数，仅 compaction 消息可能携带。
+  tokensBefore?: number
   // 生成用量与实测速度，仅助手消息可能携带；无法可靠计时时省略速度。
   outputTokens?: number
   outputTokensPerSecond?: number
@@ -1960,7 +1964,19 @@ export function normalizeTextMessages(messages: unknown[], cwd = '', partial?: u
   for (const [recentIndex, message] of visibleMessages.entries()) {
     const sourceIndex = sourceOffset + recentIndex
     if (!message || typeof message !== 'object') continue
-    const value = message as { role?: unknown; content?: unknown; timestamp?: unknown; stopReason?: unknown; errorMessage?: unknown }
+    const value = message as { role?: unknown; content?: unknown; summary?: unknown; tokensBefore?: unknown; timestamp?: unknown; stopReason?: unknown; errorMessage?: unknown }
+    // Pi 压缩摘要不是普通发言，保留为独立的 compaction 消息，Web 才能展示摘要。
+    if (value.role === 'compactionSummary') {
+      const summary = boundedSummaryText(value.summary)
+      if (!summary.trim()) continue
+      if (typeof value.timestamp !== 'number' || !Number.isFinite(value.timestamp)) continue
+      const time = new Date(value.timestamp)
+      if (Number.isNaN(time.valueOf())) continue
+      const tokensBefore = validTokensBefore(value.tokensBefore)
+      const id = syntheticID('pim', `${sourceIndex}\x00compaction\x00${time.toISOString()}\x00${summary}\x00${tokensBefore ?? ''}`)
+      normalized.push({ id, role: 'compaction', text: summary, ...(tokensBefore !== undefined ? { tokensBefore } : {}), createdAt: time.toISOString() })
+      continue
+    }
     if (value.role !== 'user' && value.role !== 'assistant') continue
     const text = boundedMessageText(value.content)
     const tools = value.role === 'assistant' && Array.isArray(value.content)
@@ -1990,7 +2006,7 @@ function visibleHistoryWindow(messages: unknown[], partial?: unknown): { sourceO
         const message = index === messages.length ? partial : messages[index]
         if (message && typeof message === 'object') {
             const role = (message as { role?: unknown }).role
-            if (role === 'user' || role === 'assistant') {
+            if (role === 'user' || role === 'assistant' || role === 'compactionSummary') {
                 visibleCount += 1
                 if (visibleCount > MAX_CHAT_HISTORY_MESSAGES) break
             }
@@ -2027,8 +2043,17 @@ function syntheticID(prefix: 'pim' | 'pit', value: string): string {
   return `${prefix}_${createHash('sha256').update(value).digest('base64url').slice(0, 32)}`
 }
 
+function validTokensBefore(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= MAX_CONTEXT_TOKENS ? value : undefined
+}
+
+function boundedSummaryText(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  return truncateUtf8(value, MAX_CHAT_TEXT_BYTES).replaceAll('\x00', '')
+}
+
 function boundedMessageText(content: unknown): string {
-  if (typeof content === 'string') return truncateUtf8(content, MAX_CHAT_TEXT_BYTES).replaceAll('\x00', '')
+  if (typeof content === 'string') return boundedSummaryText(content)
   if (!Array.isArray(content)) return ''
   let output = ''
   for (const part of content.slice(0, MAX_MESSAGE_CONTENT_PARTS)) {

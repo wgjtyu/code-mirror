@@ -2438,6 +2438,10 @@ body {
   border-left-color: rgb(var(--cm-rgb-cyan-300) / 0.72) !important;
 }
 
+.message-card.role-compaction {
+  border-left-color: rgb(var(--cm-rgb-blue-400) / 0.72) !important;
+}
+
 .message-role-badge {
   height: 20px !important;
   padding-inline: 8px !important;

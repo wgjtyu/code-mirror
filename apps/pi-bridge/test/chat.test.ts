@@ -57,6 +57,27 @@ test('chat history normalizes text and drops unknown SDK content', () => {
   assert.ok(messages.every((message) => message.id.startsWith('pim_')))
 })
 
+test('chat history keeps pi compaction summaries as bounded messages', () => {
+  const messages = normalizeTextMessages([
+    { role: 'compactionSummary', summary: 'Earlier work completed.', tokensBefore: 12_000, timestamp: 1 },
+    { role: 'user', content: 'continue', timestamp: 2 },
+    { role: 'assistant', content: [{ type: 'text', text: 'next' }], timestamp: 3 },
+    // 摘要文本也有上限；超长内容截断但消息保留。
+    { role: 'compactionSummary', summary: 'x'.repeat(64 << 10), tokensBefore: -1, timestamp: 4 },
+    { role: 'compactionSummary', summary: '   ', tokensBefore: 1, timestamp: 5 },
+    { role: 'compactionSummary', timestamp: 6 },
+  ])
+  assert.deepEqual(messages.map(({ id: _id, ...message }) => message), [
+    { role: 'compaction', text: 'Earlier work completed.', tokensBefore: 12_000, createdAt: '1970-01-01T00:00:00.001Z' },
+    { role: 'user', text: 'continue', createdAt: '1970-01-01T00:00:00.002Z' },
+    { role: 'assistant', text: 'next', createdAt: '1970-01-01T00:00:00.003Z' },
+    { role: 'compaction', text: 'x'.repeat(messages[3].text?.length ?? 0), createdAt: '1970-01-01T00:00:00.004Z' },
+  ])
+  assert.ok(Buffer.byteLength(messages[3].text ?? '', 'utf8') <= 32 << 10)
+  assert.equal(messages[3].tokensBefore, undefined)
+  assert.ok(messages.every((message) => message.id.startsWith('pim_')))
+})
+
 test('chat history surfaces failed and truncated assistant responses', () => {
   const messages = normalizeTextMessages([
     { role: 'user', content: 'go', timestamp: 1 },

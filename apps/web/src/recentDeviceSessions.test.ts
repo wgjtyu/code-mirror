@@ -78,6 +78,7 @@ describe("recent device sessions", () => {
     expect(previewMessage(message("unsafe", now, [{ type: "tool", tool: "shell", input: "/secret/file", output: "secret" }, { type: "file", path: "/secret/file", content: "secret" }])).text).not.toMatch(/secret|file|shell/);
     expect(previewMessage().text).toBe("No recent message");
     expect(previewMessage(message("reasoning", now, [{ type: "reasoning", text: "private reasoning" }])).text).not.toContain("private reasoning");
+    expect(previewMessage({ info: { id: "compact", time: now, role: "compaction" }, parts: [{ type: "compaction", summary: "Earlier work summarized" }] })).toMatchObject({ text: "Earlier work summarized", role: "Compaction" });
     expect(recentSessionCacheKeys("dev_1", [session("archived", { preferenceState: "archived" }), session("ok")], projects)).toEqual(["dev_1:ok"]);
   });
 

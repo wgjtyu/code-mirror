@@ -42,20 +42,25 @@ export function parsePiChatReplacement(data: string): PiChatReplacement | null {
     for (const raw of value.messages) {
       if (!raw || typeof raw !== "object") return null;
       const message = raw as Record<string, unknown>;
-      if (typeof message.id !== "string" || !message.id || (message.role !== "user" && message.role !== "assistant") || typeof message.createdAt !== "string" || Number.isNaN(Date.parse(message.createdAt))) return null;
+      if (typeof message.id !== "string" || !message.id || (message.role !== "user" && message.role !== "assistant" && message.role !== "compaction") || typeof message.createdAt !== "string" || Number.isNaN(Date.parse(message.createdAt))) return null;
       const text = message.text === undefined ? undefined : typeof message.text === "string" && message.text.length > 0 && utf8Bytes(message.text) <= 32 * 1024 ? message.text : null;
       if (text === null) return null;
       const tools = message.tools === undefined ? undefined : parsePiTools(message.tools);
       const error = parsePiMessageError(message.error);
-      if (tools === null || error === null) return null;
+      const tokensBefore = parsePiTokensBefore(message.tokensBefore);
+      if (tools === null || error === null || tokensBefore === null) return null;
       if (message.role === "user" && (!text || tools !== undefined || error !== undefined)) return null;
       if (message.role === "assistant" && !text && !tools?.length && !error) return null;
       const outputTokens = parsePiOutputTokens(message.outputTokens);
       const outputTokensPerSecond = parsePiOutputTokensPerSecond(message.outputTokensPerSecond);
       if (outputTokens === null || outputTokensPerSecond === null) return null;
       if (message.role === "user" && (outputTokens !== undefined || outputTokensPerSecond !== undefined)) return null;
+      // 压缩消息只有摘要文本，可带压缩前 token 数；不能混入工具、错误或生成指标。
+      if (message.role === "compaction" && (!text || tools !== undefined || error !== undefined || outputTokens !== undefined || outputTokensPerSecond !== undefined)) return null;
+      if (message.role !== "compaction" && tokensBefore !== undefined) return null;
       messages.push({
         id: message.id, role: message.role, ...(text ? { text } : {}), ...(tools?.length ? { tools } : {}), createdAt: message.createdAt,
+        ...(tokensBefore !== undefined ? { tokensBefore } : {}),
         ...(outputTokens !== undefined ? { outputTokens } : {}),
         ...(outputTokensPerSecond !== undefined ? { outputTokensPerSecond } : {}),
         ...(error ? { error } : {}),
@@ -104,6 +109,13 @@ function parsePiRemovals(value: unknown): string[] | undefined | null {
 function parsePiEventID(value: unknown): number | undefined | null {
   if (value === undefined) return undefined;
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return null;
+  return value;
+}
+
+// 压缩前 token 数只接受正的安全整数，并与 Go 协议使用同一上限。
+function parsePiTokensBefore(value: unknown): number | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > MAX_PI_CONTEXT_TOKENS) return null;
   return value;
 }
 
@@ -174,26 +186,33 @@ export function piChatMessagesToBundles(messages: PiChatMessage[], initialParent
                 ...(message.outputTokens !== undefined ? { outputTokens: message.outputTokens } : {}),
                 ...(message.outputTokensPerSecond !== undefined ? { outputTokensPerSecond: message.outputTokensPerSecond } : {}),
             },
-            parts: [
-                ...(message.text ? [{ id: `${message.id}:text`, type: "text", text: message.text }] : []),
-                ...(message.tools ?? []).map((tool) => ({
-                    id: tool.id,
-                    type: "tool",
-                    tool: tool.name,
-                    state: {
-                        title: piToolTitle(tool),
-                        status: tool.status,
-                        input: tool.input,
-                        ...(tool.output ? { output: tool.output } : {}),
-                    },
-                })),
-                ...(message.error ? [{
-                    id: `${message.id}:error`,
-                    type: "pi-error",
-                    reason: message.error.reason,
-                    ...(message.error.message ? { message: message.error.message } : {}),
-                }] : []),
-            ],
+            parts: message.role === "compaction"
+                ? [{
+                    id: `${message.id}:compaction`,
+                    type: "compaction",
+                    ...(message.text ? { summary: message.text } : {}),
+                    ...(message.tokensBefore !== undefined ? { tokensBefore: message.tokensBefore } : {}),
+                }]
+                : [
+                    ...(message.text ? [{ id: `${message.id}:text`, type: "text", text: message.text }] : []),
+                    ...(message.tools ?? []).map((tool) => ({
+                        id: tool.id,
+                        type: "tool",
+                        tool: tool.name,
+                        state: {
+                            title: piToolTitle(tool),
+                            status: tool.status,
+                            input: tool.input,
+                            ...(tool.output ? { output: tool.output } : {}),
+                        },
+                    })),
+                    ...(message.error ? [{
+                        id: `${message.id}:error`,
+                        type: "pi-error",
+                        reason: message.error.reason,
+                        ...(message.error.message ? { message: message.error.message } : {}),
+                    }] : []),
+                ],
         };
     });
 }

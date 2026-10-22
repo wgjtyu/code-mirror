@@ -87,6 +87,34 @@ describe("Pi chat events", () => {
     expect(parsePiChatReplacement(event({ id: "pim_1", role: "user", text: "ask", createdAt: at, error: { reason: "error" } }))).toBeNull();
   });
 
+  it("maps pi compaction summaries to compaction bundles", () => {
+    const event = (message: Record<string, unknown>) => JSON.stringify({ body: {
+      type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [message],
+    } });
+    const at = "2026-01-01T00:00:00Z";
+    const parsed = parsePiChatReplacement(event({ id: "pim_compact", role: "compaction", text: "Earlier work", tokensBefore: 12_000, createdAt: at }));
+    expect(parsed?.messages[0]).toMatchObject({ role: "compaction", tokensBefore: 12_000 });
+    expect(piChatMessagesToBundles(parsed?.messages ?? [])[0]).toMatchObject({
+      info: { id: "pim_compact", role: "compaction", time: Date.parse(at) },
+      parts: [{ id: "pim_compact:compaction", type: "compaction", summary: "Earlier work", tokensBefore: 12_000 }],
+    });
+    // 缺少 tokensBefore 时仍展示摘要。
+    expect(parsePiChatReplacement(event({ id: "pim_compact", role: "compaction", text: "Earlier work", createdAt: at }))?.messages[0]?.tokensBefore).toBeUndefined();
+    for (const compaction of [
+      { text: "", tokensBefore: 1 },
+      { text: "summary", tokensBefore: 0 },
+      { text: "summary", tokensBefore: 1.5 },
+      { text: "summary", tokensBefore: (1 << 26) + 1 },
+      { text: "summary", tokensBefore: 1, tools: [] },
+      { text: "summary", tokensBefore: 1, error: { reason: "error" } },
+      { text: "summary", tokensBefore: 1, outputTokens: 1 },
+    ]) {
+      expect(parsePiChatReplacement(event({ id: "pim_compact", role: "compaction", createdAt: at, ...compaction }))).toBeNull();
+    }
+    // tokensBefore 只属于压缩消息。
+    expect(parsePiChatReplacement(event({ id: "pim_1", role: "assistant", text: "answer", tokensBefore: 1, createdAt: at }))).toBeNull();
+  });
+
   it("reports only the latest assistant generation speed", () => {
     const at = "2026-01-01T00:00:00Z";
     const bundles = (messages: PiChatMessage[]) => piChatMessagesToBundles(messages);

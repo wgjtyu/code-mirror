@@ -203,6 +203,25 @@ test('SidecarBridge reports measured output token speed for the latest generatio
     assert.equal((await history()).messages.at(-1)?.outputTokens, 120)
 })
 
+test('SidecarBridge publishes an idle compaction summary', async (t) => {
+    const { runtimes, history, events, view } = await liveBridge(t)
+    await history()
+    const sdk = runtimes[0]
+    sdk.state.messages = [
+        { role: 'compactionSummary', summary: 'Earlier work completed.', tokensBefore: 12_000, timestamp: 10 },
+        { role: 'user', content: 'continue', timestamp: 11 },
+    ]
+    // 手动压缩发生在空闲状态；compaction_end 也必须触发字幕更新。
+    sdk.emit('compaction_end')
+    await waitFor(() => view().some((message) => message.role === 'compaction'))
+    const compaction = view().find((message) => message.role === 'compaction')!
+    assert.equal(compaction.text, 'Earlier work completed.')
+    assert.equal(compaction.tokensBefore, 12_000)
+    assert.equal(compaction.createdAt, '1970-01-01T00:00:00.010Z')
+    assert.deepEqual((await history()).messages, view())
+    assert.equal(events().at(-1)?.status, 'idle')
+})
+
 test('SidecarBridge surfaces failed assistant responses with bounded error text', async (t) => {
     const { runtimes, history, events, prompt , view} = await liveBridge(t)
     await history()

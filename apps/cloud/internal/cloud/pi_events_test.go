@@ -49,6 +49,25 @@ func TestDevicePiEventsRequiresAuthAndCanonicalSession(t *testing.T) {
 	}
 }
 
+func TestCanonicalPiEventAcceptsCompactionSummary(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", "").Device
+	meta := insertPiEventSession(t, server, device, admin.ID, "/workspace/pi", "native_session")
+
+	tokensBefore := int64(12_000)
+	event := piReplacementEvent(meta.NativeID, "ignored")
+	event.Messages = []protocol.PiChatMessage{{
+		ID: "pim_compact", Role: "compaction", Text: "Earlier work", TokensBefore: &tokensBefore,
+		CreatedAt: "2026-01-01T00:00:00Z",
+	}}
+	canonical, ok := server.canonicalPiEvent(meta, piEventEnvelope("pi", event))
+	if !ok || len(canonical.Messages) != 1 || canonical.Messages[0].Role != "compaction" || canonical.Messages[0].TokensBefore == nil || *canonical.Messages[0].TokensBefore != tokensBefore {
+		t.Fatalf("canonical compaction event = %#v, ok=%t", canonical, ok)
+	}
+}
+
 func TestCanonicalPiApprovalEventIsStrictAndSessionScoped(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	adminCookie := login(t, server)

@@ -298,6 +298,8 @@ type PiChatMessage struct {
 	Text      string       `json:"text,omitempty"`
 	Tools     []PiToolCall `json:"tools,omitempty"`
 	CreatedAt string       `json:"createdAt"`
+	// 压缩消息可携带压缩前的上下文 token 数，可选。
+	TokensBefore *int64 `json:"tokensBefore,omitempty"`
 	// 助手消息可携带该次生成的输出 token 数与实测速度。两个字段都可选，
 	// 旧版 sidecar 不提供时消息仍然合法，Web 端不展示速度。
 	OutputTokens          *int64   `json:"outputTokens,omitempty"`
@@ -310,7 +312,7 @@ func (m PiChatMessage) Validate() error {
 	if m.ID == "" || len(m.ID) > MaxPiChatMessageIDBytes || strings.ContainsAny(m.ID, "\x00\n\r\t /\\") {
 		return fmt.Errorf("invalid chat message id")
 	}
-	if m.Role != "user" && m.Role != "assistant" {
+	if m.Role != "user" && m.Role != "assistant" && m.Role != "compaction" {
 		return fmt.Errorf("invalid chat role")
 	}
 	if len(m.Text) > MaxPiPromptBytes || strings.Contains(m.Text, "\x00") {
@@ -318,6 +320,15 @@ func (m PiChatMessage) Validate() error {
 	}
 	if m.Role == "user" && (m.Text == "" || len(m.Tools) != 0) {
 		return fmt.Errorf("invalid user chat message")
+	}
+	if m.Role == "compaction" && (m.Text == "" || len(m.Tools) != 0 || m.Error != nil || m.OutputTokens != nil || m.OutputTokensPerSecond != nil) {
+		return fmt.Errorf("invalid compaction chat message")
+	}
+	if m.Role != "compaction" && m.TokensBefore != nil {
+		return fmt.Errorf("chat message cannot carry compaction tokens")
+	}
+	if m.TokensBefore != nil && (*m.TokensBefore < 1 || *m.TokensBefore > MaxPiContextTokens) {
+		return fmt.Errorf("invalid chat compaction tokens")
 	}
 	if m.Role == "user" && (m.OutputTokens != nil || m.OutputTokensPerSecond != nil) {
 		return fmt.Errorf("user chat message cannot carry token metrics")

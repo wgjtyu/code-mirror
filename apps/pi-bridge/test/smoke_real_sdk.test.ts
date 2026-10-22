@@ -108,7 +108,7 @@ test('real SDK bridge: startup diagnostics and ready handshake under PI_OFFLINE 
     }
     assert.equal(frame.kind, 'ready')
     assert.equal(frame.sdkVersion, '0.84.1')
-    assert.equal(frame.protocolVersion, 'pi-bridge.v11')
+    assert.equal(frame.protocolVersion, 'pi-bridge.v12')
     assert.equal(frame.capabilities.health, true)
     assert.equal(frame.capabilities.chat, true)
     assert.equal(frame.capabilities.modelCatalog, true)

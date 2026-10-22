@@ -663,7 +663,7 @@ func (r *PiRuntime) SetApprovalReviewer(enabled bool, providerID, modelID string
 // validated so a mismatched sidecar never silently keeps different bounds.
 func (r *PiRuntime) applySideOperationLimits(ctx context.Context) error {
 	r.mu.Lock()
-	supportsLimits := r.caps != nil && (r.caps.ProtocolVersion == piProtocolVersion || r.caps.ProtocolVersion == piContextUsageProtocolVersion)
+	supportsLimits := r.caps != nil && (r.caps.ProtocolVersion == piProtocolVersion || r.caps.ProtocolVersion == piTokenSpeedProtocolVersion || r.caps.ProtocolVersion == piContextUsageProtocolVersion)
 	available := r.state == PiStateReady && supportsLimits
 	r.mu.Unlock()
 	if !available {

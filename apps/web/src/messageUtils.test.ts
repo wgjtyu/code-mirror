@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { completedTimeValue, createdTimeValue, formatCompletedTime, sessionHasTerminalError } from "./messageUtils";
+import { completedTimeValue, createdTimeValue, formatCompletedTime, printableMessageMarkdown, sessionHasTerminalError } from "./messageUtils";
 import { piChatMessagesToBundles } from "./piEvent";
 
 describe("createdTimeValue", () => {
@@ -52,6 +52,15 @@ describe("completedTimeValue", () => {
     const ts = new Date(2026, 0, 2, 18, 23, 41).getTime();
     expect(completedTimeValue({ completed: ts })).toBe(ts);
     expect(completedTimeValue({ created: 1, completed: ts })).toBe(ts);
+  });
+});
+
+describe("printableMessageMarkdown", () => {
+  it("includes compaction summaries as printable content", () => {
+    expect(printableMessageMarkdown({
+      info: { id: "pim_compact", role: "compaction" },
+      parts: [{ id: "pim_compact:compaction", type: "compaction", summary: "Earlier work\n\n## Next\nShip it" }],
+    })).toBe("Earlier work\n\n## Next\nShip it");
   });
 });
 

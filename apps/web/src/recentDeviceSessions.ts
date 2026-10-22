@@ -153,7 +153,8 @@ export function previewMessage(message?: MessageBundle): {
   if (!message) return { text: "No recent message", role: "Activity", time: 0 };
   const role = messageRole(message);
   for (const part of message.parts || []) {
-    if (part.type === "text") {
+    // 压缩摘要是最近活动中最有信息量的文本，优先展示。
+    if (part.type === "text" || part.type === "compaction") {
       const text = textPartValue(part);
       if (typeof text === "string")
         return {
@@ -165,7 +166,7 @@ export function previewMessage(message?: MessageBundle): {
     if (
       part.type === "tool" ||
       part.type === "file" ||
-      ["retry", "step-finish", "compaction"].includes(String(part.type))
+      ["retry", "step-finish"].includes(String(part.type))
     ) {
       return {
         text: `${role} activity`,
@@ -201,6 +202,7 @@ function compareRecentSessions(a: RecentCandidate, b: RecentCandidate): number {
 function messageRole(message: MessageBundle): string {
   if (message.info.role === "user") return "You";
   if (message.info.role === "assistant") return "Assistant";
+  if (message.info.role === "compaction") return "Compaction";
   return "Activity";
 }
 

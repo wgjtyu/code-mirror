@@ -32,7 +32,8 @@ export function sessionTerminalErrorSummary(messages: MessageBundle[]) {
 
 export function printableMessageMarkdown(message: MessageBundle) {
   return safeParts(message)
-    .filter((part) => stringPartValue(part.type) === "text")
+    // 压缩摘要也是可复制的正文内容。
+    .filter((part) => ["text", "compaction"].includes(stringPartValue(part.type)))
     .map(partText)
     .map((text) => text.trim())
     .filter(Boolean)

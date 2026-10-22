@@ -224,6 +224,35 @@ func TestPiChatMessageValidate(t *testing.T) {
 	}
 }
 
+func TestPiCompactionMessageValidate(t *testing.T) {
+	tokensBefore := int64(12_000)
+	valid := PiChatMessage{ID: "pim_compaction", Role: "compaction", Text: "Earlier work completed.", TokensBefore: &tokensBefore, CreatedAt: testNow}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid compaction message rejected: %v", err)
+	}
+	// tokensBefore 是可选字段，不带时仍然合法。
+	valid.TokensBefore = nil
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("compaction message without tokens rejected: %v", err)
+	}
+	zero, negative, tooLarge := int64(0), int64(-1), int64(MaxPiContextTokens+1)
+	for name, message := range map[string]PiChatMessage{
+		"empty text":       {Role: "compaction", CreatedAt: testNow},
+		"tools":            {Role: "compaction", Text: "summary", Tools: []PiToolCall{{ID: "pit_1", Name: "read", Input: map[string]any{"path": "a"}, Status: "completed"}}, CreatedAt: testNow},
+		"error":            {Role: "compaction", Text: "summary", Error: &PiChatMessageError{Reason: "error"}, CreatedAt: testNow},
+		"output tokens":    {Role: "compaction", Text: "summary", OutputTokens: &tokensBefore, CreatedAt: testNow},
+		"user tokens":      {Role: "user", Text: "hello", TokensBefore: &tokensBefore, CreatedAt: testNow},
+		"assistant tokens": {Role: "assistant", Text: "hello", TokensBefore: &tokensBefore, CreatedAt: testNow},
+		"zero tokens":      {Role: "compaction", Text: "summary", TokensBefore: &zero, CreatedAt: testNow},
+		"negative tokens":  {Role: "compaction", Text: "summary", TokensBefore: &negative, CreatedAt: testNow},
+		"large tokens":     {Role: "compaction", Text: "summary", TokensBefore: &tooLarge, CreatedAt: testNow},
+	} {
+		if err := message.Validate(); err == nil {
+			t.Errorf("%s: expected validation error", name)
+		}
+	}
+}
+
 func TestPiChatMessageTokenMetricsValidate(t *testing.T) {
 	outputTokens, tokensPerSecond := int64(120), 42.5
 	valid := PiChatMessage{ID: "pim_speed", Role: "assistant", Text: "hello", CreatedAt: testNow, OutputTokens: &outputTokens, OutputTokensPerSecond: &tokensPerSecond}

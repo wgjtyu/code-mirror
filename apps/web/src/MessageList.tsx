@@ -228,7 +228,7 @@ function MessageGroupCardBase({
   return (
     <Card className={`message-card role-${group.role || "message"}`} data-message-id={lastMessage.info.id} withBorder>
       <Group justify="space-between" align="center" mb="xs">
-        <Badge className="message-role-badge" color={group.role === "assistant" ? "blue" : "cyan"} variant="light">{group.role || "message"}</Badge>
+        <Badge className="message-role-badge" color={group.role === "user" ? "cyan" : "blue"} variant="light">{group.role || "message"}</Badge>
         {timestamp && <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>{timestamp}</Text>}
       </Group>
       <Stack gap="xs">

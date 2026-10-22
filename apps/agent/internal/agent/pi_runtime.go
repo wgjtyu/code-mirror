@@ -24,7 +24,8 @@ import (
 )
 
 const (
-	piProtocolVersion                = "pi-bridge.v11"
+	piProtocolVersion                = "pi-bridge.v12"
+	piTokenSpeedProtocolVersion      = "pi-bridge.v11"
 	piContextUsageProtocolVersion    = "pi-bridge.v10"
 	piModelInvocationProtocolVersion = "pi-bridge.v9"
 	piBrokerProtocolVersion          = "pi-bridge.v8"
@@ -331,9 +332,9 @@ type piGen struct {
 }
 
 type PiRuntime struct {
-	config       Config
-	logger       *zap.Logger
-	diagnostics  *DiagnosticEmitter
+	config      Config
+	logger      *zap.Logger
+	diagnostics *DiagnosticEmitter
 	// piNotify 是进程级的通知上报器（ADR-0099）。runtime 检测到 busy→idle
 	// 跳变或新待审批时向它上报。可以为空。
 	piNotify     *PiNotifyEmitter
@@ -796,7 +797,7 @@ func (c *genChannels) readyFrameAllowed(protocolVersion string) bool {
 	if !c.readyStageSeen {
 		return true
 	}
-	return (protocolVersion == piProtocolVersion || protocolVersion == piContextUsageProtocolVersion || protocolVersion == piModelInvocationProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion) && c.readyStageActive && c.readyStage == protocol.AgentDiagnosticReadyStageReadyWrite
+	return (protocolVersion == piProtocolVersion || protocolVersion == piTokenSpeedProtocolVersion || protocolVersion == piContextUsageProtocolVersion || protocolVersion == piModelInvocationProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion) && c.readyStageActive && c.readyStage == protocol.AgentDiagnosticReadyStageReadyWrite
 }
 
 // finish sets the generation's terminal result exactly once and closes doneCh.
@@ -1523,7 +1524,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 	}
 	modelCatalog := false
 	modelSelection := false
-	if protocolVersion == piProtocolVersion || protocolVersion == piContextUsageProtocolVersion || protocolVersion == piModelInvocationProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion || protocolVersion == piModelProtocolVersion {
+	if protocolVersion == piProtocolVersion || protocolVersion == piTokenSpeedProtocolVersion || protocolVersion == piContextUsageProtocolVersion || protocolVersion == piModelInvocationProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion || protocolVersion == piModelProtocolVersion {
 		modelCatalog, err = b("modelCatalog", rc.ModelCatalog)
 		if err != nil {
 			return nil, err
@@ -1547,7 +1548,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 		return nil, err
 	}
 	readOnlyTools := false
-	if protocolVersion == piProtocolVersion || protocolVersion == piContextUsageProtocolVersion || protocolVersion == piModelInvocationProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion {
+	if protocolVersion == piProtocolVersion || protocolVersion == piTokenSpeedProtocolVersion || protocolVersion == piContextUsageProtocolVersion || protocolVersion == piModelInvocationProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion {
 		readOnlyTools, err = b("readOnlyTools", rc.ReadOnlyTools)
 		if err != nil {
 			return nil, err
@@ -1557,7 +1558,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 	}
 	workspaceMutationTools := false
 	toolApprovals := false
-	if protocolVersion == piProtocolVersion || protocolVersion == piContextUsageProtocolVersion || protocolVersion == piModelInvocationProtocolVersion || protocolVersion == piBrokerProtocolVersion {
+	if protocolVersion == piProtocolVersion || protocolVersion == piTokenSpeedProtocolVersion || protocolVersion == piContextUsageProtocolVersion || protocolVersion == piModelInvocationProtocolVersion || protocolVersion == piBrokerProtocolVersion {
 		workspaceMutationTools, err = b("workspaceMutationTools", rc.WorkspaceMutationTools)
 		if err != nil {
 			return nil, err
@@ -1629,24 +1630,24 @@ func (r *PiRuntime) validateReadyLocked(frame piFrame) bool {
 	if !nodeVersionSupported(frame.Version) {
 		return false
 	}
-	protocolOK := frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piContextUsageProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion || frame.ProtocolVersion == piLegacyChatProtocolVersion
+	protocolOK := frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piTokenSpeedProtocolVersion || frame.ProtocolVersion == piContextUsageProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion || frame.ProtocolVersion == piLegacyChatProtocolVersion
 	modelCapsOK := !caps.ModelCatalog && !caps.ModelSelection
-	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piContextUsageProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion {
+	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piTokenSpeedProtocolVersion || frame.ProtocolVersion == piContextUsageProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion {
 		modelCapsOK = caps.ModelCatalog && caps.ModelSelection
 	}
 	toolCapsOK := !caps.ReadOnlyTools
-	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piContextUsageProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion {
+	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piTokenSpeedProtocolVersion || frame.ProtocolVersion == piContextUsageProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion {
 		toolCapsOK = caps.ReadOnlyTools
 	}
 	brokerCapsOK := !caps.WorkspaceMutationTools && !caps.ToolApprovals
-	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piContextUsageProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion {
+	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piTokenSpeedProtocolVersion || frame.ProtocolVersion == piContextUsageProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion {
 		brokerCapsOK = caps.WorkspaceMutationTools && caps.ToolApprovals
 	}
 	// v9 introduced optional direct model invocation for the approval reviewer.
 	// Keep accepting an older v9 bridge that advertises false; the broker will
 	// then fail closed to human approval. Older protocol versions must never
 	// advertise the capability because they do not define approval.review.
-	modelInvocationOK := !caps.ModelInvocation || frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piContextUsageProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion
+	modelInvocationOK := !caps.ModelInvocation || frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piTokenSpeedProtocolVersion || frame.ProtocolVersion == piContextUsageProtocolVersion || frame.ProtocolVersion == piModelInvocationProtocolVersion
 	return protocolOK &&
 		frame.SDKVersion == piExpectedSDKVersion &&
 		caps.Health == true && caps.Chat == true && caps.Events == true && caps.Direct == false &&

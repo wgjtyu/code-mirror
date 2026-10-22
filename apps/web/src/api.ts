@@ -1034,7 +1034,7 @@ export type PiToolCall = {
   output?: string;
 };
 export type PiChatMessageError = { reason: 'error' | 'length'; message?: string };
-export type PiChatMessage = { id: string; role: 'user' | 'assistant'; text?: string; tools?: PiToolCall[]; createdAt: string; outputTokens?: number; outputTokensPerSecond?: number; error?: PiChatMessageError };
+export type PiChatMessage = { id: string; role: 'user' | 'assistant' | 'compaction'; text?: string; tools?: PiToolCall[]; createdAt: string; tokensBefore?: number; outputTokens?: number; outputTokensPerSecond?: number; error?: PiChatMessageError };
 export type PiChatCursor = { epoch: string; sequence: number };
 // Pi 会话的上下文用量估算。tokens 为 null 表示暂不可知（例如刚压缩后）。
 export type PiContextUsage = { tokens: number | null; contextWindow: number };

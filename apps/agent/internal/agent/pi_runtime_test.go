@@ -153,7 +153,7 @@ func writeScript(t *testing.T, body string) string {
 }
 
 func readyFrame() string {
-	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v11","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":true,"readOnlyTools":true,"workspaceMutationTools":true,"toolApprovals":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v11"}}`
+	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v12","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":true,"readOnlyTools":true,"workspaceMutationTools":true,"toolApprovals":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v12"}}`
 }
 
 func TestFakeBridgeReadyHandshake(t *testing.T) {
@@ -683,9 +683,9 @@ func TestPiRuntimeAppliesSideOperationLimitsOnlyToV10AndNewerBridges(t *testing.
 	if err := rt.SetApprovalReviewer(true, "provider", "model", 60, 6, 12); err != nil {
 		t.Fatal(err)
 	}
-	// v10 and v11 both define limits.set; each must receive the live reviewer
+	// v10 through v12 define limits.set; each must receive the live reviewer
 	// limits and echo them.
-	for _, version := range []string{piContextUsageProtocolVersion, piProtocolVersion} {
+	for _, version := range []string{piContextUsageProtocolVersion, piTokenSpeedProtocolVersion, piProtocolVersion} {
 		rt.mu.Lock()
 		rt.caps.ProtocolVersion = version
 		rt.mu.Unlock()
@@ -750,8 +750,8 @@ func TestPiRuntimeModelInvocationCapabilityMatchesProtocol(t *testing.T) {
 		modelInvocation bool
 		wantValid       bool
 	}{
-		{name: "v10 advertises invocation", protocolVersion: piProtocolVersion, modelInvocation: true, wantValid: true},
-		{name: "older v10 omits invocation", protocolVersion: piProtocolVersion, modelInvocation: false, wantValid: true},
+		{name: "current protocol advertises invocation", protocolVersion: piProtocolVersion, modelInvocation: true, wantValid: true},
+		{name: "current protocol omits invocation", protocolVersion: piProtocolVersion, modelInvocation: false, wantValid: true},
 		{name: "v9 advertises invocation", protocolVersion: piModelInvocationProtocolVersion, modelInvocation: true, wantValid: true},
 		{name: "v8 has no invocation", protocolVersion: piBrokerProtocolVersion, modelInvocation: false, wantValid: true},
 		{name: "v8 cannot advertise invocation", protocolVersion: piBrokerProtocolVersion, modelInvocation: true, wantValid: false},
