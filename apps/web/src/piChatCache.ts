@@ -143,6 +143,12 @@ export function commitPiChatSnapshot(
             || (previous?.epoch !== snapshot.epoch && captured.revision !== scope.revision)))
         || (previous?.epoch === snapshot.epoch && (previous.sequence > snapshot.sequence
             || (previous.sequence === snapshot.sequence && (!captured || captured.eventRevision !== scope.eventRevision || captured.order <= scope.requestOrder))))) {
+        // 同一内容修订号的新事件（例如 message_start 产生的空增量）不改变缓存，
+        // 但事件编号已经前进。必须记录它，否则下一个事件会被误判为漏事件，触发
+        // 一次永远追不上的权威历史修复。
+        if (!captured && snapshot?.eventId !== undefined && previous?.epoch === snapshot.epoch && previous.sequence === snapshot.sequence) {
+            scope.lastEventId = Math.max(scope.lastEventId ?? 0, snapshot.eventId);
+        }
         select();
         return false;
     }

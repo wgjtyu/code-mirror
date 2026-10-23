@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { capturePiChatRequest, clearPiChatCache, commitPiChatSnapshot, getPiChatAnchor, getPiChatCursor, getPiChatLastEventId, invalidatePiChatRequests, isPiChatScopeCurrent, prunePiChatScopes } from "./piChatCache";
 import { useWebStore } from "./store";
 import { publishIndexedDbPurgeSignal } from "./indexedDbStorage";
+import { piChatEventGap } from "./piEvent";
 import { SESSION_MESSAGE_CACHE_LIMIT } from "./messageCacheDb";
 
 const epoch = "abcdefghijklmnop";
@@ -319,5 +320,25 @@ describe("piChatCache", () => {
         expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", { epoch: nextEpoch, sequence: 1, status: "idle", eventId: 0, messages: [message] })).toBe(true);
         // bridge 重启后编号从 1 重新计数，基线必须跟着 epoch 重置。
         expect(getPiChatLastEventId("user-a", "dev_1", "pis_1")).toBe(0);
+    });
+});
+
+describe("Pi chat event baseline", () => {
+    it("advances the event id for an event that does not change the revision", () => {
+        const epoch = "abcdefghijklmnop";
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", {
+            epoch, sequence: 5, status: "busy", eventId: 7,
+            messages: [{ id: "m1", role: "user", text: "hello", createdAt: "2026-09-09T00:00:01Z" }],
+        })).toBe(true);
+        // message_start 这类事件只推进事件编号，内容修订号不变。
+        expect(commitPiChatSnapshot("user-a", "dev_1", "pis_1", {
+            epoch, sequence: 5, status: "busy", eventId: 8, messages: [],
+        })).toBe(false);
+        expect(getPiChatLastEventId("user-a", "dev_1", "pis_1")).toBe(8);
+        // 后续事件从 8 继续，不再被判定为漏事件。
+        expect(piChatEventGap(getPiChatLastEventId("user-a", "dev_1", "pis_1"), {
+            type: "chat.delta", sessionId: "pis_1", epoch, sequence: 6, status: "busy",
+            messages: [], contextUsage: null, eventId: 9, prevEventId: 8,
+        })).toBe(false);
     });
 });
