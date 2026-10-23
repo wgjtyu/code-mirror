@@ -145,6 +145,28 @@ async function liveBridge(t: TestContext, options: { sessionFile?: string; onFra
     return { bridge, catalog, runtimes, frames, history, events, view, prompt }
 }
 
+test('SidecarBridge fake SDK publishes thinking during the run', async (t) => {
+    const { runtimes, events, view, prompt } = await liveBridge(t)
+    await prompt()
+    const sdk = runtimes[0]
+    const update = (thinking: string, text = '') => {
+        const content = [{ type: 'thinking', thinking }, ...(text ? [{ type: 'text', text }] : [])]
+        sdk.emit('message_update', { role: 'assistant', content, timestamp: 2 })
+    }
+    update('first thought')
+    await waitFor(() => view().at(-1)?.thinking === 'first thought')
+    assert.equal(events().at(-1)?.status, 'busy')
+    assert.equal(view().at(-1)?.text, undefined)
+    update('first thought, still thinking')
+    await waitFor(() => view().at(-1)?.thinking === 'first thought, still thinking')
+    update('first thought, still thinking', 'answer')
+    await waitFor(() => view().at(-1)?.text === 'answer')
+    assert.equal(view().at(-1)?.thinking, 'first thought, still thinking')
+    sdk.finish()
+    await waitFor(() => events().at(-1)?.status === 'idle')
+    assert.equal(view().at(-1)?.thinking, 'first thought, still thinking')
+})
+
 test('SidecarBridge fake SDK publishes coalesced partials before settlement and flushes final content', async (t) => {
     const { catalog, runtimes, history, events, prompt , view} = await liveBridge(t)
     const sdk = runtimes[0]
