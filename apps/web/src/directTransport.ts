@@ -11,6 +11,9 @@ const REQUEST_TIMEOUT_MS = 240_000;
 const CLOSE_EARLY_MS = 5_000;
 const EVENT_RETRY_MAX_MS = 30_000;
 const PING_INTERVAL_MS = 20_000;
+// PING_TIMEOUT_MS 限制一次 ping 等待任何入站帧的时间。超过它说明数据通道已经
+// 静默失效（半开连接、NAT 重绑定或对端发送循环停住），必须关闭并回退中继。
+const PING_TIMEOUT_MS = 20_000;
 const CANCELED_REQUEST_CAP = 128;
 const MESSAGE_QUEUE_MAX_FRAMES = 128;
 const MESSAGE_QUEUE_MAX_BYTES = 16 * 1024 * 1024;
@@ -281,6 +284,8 @@ class Transport {
   private queuedMessageBytes = 0;
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private reassembler = new DirectFrameReassembler(() => this.close("invalid_frame"));
+  // pendingPing 记录一次尚未收到任何入站帧的 ping。任何入站帧都算存活证明。
+  private pendingPing?: { id: number; timer: ReturnType<typeof setTimeout> };
   constructor(readonly deviceId: string, private readonly notify: () => void) {}
 
   async warm(): Promise<void> {
@@ -450,6 +455,7 @@ class Transport {
     clearTimeout(this.expiryTimer);
     clearTimeout(this.renewTimer);
     clearTimeout(this.readyTimer);
+    this.settlePendingPing();
     this.renewTimer = undefined;
     this.readyTimer = undefined;
     this.expiresAt = 0;
@@ -556,6 +562,8 @@ class Transport {
   private async message(generation: number, data: unknown) {
     try {
       if (!this.isCurrent(generation)) return;
+      // 任何入站帧都是存活证明，包括 pong、控制响应和事件。
+      this.settlePendingPing();
       emitActivity(this.deviceId);
       if (typeof data === "string") {
         const control = JSON.parse(data) as DirectEnvelope;
@@ -613,11 +621,31 @@ class Transport {
   }
 
   ping() {
+    if (this.state !== "ready") return;
+    if (this.pendingPing) {
+      // 上一次 ping 到现在没有任何入站帧：数据通道已经静默失效。
+      this.close("ping_timeout");
+      return;
+    }
+    const id = this.nextID++;
+    const timer = setTimeout(() => {
+      if (this.pendingPing?.id !== id) return;
+      this.pendingPing = undefined;
+      this.close("ping_timeout");
+    }, PING_TIMEOUT_MS);
+    this.pendingPing = { id, timer };
     try {
-      this.send({ type: "ping", id: this.nextID++ });
+      this.send({ type: "ping", id });
     } catch {
+      this.settlePendingPing();
       this.close("ping_failed");
     }
+  }
+  // settlePendingPing 在任何入站帧到达时调用：数据通道仍然活着。
+  private settlePendingPing() {
+    if (!this.pendingPing) return;
+    clearTimeout(this.pendingPing.timer);
+    this.pendingPing = undefined;
   }
   private control(value: Record<string, unknown>): Promise<DirectEnvelope> {
     if (this.state !== "ready") return Promise.reject(new DirectTransportUnavailableError());

@@ -65,6 +65,19 @@ describe("usePiBackgroundApprovalStreams", () => {
         return { ...renderHook(() => usePiBackgroundApprovalStreams({ auth: "authenticated", selectedDeviceId: "dev_1", selectedSessionId: "pis_selected", notifyTaskCompleted })), notifyTaskCompleted };
     }
 
+    it("retries immediately when the stream reopens during a retry backoff", async () => {
+        vi.useFakeTimers();
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        vi.mocked(listPiChatHistory).mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ messages: finalMessages, cursor: { epoch, sequence: 2 }, status: "idle" });
+        renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        expect(listPiChatHistory).toHaveBeenCalledTimes(1);
+        // 退避计时器尚未触发时事件流重新打开：新的连接必须立即重试，
+        // 不能继续等到旧的退避结束。
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        expect(listPiChatHistory).toHaveBeenCalledTimes(2);
+    });
+
     it("retries failed bootstrap without more frames and caches final history before retiring", async () => {
         vi.useFakeTimers();
         vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });

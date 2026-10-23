@@ -275,8 +275,14 @@ export function usePiRealtimeEventStream({
         if (approvalSnapshotQueued && isCurrent()) void refreshApprovalSnapshot();
       }
     };
-    const refreshAuthoritativeSnapshot = async () => {
+    const refreshAuthoritativeSnapshot = async (force = false) => {
       if (!isCurrent()) return;
+      if (force && retryTimer !== undefined) {
+        // 新的连接或新的错误让旧的退避失效：立即重试，避免把恢复拖到 8 秒之后。
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+        retryDelay = 250;
+      }
       if (snapshotInFlight) {
         snapshotQueued = true;
         return;
@@ -345,11 +351,12 @@ export function usePiRealtimeEventStream({
       } finally {
         snapshotInFlight = false;
         if (snapshotQueued && isCurrent() && retryTimer === undefined) {
+            trace("snapshot_retry");
             retryTimer = setTimeout(() => {
                 retryTimer = undefined;
                 void refreshAuthoritativeSnapshot();
             }, retryDelay);
-            retryDelay = Math.min(retryDelay * 2, 8000);
+            retryDelay = Math.min(retryDelay * 2, 2000);
         }
       }
     };
@@ -364,7 +371,7 @@ export function usePiRealtimeEventStream({
       cursor = undefined;
       buffered = [];
       bufferedBytes = 0;
-      void refreshAuthoritativeSnapshot();
+      void refreshAuthoritativeSnapshot(true);
       approvalCursor = undefined;
       approvalBuffered = [];
       approvalBufferedBytes = 0;
@@ -519,7 +526,7 @@ export function usePiRealtimeEventStream({
       approvalSnapshotGeneration++;
       void refreshApprovalSnapshot();
       setEventState("reconnecting");
-      void refreshAuthoritativeSnapshot();
+      void refreshAuthoritativeSnapshot(true);
     };
     const anchor = getPiChatAnchor(trustedUserId, trustedDeviceId, trustedSessionId);
     const routing = useWebStore.getState().piRoutingBySessionKey[`${trustedDeviceId}:${trustedSessionId}`];

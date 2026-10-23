@@ -116,8 +116,14 @@ export function usePiBackgroundApprovalStreams({
           // The realtime stream retries; approval details stay memory-only.
         }
       };
-      const refreshCompletion = async () => {
+      const refreshCompletion = async (force = false) => {
         if (!isSessionCurrent()) return;
+        if (force && retryTimer !== undefined) {
+            // 新的连接或新的错误让旧的退避失效：立即重试，避免把恢复拖到 8 秒之后。
+            clearTimeout(retryTimer);
+            retryTimer = undefined;
+            retryDelay = 250;
+        }
         if (chatInFlight) {
             chatQueued = true;
             return;
@@ -171,7 +177,7 @@ export function usePiBackgroundApprovalStreams({
                   retryTimer = undefined;
                   void refreshCompletion();
               }, retryDelay);
-              retryDelay = Math.min(retryDelay * 2, 8000);
+              retryDelay = Math.min(retryDelay * 2, 2000);
           }
         }
       };
@@ -195,7 +201,7 @@ export function usePiBackgroundApprovalStreams({
         chatRequired = undefined;
         invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
         void refreshSnapshot(snapshotGeneration);
-        void refreshCompletion();
+        void refreshCompletion(true);
       };
       const handleApprovalEvent = (data: string) => {
         if (!isSessionCurrent() || accountInteractionCovers("pi", deviceId)) return;
@@ -282,7 +288,7 @@ export function usePiBackgroundApprovalStreams({
         chatGeneration++;
         invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
         void refreshSnapshot(snapshotGeneration);
-        void refreshCompletion();
+        void refreshCompletion(true);
       };
       // 事件来源由 piEventStream 选择：直连可用时走 STUN 隧道，否则回退中继 SSE。
       stream = subscribePiSessionEvents(deviceId, sessionId, {
