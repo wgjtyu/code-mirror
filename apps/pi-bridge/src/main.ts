@@ -645,6 +645,10 @@ interface PersistedSessionSummary {
 }
 
 const METADATA_DISCOVERY_TIMEOUT = 2_000
+// SESSION_INFOS_TTL_MS 限定项目会话目录扫描结果的存活时间。SDK 的 list 会
+// 逐个解析会话文件，大目录需要数百毫秒；短 TTL 让同一时刻的请求共用一次扫描，
+// 写入操作会主动失效缓存。
+const SESSION_INFOS_TTL_MS = 1_000
 
 function sessionFileSnapshot(path: string): SessionFileSnapshot | null {
   try {
@@ -674,6 +678,31 @@ function sessionFileSize(path: string | undefined): number {
 export class SidecarSessionCatalog {
     private chatUpdateListener?: (sessionId: string, cwd: string) => void
     private readonly chatRevisions = new Map<string, { fingerprint: string; sequence: number }>()
+    private readonly sessionInfosCache = new Map<string, { startedAt: number; value: Promise<SessionInfo[]> }>()
+
+    // sessionInfos 返回单个项目会话目录的扫描结果。并发的相同请求共享同一个
+    // Promise，1 秒内的重复读取复用结果。listAll 不经过这里：目录级列表仍需
+    // 立即反映外部改名和新会话。
+    private async sessionInfos(cwd: string): Promise<SessionInfo[]> {
+        if (!this.sessionManager) return []
+        const cached = this.sessionInfosCache.get(cwd)
+        if (cached && Date.now() - cached.startedAt < SESSION_INFOS_TTL_MS) return cached.value
+        const value = this.sessionManager.list(cwd)
+        this.sessionInfosCache.set(cwd, { startedAt: Date.now(), value })
+        try {
+            return await value
+        } catch (error) {
+            // 失败结果不能留在缓存里，下一次调用必须重新扫描。
+            if (this.sessionInfosCache.get(cwd)?.value === value) this.sessionInfosCache.delete(cwd)
+            throw error
+        }
+    }
+
+    // invalidateSessionInfos 丢弃扫描缓存。任何会改变会话目录内容的操作都必须
+    // 调用它，避免新增、删除、改名或外部重载后被缓存掩盖。
+    private invalidateSessionInfos(): void {
+        this.sessionInfosCache.clear()
+    }
 
     setChatUpdateListener(listener?: (sessionId: string, cwd: string) => void): void {
         this.chatUpdateListener = listener
@@ -752,7 +781,7 @@ export class SidecarSessionCatalog {
         if (!discovery) {
             const targetCanonical = this.realpathOrNull(entry.cwd)
             const directories = targetCanonical && targetCanonical !== entry.cwd ? [entry.cwd, targetCanonical] : [entry.cwd]
-            discovery = Promise.all(directories.map((cwd) => this.sessionManager!.list(cwd))).then((groups) => {
+            discovery = Promise.all(directories.map((cwd) => this.sessionInfos(cwd))).then((groups) => {
                 const info = groups.flat().find((candidate) => {
                     if (candidate.id !== entry.nativeId) return false
                     if (entry.sessionFile && candidate.path === entry.sessionFile) return true
@@ -1123,6 +1152,7 @@ export class SidecarSessionCatalog {
       closing: false,
     }
     this.active.set(key, entry)
+    this.invalidateSessionInfos()
     return {
       nativeId: entry.nativeId,
       cwd: entry.cwd,
@@ -1140,18 +1170,22 @@ export class SidecarSessionCatalog {
   // the SDK path, builds a runtime, stores it active, and returns
   // persisted:true active:true (D9). Canceled after runtime construction aborts
   // + disposes the runtime and never inserts it (C7).
-  async getSession(params: { sessionId: string; cwd?: string; signal?: AbortSignal }): Promise<PiSessionResult> {
+  // getSession 返回会话摘要。includePersisted 为 false 时跳过持久化元数据发现：
+  // chat 热路径只需要已激活的 runtime，而元数据发现会扫描整个会话目录。
+  async getSession(params: { sessionId: string; cwd?: string; signal?: AbortSignal }, options: { includePersisted?: boolean } = {}): Promise<PiSessionResult> {
     if (!params.cwd) {
       throw new Error('cwd is required')
     }
     const entry = this.activeEntry(params.cwd, params.sessionId)
     if (entry) {
       await this.refreshEntryIfChanged(entry)
-      try {
-        const persisted = await this.persistedSummaryForEntry(entry, params.signal)
-        if (persisted) return this.mergePersistedSummary(entry, persisted)
-      } catch {
-        // An already-active runtime remains usable when metadata discovery fails.
+      if (options.includePersisted !== false) {
+        try {
+          const persisted = await this.persistedSummaryForEntry(entry, params.signal)
+          if (persisted) return this.mergePersistedSummary(entry, persisted)
+        } catch {
+          // An already-active runtime remains usable when metadata discovery fails.
+        }
       }
       return this.activeSummary(entry)
     }
@@ -1298,6 +1332,7 @@ export class SidecarSessionCatalog {
       .finally(() => { this.closing.delete(key!) })
     this.closing.set(key!, closing)
     await closing
+    this.invalidateSessionInfos()
     return { ok: true, sessionId: params.sessionId }
   }
 
@@ -1327,6 +1362,7 @@ export class SidecarSessionCatalog {
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
       }
     }
+    this.invalidateSessionInfos()
     return { ok: true, sessionId: params.sessionId }
   }
 
@@ -1449,6 +1485,7 @@ export class SidecarSessionCatalog {
         const name = normalizeGeneratedSessionName(response)
         if (!name) throw new Error('model returned an empty session name')
         entry.manager.appendSessionInfo(name)
+        this.invalidateSessionInfos()
         entry.title = name
         entry.titleFromSdk = true
         entry.modifiedAt = nowIso()
@@ -1589,6 +1626,8 @@ export class SidecarSessionCatalog {
     entry.sessionVersion = loaded.version
     entry.messageCount = Math.max(entry.messageCount, runtime.session.state?.messages?.length ?? 0)
     entry.persisted = true
+    // 外部写入已改变会话文件，目录扫描缓存必须失效。
+    this.invalidateSessionInfos()
     if (persisted) this.mergePersistedSummary(entry, persisted)
     this.bindChatUpdates(entry)
     try {
@@ -1880,7 +1919,9 @@ export class SidecarSessionCatalog {
   }
 
   private async chatEntry(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<ActiveEntry> {
-    await this.getSession(params)
+    // chat 热路径不需要持久化元数据；跳过目录扫描，避免每次请求都重新读取
+    // 所有会话文件。需要元数据的调用方（session.get）默认仍会执行发现。
+    await this.getSession(params, { includePersisted: false })
     const entry = this.activeEntry(params.cwd, params.sessionId)
     if (!entry) throw new Error('session not active')
     await this.refreshEntryIfChanged(entry)

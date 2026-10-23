@@ -1082,3 +1082,66 @@ test('session status index includes active title and activity time', async (t) =
     assert.ok(sessionRef.createdAt, 'active session createdAt missing')
     assert.ok(Number.isFinite(Date.parse(sessionRef.modifiedAt!)))
 })
+
+// scanCatalog 建立一个记录目录扫描次数的 bridge。SDK 的 list/listAll 会逐个解析
+// 会话文件，测试只需观察调用次数，不需要真实文件。
+async function scanCatalog(t: TestContext) {
+    const catalog = new SidecarSessionCatalog()
+    const counts = { list: 0, listAll: 0 }
+    let failNextList = false
+    const manager = { getSessionId: () => ref.sessionId, getCwd: () => ref.cwd, getSessionFile: () => undefined }
+    catalog.setSessionManager({
+        create: () => manager,
+        open: () => manager,
+        list: async () => {
+            counts.list += 1
+            if (failNextList) { failNextList = false; throw new Error('scan failed') }
+            return []
+        },
+        listAll: async () => { counts.listAll += 1; return [] },
+    } as never)
+    catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {} }, dispose: async () => {} }))
+    catalog.setChatRuntimeFactory(async () => ({ session: new FakeSDKSession(), dispose: async () => {} }))
+    const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true, async () => {})
+    t.after(async () => {
+        await bridge.dispose()
+        await catalog.disposeAll()
+    })
+    return { bridge, counts, failList: () => { failNextList = true } }
+}
+
+test('chat operations do not rescan the session directory', async (t) => {
+    const { bridge, counts } = await scanCatalog(t)
+    assert.equal((await bridge.handle('session.create', ref)).ok, true)
+    assert.equal((await bridge.handle('chat.history', ref)).ok, true)
+    assert.equal((await bridge.handle('chat.history', ref)).ok, true)
+    assert.equal(counts.list, 0, 'chat history must not scan the session directory')
+    assert.equal(counts.listAll, 0, 'chat history must not scan all session directories')
+    // session.get 仍返回持久化元数据，因此保留一次目录扫描。
+    assert.equal((await bridge.handle('session.get', ref)).ok, true)
+    assert.equal(counts.list, 1, 'session.get must keep discovering persisted metadata')
+})
+
+test('session metadata scans are shared within the cache window', async (t) => {
+    const { bridge, counts } = await scanCatalog(t)
+    assert.equal((await bridge.handle('session.create', ref)).ok, true)
+    assert.equal((await bridge.handle('session.get', ref)).ok, true)
+    assert.equal((await bridge.handle('session.get', ref)).ok, true)
+    assert.equal(counts.list, 1, 'concurrent metadata reads must share one scan')
+    // 任何改变目录内容的操作都必须让缓存失效。
+    assert.equal((await bridge.handle('session.close', ref)).ok, true)
+    assert.equal((await bridge.handle('session.create', ref)).ok, true)
+    assert.equal((await bridge.handle('session.get', ref)).ok, true)
+    assert.equal(counts.list, 2, 'session writes must invalidate the scan cache')
+})
+
+test('a failed metadata scan is not cached', async (t) => {
+    const { bridge, counts, failList } = await scanCatalog(t)
+    assert.equal((await bridge.handle('session.create', ref)).ok, true)
+    failList()
+    // 元数据发现失败时活跃 runtime 仍可用。
+    assert.equal((await bridge.handle('session.get', ref)).ok, true)
+    assert.equal(counts.list, 1)
+    assert.equal((await bridge.handle('session.get', ref)).ok, true)
+    assert.equal(counts.list, 2, 'a failed scan must be retried on the next call')
+})
