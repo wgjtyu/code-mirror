@@ -724,7 +724,9 @@ export class SidecarSessionCatalog {
             // 新生成开始时丢弃上一轮的速度，避免流式期间展示旧数据。
             if (event.type === 'message_start' && asRecord(event.message)?.role === 'assistant') entry.lastGeneration = undefined
             if (event.type === 'message_end') this.recordGeneration(entry, event.message)
-            this.updateChatMetadata(entry)
+            // 只有消息或工具边界才算活动时间。流式 token 更新会改变正文，但不应该
+            // 改变目录索引的活动时间（协议约定它以索引扫描周期为粒度）。
+            this.updateChatMetadata(entry, event.type !== 'message_start' && event.type !== 'message_update')
             this.chatUpdateListener?.(entry.nativeId, entry.cwd)
         })
         if (unsubscribe) entry.unsubscribeChat = () => {
@@ -734,9 +736,11 @@ export class SidecarSessionCatalog {
         }
     }
 
-    private updateChatMetadata(entry: ActiveEntry): void {
+    private updateChatMetadata(entry: ActiveEntry, touchActivity = true): void {
         const state = entry.runtime.session.state
-        entry.modifiedAt = nowIso()
+        // touchActivity 为 false 时只刷新消息数，不动活动时间。目录索引按活动时间
+        // 生成签名，逐 token 更新会让整个索引在每次流式更新时重发。
+        if (touchActivity) entry.modifiedAt = nowIso()
         entry.messageCount = Math.max(entry.messageCount, (state?.messages?.length ?? 0) + (state?.streamingMessage ? 1 : 0))
     }
 

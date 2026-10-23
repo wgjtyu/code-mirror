@@ -1167,3 +1167,23 @@ test('a failed metadata scan is not cached', async (t) => {
     assert.equal((await bridge.handle('session.get', ref)).ok, true)
     assert.equal(counts.list, 2, 'a failed scan must be retried on the next call')
 })
+
+test('streaming text updates do not resend the session status index', async (t) => {
+    const { frames, prompt, runtimes } = await liveBridge(t)
+    const statusFrames = () => frames.filter((frame) => frame.kind === 'event' && frame.event === 'pi-session-status-index')
+    await prompt()
+    await waitFor(() => statusFrames().length > 0)
+    await delay(20)
+    const baseline = statusFrames().length
+    // 流式正文更新只改变聊天事件，不应改变目录索引的活动时间。
+    for (const text of ['a', 'ab', 'abc']) {
+        runtimes[0].partial(text)
+        await delay(5)
+    }
+    // 等待聊天增量的节流窗口与索引写入完成。
+    await delay(250)
+    assert.equal(statusFrames().length, baseline, 'streaming updates must not resend the status index')
+    // 消息结束后活动时间变化，索引必须更新。
+    runtimes[0].finish('done')
+    await waitFor(() => statusFrames().length > baseline)
+})
