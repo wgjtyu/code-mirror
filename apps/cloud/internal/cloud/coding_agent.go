@@ -1064,10 +1064,20 @@ func (s *Server) respondCodingAgent(w *codedAgentResponseWriter, operation strin
 		return s.respondSessionList(w, deviceID, user, authCtx, response.Body)
 	case protocol.PiOpSessionCreate:
 		return s.respondSessionCreate(w, deviceID, user, authCtx, response.Body, tunnel)
-	case protocol.PiOpSessionGet, protocol.PiOpSessionNameRegenerate:
+	case protocol.PiOpSessionGet:
 		return s.respondSessionGet(w, deviceID, user, authCtx, response.Body)
+	case protocol.PiOpSessionNameRegenerate:
+		if err := s.respondSessionGet(w, deviceID, user, authCtx, response.Body); err != nil {
+			return err
+		}
+		s.invalidatePiCatalogProject(deviceID, authCtx.projectPath)
+		return nil
 	case protocol.PiOpSessionClose:
-		return s.respondSessionClose(w, deviceID, user, authCtx, response.Body)
+		if err := s.respondSessionClose(w, deviceID, user, authCtx, response.Body); err != nil {
+			return err
+		}
+		s.invalidatePiCatalogProject(deviceID, authCtx.projectPath)
+		return nil
 	case protocol.PiOpChatHistory:
 		return respondPiChatHistory(w, response.Body)
 	case protocol.PiOpChatPrompt:
@@ -1489,6 +1499,7 @@ func (s *Server) respondSessionCreate(w http.ResponseWriter, deviceID string, us
 			message:  "could not persist session",
 		}
 	}
+	s.invalidatePiCatalogProject(deviceID, authCtx.projectPath)
 	public := toPublicSession(meta)
 	public.AccessRole = s.piSessionAccessRole(user, meta)
 	writeJSON(w, http.StatusOK, map[string]any{"session": public})

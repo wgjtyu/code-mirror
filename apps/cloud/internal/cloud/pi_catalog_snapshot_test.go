@@ -1,13 +1,17 @@
 package cloud
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"code-mirror/packages/protocol"
+	"nhooyr.io/websocket"
 )
 
 func pushPiCatalogIndex(t *testing.T, server *Server, device Device, owner User, nativeID, cwd, title string, sequence uint64) protocol.PiSessionStatusIndexEvent {
@@ -124,5 +128,157 @@ func TestPiCatalogSnapshotDoesNotServeEmptyProject(t *testing.T) {
 	recorder := listProjectSessionsRequest(t, server, cookie, emptyProjectID, device.ID)
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("empty snapshot served without tunnel: status = %d body = %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+// TestDerivedPiCatalogSnapshotServesProjectWithoutTunnel 证明一次权威
+// session.list 结果可以支撑后续目录请求，不再回退到设备重新列举。
+func TestDerivedPiCatalogSnapshotServesProjectWithoutTunnel(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	device := createDeviceForTest(t, server, cookie, "pi").Device
+	meta := insertPiEventSession(t, server, device, owner.ID, "/work/proj", "derived_native")
+	if _, err := server.resources.db.Exec(`UPDATE pi_sessions SET title = ? WHERE id = ?`, "Derived title", meta.ID); err != nil {
+		t.Fatalf("update title: %v", err)
+	}
+	row, err := server.piSessionByID(meta.ID)
+	if err != nil {
+		t.Fatalf("reload session: %v", err)
+	}
+	server.mergePiCatalogProjectSnapshot(device.ID, meta.Cwd, []*piSessionRow{row})
+
+	recorder := listProjectSessionsRequest(t, server, cookie, meta.ProjectID, device.ID)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", recorder.Code, recorder.Body.String())
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, "Derived title") || !strings.Contains(body, meta.ID) {
+		t.Fatalf("derived snapshot response missing session: %s", body)
+	}
+}
+
+// TestDerivedPiCatalogSnapshotKeepsOtherProjects 证明补建一个项目不会丢掉其他
+// 项目已经推送的 refs。
+func TestDerivedPiCatalogSnapshotKeepsOtherProjects(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	device := createDeviceForTest(t, server, cookie, "pi").Device
+	first := insertPiEventSession(t, server, device, owner.ID, "/work/one", "derived_one")
+	pushPiCatalogIndex(t, server, device, owner, first.NativeID, first.Cwd, "First title", 1)
+	second := insertPiEventSession(t, server, device, owner.ID, "/work/two", "derived_two")
+	secondRow, err := server.piSessionByID(second.ID)
+	if err != nil {
+		t.Fatalf("reload second session: %v", err)
+	}
+	server.mergePiCatalogProjectSnapshot(device.ID, second.Cwd, []*piSessionRow{secondRow})
+
+	firstRecorder := listProjectSessionsRequest(t, server, cookie, first.ProjectID, device.ID)
+	if firstRecorder.Code != http.StatusOK {
+		t.Fatalf("first project status = %d body = %s", firstRecorder.Code, firstRecorder.Body.String())
+	}
+	if !strings.Contains(firstRecorder.Body.String(), "First title") {
+		t.Fatalf("first project lost its pushed refs: %s", firstRecorder.Body.String())
+	}
+	secondRecorder := listProjectSessionsRequest(t, server, cookie, second.ProjectID, device.ID)
+	if secondRecorder.Code != http.StatusOK {
+		t.Fatalf("second project status = %d body = %s", secondRecorder.Code, secondRecorder.Body.String())
+	}
+	if !strings.Contains(secondRecorder.Body.String(), second.ID) {
+		t.Fatalf("second project missing derived session: %s", secondRecorder.Body.String())
+	}
+}
+
+// TestProjectCatalogServesFromDerivedSnapshot 证明目录请求在第一次回退读取设备后，
+// 会使用补建的快照继续服务，不再重复列举设备。
+func TestProjectCatalogServesFromDerivedSnapshot(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	device := createTestPiDevice(t, server)
+	cookie := login(t, server)
+
+	fakeAgent := newFakePiAgent()
+	fakeAgent.setSeededSessions([]seededSession{{nativeId: "derived_native", cwd: "/opt/cm-root/proj1"}})
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + device.ID + "&backendKind=pi"
+	wsHeaders := http.Header{}
+	wsHeaders.Set("Authorization", "Bearer "+device.Token)
+	wsCtx, wsCancel := context.WithCancel(context.Background())
+	defer wsCancel()
+	wsConn, _, err := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{HTTPHeader: wsHeaders})
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+	go fakeAgent.handle(wsConn)
+	waitForTunnel(t, server, device.ID)
+
+	// project.list 落库项目，供目录接口解析。
+	listProjects := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/coding-agent", strings.NewReader(`{"operation":"project.list"}`))
+	listProjects.AddCookie(cookie)
+	projectsRecorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(projectsRecorder, listProjects)
+	if projectsRecorder.Code != http.StatusOK {
+		t.Fatalf("project.list status = %d body = %s", projectsRecorder.Code, projectsRecorder.Body.String())
+	}
+	var projects struct {
+		Projects []struct {
+			ID string `json:"id"`
+		} `json:"projects"`
+	}
+	if err := json.NewDecoder(projectsRecorder.Body).Decode(&projects); err != nil || len(projects.Projects) == 0 {
+		t.Fatalf("decode projects: %v", err)
+	}
+	projectID := projects.Projects[0].ID
+
+	first := listProjectSessionsRequest(t, server, cookie, projectID, device.ID)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first catalog status = %d body = %s", first.Code, first.Body.String())
+	}
+	fakeAgent.mu.Lock()
+	firstLists := fakeAgent.listCallCount
+	fakeAgent.mu.Unlock()
+	if firstLists != 1 {
+		t.Fatalf("first catalog should read the device once, listCallCount = %d", firstLists)
+	}
+
+	second := listProjectSessionsRequest(t, server, cookie, projectID, device.ID)
+	if second.Code != http.StatusOK {
+		t.Fatalf("second catalog status = %d body = %s", second.Code, second.Body.String())
+	}
+	fakeAgent.mu.Lock()
+	secondLists := fakeAgent.listCallCount
+	fakeAgent.mu.Unlock()
+	if secondLists != firstLists {
+		t.Fatalf("second catalog must use the derived snapshot, listCallCount = %d", secondLists)
+	}
+}
+
+// TestInvalidatePiCatalogProjectDropsOnlyThatProject 证明写入失效只影响目标项目。
+func TestInvalidatePiCatalogProjectDropsOnlyThatProject(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	device := createDeviceForTest(t, server, cookie, "pi").Device
+	first := insertPiEventSession(t, server, device, owner.ID, "/work/one", "invalidate_one")
+	second := insertPiEventSession(t, server, device, owner.ID, "/work/two", "invalidate_two")
+	firstRow, err := server.piSessionByID(first.ID)
+	if err != nil {
+		t.Fatalf("reload first session: %v", err)
+	}
+	secondRow, err := server.piSessionByID(second.ID)
+	if err != nil {
+		t.Fatalf("reload second session: %v", err)
+	}
+	server.mergePiCatalogProjectSnapshot(device.ID, first.Cwd, []*piSessionRow{firstRow})
+	server.mergePiCatalogProjectSnapshot(device.ID, second.Cwd, []*piSessionRow{secondRow})
+
+	server.invalidatePiCatalogProject(device.ID, first.Cwd)
+	if _, _, ok := server.piCatalogCards(device.ID, projectResource{ID: first.ProjectID, Directory: first.Cwd}); ok {
+		t.Fatalf("invalidated project must fall back to the device")
+	}
+	if _, _, ok := server.piCatalogCards(device.ID, projectResource{ID: second.ProjectID, Directory: second.Cwd}); !ok {
+		t.Fatalf("other project must keep its derived snapshot")
 	}
 }

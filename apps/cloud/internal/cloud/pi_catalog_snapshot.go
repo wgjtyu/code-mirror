@@ -28,6 +28,10 @@ type piCatalogRowFallback struct {
 // 时都会推送，超过这个时间说明推送链路可能已经中断，回退到隧道读取。
 const piCatalogMaxAge = 2 * time.Minute
 
+// derivedPiCatalogEpoch 标记由一次权威 session.list 结果补建的目录快照。桥接推送
+// 使用独立的随机 epoch，因此下一次真实推送总能覆盖这个派生快照。
+const derivedPiCatalogEpoch = "derivedcatalogsnapshot"
+
 func (s *Server) storePiCatalogSnapshot(deviceID string, event protocol.PiSessionStatusIndexEvent) {
 	if s == nil || deviceID == "" || len(event.Refs) > protocol.MaxPiStatusIndexEntries {
 		return
@@ -57,6 +61,79 @@ func (s *Server) clearPiCatalogSnapshot(deviceID string) {
 	s.piCatalogMu.Lock()
 	defer s.piCatalogMu.Unlock()
 	delete(s.piCatalog, deviceID)
+}
+
+// mergePiCatalogProjectSnapshot 用一次权威 session.list 结果替换某个项目的 refs。
+// 其他项目的 refs 保持不变，快照时间置为当前，避免紧接着的目录请求再次回退到
+// 设备重新列举。传入的 metas 已经通过授权与规范化。
+func (s *Server) mergePiCatalogProjectSnapshot(deviceID, directory string, metas []*piSessionRow) {
+	if s == nil || deviceID == "" || directory == "" {
+		return
+	}
+	target := cleanDirectory(directory)
+	refs := make([]protocol.PiSessionStatusIndexRef, 0, len(metas))
+	for _, meta := range metas {
+		if meta == nil || cleanDirectory(meta.Cwd) != target {
+			continue
+		}
+		ref := protocol.PiSessionStatusIndexRef{
+			SessionID:  meta.NativeID,
+			Cwd:        meta.Cwd,
+			Status:     "idle",
+			Title:      meta.Title,
+			CreatedAt:  meta.CreatedAt.UTC().Format(time.RFC3339Nano),
+			ModifiedAt: meta.ModifiedAt.UTC().Format(time.RFC3339Nano),
+		}
+		if ref.Validate() != nil {
+			continue
+		}
+		refs = append(refs, ref)
+	}
+	s.piCatalogMu.Lock()
+	defer s.piCatalogMu.Unlock()
+	if s.piCatalog == nil {
+		s.piCatalog = map[string]piCatalogSnapshot{}
+	}
+	previous := s.piCatalog[deviceID]
+	merged := make([]protocol.PiSessionStatusIndexRef, 0, len(previous.Refs)+len(refs))
+	for _, ref := range previous.Refs {
+		if cleanDirectory(ref.Cwd) != target {
+			merged = append(merged, ref)
+		}
+	}
+	merged = append(merged, refs...)
+	s.piCatalog[deviceID] = piCatalogSnapshot{
+		Epoch:     derivedPiCatalogEpoch,
+		Sequence:  previous.Sequence + 1,
+		AppliedAt: time.Now().UTC(),
+		Refs:      merged,
+	}
+}
+
+// invalidatePiCatalogProject 丢弃某个项目的 refs，让下一次目录请求重新读取设备。
+// 会话创建、关闭、删除和改名都会调用它，避免补建快照把旧内容保留到过期为止。
+func (s *Server) invalidatePiCatalogProject(deviceID, directory string) {
+	if s == nil || deviceID == "" || directory == "" {
+		return
+	}
+	target := cleanDirectory(directory)
+	s.piCatalogMu.Lock()
+	defer s.piCatalogMu.Unlock()
+	snapshot, ok := s.piCatalog[deviceID]
+	if !ok {
+		return
+	}
+	kept := make([]protocol.PiSessionStatusIndexRef, 0, len(snapshot.Refs))
+	for _, ref := range snapshot.Refs {
+		if cleanDirectory(ref.Cwd) != target {
+			kept = append(kept, ref)
+		}
+	}
+	snapshot.Refs = kept
+	snapshot.Epoch = derivedPiCatalogEpoch
+	snapshot.Sequence++
+	snapshot.AppliedAt = time.Now().UTC()
+	s.piCatalog[deviceID] = snapshot
 }
 
 func (s *Server) cachedPiCatalogSnapshot(deviceID string) (piCatalogSnapshot, bool) {

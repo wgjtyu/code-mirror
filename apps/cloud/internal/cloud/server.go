@@ -912,6 +912,8 @@ func (s *Server) handleDeleteResourceSession(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.publishSessionDeletionEvents(result)
+	// 删除会改变目录内容；丢弃快照，下一次目录请求重新读取设备（ADR-0124）。
+	s.clearPiCatalogSnapshot(result.DeviceID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deletedSessionIds": result.SessionIDs})
 }
 

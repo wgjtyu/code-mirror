@@ -519,6 +519,9 @@ func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceI
 		zap.String("projectID", project.ID),
 		zap.Int("sessionCount", len(metas)),
 	)
+	// 权威 session.list 结果同时刷新设备目录快照。后续目录请求直接从 Cloud
+	// 组装，不再重复回退到设备读取（ADR-0124）。
+	s.mergePiCatalogProjectSnapshot(deviceID, project.Directory, metas)
 	cards := make([]protocol.SessionCatalogCard, 0, len(metas))
 	for _, meta := range metas {
 		card := protocol.SessionCatalogCard{
