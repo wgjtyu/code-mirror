@@ -1,5 +1,5 @@
 import { useEffect, useRef, type MutableRefObject } from "react";
-import { isValidPiSessionId, listPiApprovals, type PiApprovalEvent } from "./api";
+import { isValidPiSessionId, listPiApprovals, logFrontend, type PiApprovalEvent } from "./api";
 import { subscribePiSessionEvents } from "./piEventStream";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { isDefinitivePiApprovalError } from "./piApprovalErrors";
@@ -7,6 +7,7 @@ import { parsePiChatReplacement, piChatEventGap, type PiChatReplacement } from "
 import { capturePiChatRequest, commitPiChatSnapshot, getPiChatAnchor, getPiChatCursor, getPiChatLastEventId, hasPiChatMessage, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
 import { getSessionProjectInfo } from "./pending";
 import { acceptedPiPromptSubmission, isPiCompletionAfterFloor, isPiPromptSubmissionInFlight, piPromptGeneration, settlePiPromptSubmission } from "./piPromptTracking";
+import { sessionKey } from "./sessionKeys";
 import { type PendingPiApproval, useWebStore } from "./store";
 import { interactionCompositeKeyForItem } from "./interactionIdentity";
 import { accountInteractionCovers } from "./accountInteractionCoverage";
@@ -61,6 +62,51 @@ export function usePiRealtimeEventStream({
     if (auth !== "authenticated" || !selectedDeviceId || !isValidPiSessionId(selectedSessionId)) return;
 
     let cancelled = false;
+    // 诊断计数：每秒最多上报一次，用来定位消息列表不更新的原因。
+    const traceCounts: Record<string, number> = {};
+    let traceLast: Record<string, unknown> = {};
+    const trace = (outcome: string, extra: Record<string, unknown> = {}) => {
+      traceCounts[outcome] = (traceCounts[outcome] || 0) + 1;
+      traceLast = extra;
+    };
+    let traceEvents = 0;
+    const traceHeartbeat = () => {
+      const store = useWebStore.getState();
+      const key = sessionKey(trustedDeviceId, trustedSessionId);
+      const cached = store.messagesBySessionKey[key] || [];
+      void logFrontend("info", "frontend pi chat heartbeat", {
+        sessionID: trustedSessionId,
+        events: traceEvents,
+        visible: store.selectedDeviceId === trustedDeviceId && store.selectedSessionId === trustedSessionId,
+        cacheCount: cached.length,
+        lastId: cached[cached.length - 1]?.info.id || "",
+        cursor: cursor ? { sequence: cursor.sequence, status: cursor.status } : null,
+        lastEventId: lastEventId ?? null,
+      });
+    };
+    const traceFlush = () => {
+      if (Object.keys(traceCounts).length === 0) return;
+      const store = useWebStore.getState();
+      const key = sessionKey(trustedDeviceId, trustedSessionId);
+      const cached = store.messagesBySessionKey[key] || [];
+      const last = cached[cached.length - 1];
+      void logFrontend("info", "frontend pi chat trace", {
+        sessionID: trustedSessionId,
+        deviceID: trustedDeviceId,
+        visible: store.selectedDeviceId === trustedDeviceId && store.selectedSessionId === trustedSessionId,
+        counts: { ...traceCounts },
+        last: traceLast,
+        cursor: cursor ? { sequence: cursor.sequence, status: cursor.status } : null,
+        lastEventId: lastEventId ?? null,
+        cache: {
+          count: cached.length,
+          lastId: last?.info.id || "",
+          lastTextLength: last?.parts?.reduce((total, part) => total + (typeof part.text === "string" ? part.text.length : 0), 0) || 0,
+        },
+      });
+      for (const name of Object.keys(traceCounts)) delete traceCounts[name];
+      traceLast = {};
+    };
     let cursor: EventCursor | undefined;
     // 与 cursor 并列的事件编号基线；旧版 bridge 两个字段都缺失时为 undefined。
     let lastEventId: number | undefined;
@@ -246,6 +292,7 @@ export function usePiRealtimeEventStream({
       const promptGeneration = piPromptGeneration(trustedUserId, trustedDeviceId, trustedSessionId);
       try {
         const boundary = await refreshSnapshotRef.current();
+      trace(boundary ? "snapshot_ok" : "snapshot_empty");
         if (!isCurrent()) return;
         // snapshot 提交会把响应里的 eventId 写入缓存；重新读取作为新基线。
         lastEventId = getPiChatLastEventId(trustedUserId, trustedDeviceId, trustedSessionId);
@@ -326,15 +373,21 @@ export function usePiRealtimeEventStream({
     };
     const handleChatEvent = (data: string) => {
       if (!isCurrent()) return;
+      traceEvents++;
       const replacement = parsePiChatReplacement(data);
       if (!replacement) {
+        trace("parse_failed");
         cursor = undefined;
         snapshotQueued = true;
         void refreshAuthoritativeSnapshot();
         return;
       }
       // 设备级订阅会收到其它会话的事件；只处理当前会话，避免无意义的整窗刷新。
-      if (replacement.sessionId !== trustedSessionId) return;
+      if (replacement.sessionId !== trustedSessionId) {
+        trace("session_mismatch");
+        return;
+      }
+      const eventInfo = { type: replacement.type, sequence: replacement.sequence, eventId: replacement.eventId ?? null, prevEventId: replacement.prevEventId ?? null };
       const bytes = new TextEncoder().encode(data).byteLength;
       // 事件编号只在同一 epoch 内有意义；bridge 重启后从 1 重新计数。
       if (cursor?.epoch === replacement.epoch && replacement.eventId !== undefined && lastEventId !== undefined) {
@@ -342,7 +395,11 @@ export function usePiRealtimeEventStream({
           // 已应用的编号通常是重复帧。但 bridge 会在会话关闭后重置每会话计数，
           // 而 epoch 只在进程重启时变化；此时正文仍可能更新。内容修订号更新就必
           // 须按权威历史修复，不能按重复帧丢弃。
-          if (replacement.sequence <= cursor.sequence) return;
+          if (replacement.sequence <= cursor.sequence) {
+            trace("duplicate", eventInfo);
+            return;
+          }
+          trace("replay_repair", eventInfo);
           snapshotRequired = replacement;
           invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
           setRuntimeStatus(replacement.status);
@@ -354,6 +411,7 @@ export function usePiRealtimeEventStream({
         }
         // 事件编号不连续说明中间有事件没收到。用本地锚点拉增量，不应用这一帧。
         if (piChatEventGap(lastEventId, replacement)) {
+          trace("gap_repair", eventInfo);
           snapshotRequired = replacement;
           invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
           setRuntimeStatus(replacement.status);
@@ -367,6 +425,7 @@ export function usePiRealtimeEventStream({
       // 增量基线不在本地缓存时无法安全合并，改为拉取权威历史。
       if (replacement.type === "chat.delta" && replacement.baseMessageId
           && !hasPiChatMessage(trustedUserId, trustedDeviceId, trustedSessionId, replacement.baseMessageId)) {
+        trace("base_repair", eventInfo);
         snapshotRequired = replacement;
         invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
         setRuntimeStatus(replacement.status);
@@ -376,14 +435,21 @@ export function usePiRealtimeEventStream({
         void refreshAuthoritativeSnapshot();
         return;
       }
-      if (cursor?.epoch === replacement.epoch && replacement.sequence < cursor.sequence) return;
+      if (cursor?.epoch === replacement.epoch && replacement.sequence < cursor.sequence) {
+        trace("stale", eventInfo);
+        return;
+      }
       if (cursor?.epoch === replacement.epoch && replacement.sequence === cursor.sequence && replacement.type === "chat.replaced") {
         // 内容未变化，但事件编号已前进，记录它以免下一次被误判为漏事件。
         if (replacement.eventId !== undefined) lastEventId = replacement.eventId;
         return;
       }
       if (replacement.type === "chat.resync") {
-        if (snapshotRequired?.epoch === replacement.epoch && replacement.sequence <= snapshotRequired.sequence) return;
+        if (snapshotRequired?.epoch === replacement.epoch && replacement.sequence <= snapshotRequired.sequence) {
+          trace("resync_duplicate", eventInfo);
+          return;
+        }
+        trace("resync_repair", eventInfo);
         snapshotRequired = replacement;
         invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
         setRuntimeStatus(replacement.status);
@@ -398,14 +464,18 @@ export function usePiRealtimeEventStream({
         return;
       }
       if (snapshotInFlight || !cursor) {
+        trace("buffered", eventInfo);
         queueReplacement(replacement, bytes);
         if (!snapshotInFlight) void refreshAuthoritativeSnapshot();
         return;
       }
       if (!applyReplacement(replacement)) {
+        trace("apply_failed", eventInfo);
         queueReplacement(replacement, bytes);
         cursor = undefined;
         void refreshAuthoritativeSnapshot();
+      } else {
+        trace("applied", eventInfo);
       }
     };
     const handleApprovalEvent = (data: string) => {
@@ -463,8 +533,12 @@ export function usePiRealtimeEventStream({
       onApproval: handleApprovalEvent,
       onError: handleStreamError,
     }, baseline);
+    const traceTimer = setInterval(traceFlush, 1000);
+    const heartbeatTimer = setInterval(traceHeartbeat, 5000);
     return () => {
       cancelled = true;
+      clearInterval(traceTimer);
+      clearInterval(heartbeatTimer);
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
       stream();
