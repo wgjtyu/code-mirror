@@ -24,6 +24,8 @@ export const MAX_RESULT_LINE_BYTES = (8 << 20) + (64 << 10)
 export const MAX_PENDING_OUTPUT_BYTES = 64 << 20
 export const MAX_PENDING_OUTPUT_FRAMES = 128
 export const MAX_CHAT_TEXT_BYTES = 32 << 10
+// thinking 正文与聊天文本共用 32 KiB 上限，与 Go 协议包的 MaxPiThinkingBytes 对齐。
+export const MAX_CHAT_THINKING_BYTES = 32 << 10
 // 与 Go 协议包的 MaxPiMessageErrorBytes 保持一致。
 const MAX_MESSAGE_ERROR_BYTES = 2048
 const MAX_TOOL_FILE_BYTES = 4 << 20
@@ -1956,6 +1958,8 @@ export interface PiChatMessage {
   // compaction 是 Pi 上下文压缩后插入的摘要消息，不是用户或助手发言。
   role: 'user' | 'assistant' | 'compaction'
   text?: string
+  // 助手可见的思考正文；加密 thinking signature 不进入协议。
+  thinking?: string
   tools?: PiToolCallResult[]
   createdAt: string
   // 压缩前被摘要的上下文 token 数，仅 compaction 消息可能携带。
@@ -1991,10 +1995,11 @@ function normalizeMessageError(stopReason: unknown, rawMessage: unknown, cwd: st
   return { reason: stopReason, ...(message ? { message } : {}) }
 }
 
-// normalizeTextMessages exposes bounded text and redacted tool records. Raw SDK
-// messages, native call ids, mutation contents, thinking, and images stay local.
-// Bash commands are retained as bounded metadata so the web view matches the
-// OpenCode tool-card title instead of collapsing every invocation to a generic label.
+// normalizeTextMessages exposes bounded text, thinking, and redacted tool
+// records. Raw SDK messages, native call ids, mutation contents, encrypted
+// thinking signatures, and images stay local. Bash commands are retained as
+// bounded metadata so the web view matches the OpenCode tool-card title instead
+// of collapsing every invocation to a generic label.
 export function normalizeTextMessages(messages: unknown[], cwd = '', partial?: unknown): PiChatMessage[] {
     const { sourceOffset, visibleMessages } = visibleHistoryWindow(messages, partial)
   const toolResults = new Map<string, { output?: string; isError: boolean }>()
@@ -2026,11 +2031,12 @@ export function normalizeTextMessages(messages: unknown[], cwd = '', partial?: u
     }
     if (value.role !== 'user' && value.role !== 'assistant') continue
     const text = boundedMessageText(value.content)
+    const thinking = value.role === 'assistant' ? boundedThinkingText(value.content) : ''
     const tools = value.role === 'assistant' && Array.isArray(value.content)
       ? normalizeToolCalls(value.content, toolResults, cwd, sourceIndex)
       : []
     const error = value.role === 'assistant' ? normalizeMessageError(value.stopReason, value.errorMessage, cwd) : undefined
-    if (!text && tools.length === 0 && !error) continue
+    if (!text && !thinking && tools.length === 0 && !error) continue
     if (typeof value.timestamp !== 'number' || !Number.isFinite(value.timestamp)) continue
     const time = new Date(value.timestamp)
     if (Number.isNaN(time.valueOf())) continue
@@ -2040,7 +2046,7 @@ export function normalizeTextMessages(messages: unknown[], cwd = '', partial?: u
     // visible content, and a content-derived ID would invalidate every delta
     // baseline that still points at this message.
     const id = syntheticID('pim', `${sourceIndex}\x00${value.role}\x00${time.toISOString()}`)
-    normalized.push({ id, role: value.role, ...(text ? { text } : {}), ...(tools.length > 0 ? { tools } : {}), createdAt: time.toISOString(), ...(error ? { error } : {}) })
+    normalized.push({ id, role: value.role, ...(text ? { text } : {}), ...(thinking ? { thinking } : {}), ...(tools.length > 0 ? { tools } : {}), createdAt: time.toISOString(), ...(error ? { error } : {}) })
   }
   return normalized
 }
@@ -2098,6 +2104,22 @@ function validTokensBefore(value: unknown): number | undefined {
 function boundedSummaryText(value: unknown): string {
   if (typeof value !== 'string') return ''
   return truncateUtf8(value, MAX_CHAT_TEXT_BYTES).replaceAll('\x00', '')
+}
+
+// boundedThinkingText 只保留可见的 thinking 正文。redacted 内容把密文放在
+// thinkingSignature 里，signature 永不出本地；空正文不产生消息内容。
+function boundedThinkingText(content: unknown): string {
+  if (!Array.isArray(content)) return ''
+  let output = ''
+  for (const part of content.slice(0, MAX_MESSAGE_CONTENT_PARTS)) {
+    if (!part || typeof part !== 'object') continue
+    const value = part as { type?: unknown; thinking?: unknown; redacted?: unknown }
+    if (value.type !== 'thinking' || value.redacted === true || typeof value.thinking !== 'string') continue
+    const remaining = MAX_CHAT_THINKING_BYTES - Buffer.byteLength(output, 'utf8')
+    if (remaining <= 0) break
+    output += truncateUtf8(value.thinking, remaining).replaceAll('\x00', '')
+  }
+  return output
 }
 
 function boundedMessageText(content: unknown): string {

@@ -286,6 +286,13 @@ export function buildConsoleLayoutProps({
     projectResourcesByDirectory[sessionDirectory]?.title?.trim() ||
     sessionProject?.title?.trim() ||
     (sessionDirectory ? projectDirectoryName(sessionDirectory) : "Project");
+  // 只有最后一条消息是助手消息且会话仍在生成时，thinking 才处于流式状态。
+  // 其他情况（历史、idle、等待审批）都算思考完成，默认折叠。
+  const lastMessage = messages.at(-1);
+  const streamingMessageId = (sessionStatus === "busy" || sessionStatus === "retry")
+    && lastMessage?.info.role === "assistant"
+    ? lastMessage.info.id
+    : "";
 
   return {
     isMobileConsole,
@@ -382,6 +389,7 @@ export function buildConsoleLayoutProps({
           sessionProjectId,
           sessionDirectory,
           selectedSessionId,
+          streamingMessageId,
         ),
       // Every input of the bound `messageBlocks` closure above. Message cards
       // re-render when this key changes even though their messages did not.
@@ -390,6 +398,7 @@ export function buildConsoleLayoutProps({
         sessionProjectId,
         sessionDirectory,
         selectedSessionId,
+        streamingMessageId,
       ].join("\u0000"),
       messageViewport,
       canPrintMessage,

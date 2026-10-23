@@ -62,6 +62,29 @@ describe("Pi chat events", () => {
     expect(parsePiChatReplacement(event({ id: "pim_1", role: "user", text: "ask", createdAt: "2026-01-01T00:00:00Z", outputTokens: 1 }))).toBeNull();
   });
 
+  it("keeps bounded thinking and maps it to a reasoning part", () => {
+    const event = (message: Record<string, unknown>) => JSON.stringify({ body: {
+      type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "busy", messages: [message],
+    } });
+    const at = "2026-01-01T00:00:00Z";
+    const parsed = parsePiChatReplacement(event({ id: "pim_1", role: "assistant", thinking: "inspect the cache", createdAt: at }));
+    expect(parsed?.messages[0]).toMatchObject({ thinking: "inspect the cache" });
+    expect(piChatMessagesToBundles(parsed?.messages ?? [])[0].parts).toEqual([
+      { id: "pim_1:reasoning", type: "reasoning", text: "inspect the cache" },
+    ]);
+    for (const thinking of [
+      "",
+      "bad\u0000byte",
+      "x".repeat((32 << 10) + 1),
+      1,
+    ]) {
+      expect(parsePiChatReplacement(event({ id: "pim_1", role: "assistant", thinking, createdAt: at }))).toBeNull();
+    }
+    // thinking 只属于助手消息。
+    expect(parsePiChatReplacement(event({ id: "pim_1", role: "user", text: "ask", thinking: "hmm", createdAt: at }))).toBeNull();
+    expect(parsePiChatReplacement(event({ id: "pim_compact", role: "compaction", text: "summary", thinking: "hmm", createdAt: at }))).toBeNull();
+  });
+
   it("keeps pi error metadata and rejects malformed values", () => {
     const event = (message: Record<string, unknown>) => JSON.stringify({ body: {
       type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [message],

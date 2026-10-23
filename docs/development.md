@@ -116,8 +116,9 @@ See [ADR-0079](ADR/0079.use-git-bash-for-windows-pi-shell.md).
 
 The bridge must load `@earendil-works/pi-coding-agent@0.84.1` and speaks the
 Code Mirror `pi-bridge.v12` JSONL protocol. Version 12 adds Pi compaction
-summaries to chat history and chat events; version 11 added measured output
-token speed, and version 10 added estimated context usage. Version 10 also added
+summaries and visible thinking content to chat history and chat events;
+version 11 added measured output token speed, and version 10 added estimated
+context usage. Version 10 also added
 the Agent-only `limits.set` control operation for the approval-review and
 model-catalog slot pool; version 9 added tuple-scoped Pi session status
 replacements; version 8 added Agent-brokered `write`, `edit`, and `bash` tools

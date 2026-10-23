@@ -219,15 +219,28 @@ func TestPiChatMessageValidate(t *testing.T) {
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid message rejected: %v", err)
 	}
+	// 只有 thinking 的助手消息合法，Web 需要据此渲染思考卡片。
+	thinkingOnly := PiChatMessage{ID: "pim_thinking", Role: "assistant", Thinking: "inspect the request", CreatedAt: testNow}
+	if err := thinkingOnly.Validate(); err != nil {
+		t.Fatalf("thinking-only message rejected: %v", err)
+	}
+	overlong := strings.Repeat("x", MaxPiThinkingBytes+1)
 	for name, message := range map[string]PiChatMessage{
-		"role":      {Role: "tool", Text: "hello", CreatedAt: testNow},
-		"empty":     {Role: "user", CreatedAt: testNow},
-		"nul":       {Role: "user", Text: "a\x00b", CreatedAt: testNow},
-		"timestamp": {Role: "user", Text: "hello", CreatedAt: "now"},
+		"role":              {Role: "tool", Text: "hello", CreatedAt: testNow},
+		"empty":             {Role: "user", CreatedAt: testNow},
+		"nul":               {Role: "user", Text: "a\x00b", CreatedAt: testNow},
+		"timestamp":         {Role: "user", Text: "hello", CreatedAt: "now"},
+		"user thinking":     {Role: "user", Text: "hello", Thinking: "hmm", CreatedAt: testNow},
+		"nul thinking":      {Role: "assistant", Thinking: "a\x00b", CreatedAt: testNow},
+		"overlong thinking": {Role: "assistant", Thinking: overlong, CreatedAt: testNow},
 	} {
 		if err := message.Validate(); err == nil {
 			t.Errorf("%s: expected validation error", name)
 		}
+	}
+	compactionWithThinking := PiChatMessage{ID: "pim_compaction", Role: "compaction", Text: "summary", Thinking: "hmm", CreatedAt: testNow}
+	if err := compactionWithThinking.Validate(); err == nil {
+		t.Fatal("compaction thinking accepted")
 	}
 }
 

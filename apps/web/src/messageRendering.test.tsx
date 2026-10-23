@@ -25,3 +25,55 @@ describe("compaction rendering", () => {
     expect(screen.getByText("Ship the compacted session support.")).toBeInTheDocument();
   });
 });
+
+const thinkingMessage: MessageBundle = {
+  info: { id: "pim_thinking", role: "assistant", time: Date.parse("2026-01-01T00:00:00Z") },
+  parts: [{ id: "pim_thinking:reasoning", type: "reasoning", text: "Inspect the cache before the answer." }],
+};
+
+const thinkingWithAnswer: MessageBundle = {
+  info: { id: "pim_thinking_answer", role: "assistant", time: Date.parse("2026-01-01T00:00:01Z") },
+  parts: [
+    { id: "pim_thinking_answer:reasoning", type: "reasoning", text: "Inspect the cache before the answer." },
+    { id: "pim_thinking_answer:text", type: "text", text: "The answer is ready." },
+  ],
+};
+
+function ThinkingView({ message, streamingMessageId = "" }: { message: MessageBundle; streamingMessageId?: string }) {
+  const segments = messageGroupSegments([message], "dev_1", "proj_1", "/work/proj", "ses_1", streamingMessageId);
+  return <MantineProvider>{segments.map((segment) => segment.node)}</MantineProvider>;
+}
+
+describe("thinking rendering", () => {
+  it("keeps completed thinking collapsed until the reader expands it", async () => {
+    render(<ThinkingView message={thinkingMessage} />);
+    expect(screen.getByText("Thinking complete")).toBeInTheDocument();
+    expect(screen.queryByText("Inspect the cache before the answer.")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Expand thinking" }));
+    expect(screen.getByText("Inspect the cache before the answer.")).toBeInTheDocument();
+    // 展开后使用固定 8 行高度的滚动容器。
+    expect(document.querySelector(".thinking-content")).not.toBeNull();
+  });
+
+  it("opens streaming thinking and collapses it when the stream finishes", () => {
+    const view = render(<ThinkingView message={thinkingMessage} streamingMessageId="pim_thinking" />);
+    expect(screen.getByText("Streaming thinking")).toBeInTheDocument();
+    expect(screen.getByText("Inspect the cache before the answer.")).toBeInTheDocument();
+    view.rerender(<ThinkingView message={thinkingMessage} />);
+    expect(screen.getByText("Thinking complete")).toBeInTheDocument();
+    expect(screen.queryByText("Inspect the cache before the answer.")).not.toBeInTheDocument();
+  });
+
+  it("collapses thinking once a later visible part arrives", () => {
+    render(<ThinkingView message={thinkingWithAnswer} streamingMessageId="pim_thinking_answer" />);
+    expect(screen.queryByText("Inspect the cache before the answer.")).not.toBeInTheDocument();
+    expect(screen.getByText("The answer is ready.")).toBeInTheDocument();
+  });
+
+  it("reopens completed thinking without auto-collapsing again", async () => {
+    const view = render(<ThinkingView message={thinkingMessage} />);
+    await userEvent.click(screen.getByRole("button", { name: "Expand thinking" }));
+    view.rerender(<ThinkingView message={thinkingMessage} />);
+    expect(screen.getByText("Inspect the cache before the answer.")).toBeInTheDocument();
+  });
+});

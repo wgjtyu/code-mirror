@@ -90,6 +90,10 @@ const (
 // 聊天事件被超长错误文本撑大。
 const MaxPiMessageErrorBytes = 2048
 
+// Pi thinking 正文与聊天文本使用同一字节上限。thinking 只出现在助手消息，
+// 由 sidecar 截断后进入严格解码的聊天记录。
+const MaxPiThinkingBytes = 32 << 10
+
 const (
 	PiApprovalIDPrefix         = "pia_"
 	MaxPiApprovalIDBytes       = 128
@@ -297,6 +301,7 @@ type PiChatMessage struct {
 	ID        string       `json:"id"`
 	Role      string       `json:"role"`
 	Text      string       `json:"text,omitempty"`
+	Thinking  string       `json:"thinking,omitempty"`
 	Tools     []PiToolCall `json:"tools,omitempty"`
 	CreatedAt string       `json:"createdAt"`
 	// 压缩消息可携带压缩前的上下文 token 数，可选。
@@ -319,10 +324,16 @@ func (m PiChatMessage) Validate() error {
 	if len(m.Text) > MaxPiPromptBytes || strings.Contains(m.Text, "\x00") {
 		return fmt.Errorf("invalid chat text")
 	}
+	if len(m.Thinking) > MaxPiThinkingBytes || strings.Contains(m.Thinking, "\x00") || !utf8.ValidString(m.Thinking) {
+		return fmt.Errorf("invalid chat thinking")
+	}
+	if m.Role != "assistant" && m.Thinking != "" {
+		return fmt.Errorf("chat thinking requires an assistant message")
+	}
 	if m.Role == "user" && (m.Text == "" || len(m.Tools) != 0) {
 		return fmt.Errorf("invalid user chat message")
 	}
-	if m.Role == "compaction" && (m.Text == "" || len(m.Tools) != 0 || m.Error != nil || m.OutputTokens != nil || m.OutputTokensPerSecond != nil) {
+	if m.Role == "compaction" && (m.Text == "" || len(m.Tools) != 0 || m.Error != nil || m.OutputTokens != nil || m.OutputTokensPerSecond != nil || m.Thinking != "") {
 		return fmt.Errorf("invalid compaction chat message")
 	}
 	if m.Role != "compaction" && m.TokensBefore != nil {
@@ -348,7 +359,7 @@ func (m PiChatMessage) Validate() error {
 	if m.OutputTokensPerSecond != nil && (!(*m.OutputTokensPerSecond > 0) || *m.OutputTokensPerSecond > MaxPiMessageTokensPerSecond) {
 		return fmt.Errorf("invalid chat output tokens per second")
 	}
-	if m.Role == "assistant" && m.Text == "" && len(m.Tools) == 0 && m.Error == nil {
+	if m.Role == "assistant" && m.Text == "" && m.Thinking == "" && len(m.Tools) == 0 && m.Error == nil {
 		return fmt.Errorf("empty assistant chat message")
 	}
 	if len(m.Tools) > MaxPiToolCallsPerMessage {

@@ -450,7 +450,8 @@ test('SidecarBridge fake SDK partial snapshots retain redaction and message, too
     await prompt()
     const sdk = runtimes[0]
     const content = [
-        { type: 'thinking', thinking: 'PRIVATE THINKING' },
+        { type: 'thinking', thinking: 'visible thinking' },
+        { type: 'thinking', thinking: 'PRIVATE SIGNATURE', redacted: true },
         { type: 'image', data: 'PRIVATE IMAGE' },
         { type: 'text', text: '\u4e2d'.repeat(40000) },
         { type: 'toolCall', id: 'PRIVATE-ID', name: 'bash', arguments: { command: 'npm test' } },
@@ -462,6 +463,7 @@ test('SidecarBridge fake SDK partial snapshots retain redaction and message, too
     sdk.emit('message_update', { role: 'assistant', content, timestamp: 2, apiKey: 'PRIVATE KEY' })
     await waitFor(() => view().at(-1)?.tools?.length === 32)
     const partial = view().at(-1)!
+    assert.equal(partial.thinking, 'visible thinking')
     assert.ok(Buffer.byteLength(partial.text!, 'utf8') <= 32 << 10)
     assert.equal(partial.text?.includes('\ufffd'), false)
     assert.deepEqual(partial.tools?.slice(0, 3).map(({ input }) => input), [{ command: 'npm test' }, { path: 'file.ts' }, { external: true }])

@@ -65,18 +65,39 @@ test('chat delta base falls back to the newest message still in the window', () 
   assert.equal(selectChatDeltaBase(['pim_gone'], current, 'pim_gone'), undefined)
 })
 
-test('chat history normalizes text and drops unknown SDK content', () => {
+test('chat history normalizes text and thinking and drops unknown SDK content', () => {
   const messages = normalizeTextMessages([
     { role: 'user', content: 'hello', timestamp: 1 },
-    { role: 'assistant', content: [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text: 'world' }, { type: 'toolCall', id: 'tool' }], timestamp: 2 },
+    { role: 'assistant', content: [{ type: 'thinking', thinking: 'inspect the request' }, { type: 'text', text: 'world' }, { type: 'toolCall', id: 'tool' }], timestamp: 2 },
     { role: 'toolResult', content: [{ type: 'text', text: 'secret tool output' }], timestamp: 3 },
     { role: 'assistant', content: [{ type: 'image' }], timestamp: 4 },
   ])
   assert.deepEqual(messages.map(({ id: _id, ...message }) => message), [
     { role: 'user', text: 'hello', createdAt: '1970-01-01T00:00:00.001Z' },
-    { role: 'assistant', text: 'world', createdAt: '1970-01-01T00:00:00.002Z' },
+    { role: 'assistant', thinking: 'inspect the request', text: 'world', createdAt: '1970-01-01T00:00:00.002Z' },
   ])
   assert.ok(messages.every((message) => message.id.startsWith('pim_')))
+})
+
+test('chat history bounds visible thinking and keeps redacted thinking local', () => {
+  const huge = '思'.repeat(20_000)
+  const messages = normalizeTextMessages([
+    // 只有 thinking 的助手消息也必须保留，Web 才有内容可展示。
+    { role: 'assistant', content: [{ type: 'thinking', thinking: 'thinking only' }], timestamp: 1 },
+    // redacted thinking 的正文和密文都不得离开本地。
+    { role: 'assistant', content: [{ type: 'thinking', thinking: 'PRIVATE SIGNATURE', redacted: true }], timestamp: 2 },
+    // thinking 与正文一样有 32 KiB 上限。
+    { role: 'assistant', content: [{ type: 'thinking', thinking: huge }], timestamp: 3 },
+    { role: 'assistant', content: [{ type: 'thinking', thinking: 'before\u0000after' }], timestamp: 4 },
+  ])
+  assert.deepEqual(messages.map(({ id: _id, ...message }) => message), [
+    { role: 'assistant', thinking: 'thinking only', createdAt: '1970-01-01T00:00:00.001Z' },
+    { role: 'assistant', thinking: '思'.repeat(messages[1].thinking?.length ?? 0), createdAt: '1970-01-01T00:00:00.003Z' },
+    { role: 'assistant', thinking: 'beforeafter', createdAt: '1970-01-01T00:00:00.004Z' },
+  ])
+  assert.ok(Buffer.byteLength(messages[1].thinking ?? '', 'utf8') <= 32 << 10)
+  assert.equal(messages[1].thinking?.includes('\ufffd'), false)
+  assert.doesNotMatch(JSON.stringify(messages), /PRIVATE SIGNATURE/)
 })
 
 test('chat history keeps pi compaction summaries as bounded messages', () => {

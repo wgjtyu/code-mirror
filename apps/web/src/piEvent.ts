@@ -6,6 +6,8 @@ const MAX_PI_TOOL_COMMAND_BYTES = 4096;
 const MAX_PI_CONTEXT_WINDOW_TOKENS = 1 << 24;
 const MAX_PI_CONTEXT_TOKENS = 1 << 26;
 const MAX_PI_MESSAGE_ERROR_BYTES = 2048;
+// 与 Go 协议包的 MaxPiThinkingBytes 保持一致；越界值视为非法帧。
+const MAX_PI_THINKING_BYTES = 32 << 10;
 
 export type PiEventCursor = { epoch: string; sequence: number };
 export type PiEventMessage = PiChatMessage & { id: string };
@@ -45,12 +47,15 @@ export function parsePiChatReplacement(data: string): PiChatReplacement | null {
       if (typeof message.id !== "string" || !message.id || (message.role !== "user" && message.role !== "assistant" && message.role !== "compaction") || typeof message.createdAt !== "string" || Number.isNaN(Date.parse(message.createdAt))) return null;
       const text = message.text === undefined ? undefined : typeof message.text === "string" && message.text.length > 0 && utf8Bytes(message.text) <= 32 * 1024 ? message.text : null;
       if (text === null) return null;
+      const thinking = message.thinking === undefined ? undefined : typeof message.thinking === "string" && message.thinking.length > 0 && utf8Bytes(message.thinking) <= MAX_PI_THINKING_BYTES && !message.thinking.includes("\u0000") ? message.thinking : null;
+      if (thinking === null) return null;
       const tools = message.tools === undefined ? undefined : parsePiTools(message.tools);
       const error = parsePiMessageError(message.error);
       const tokensBefore = parsePiTokensBefore(message.tokensBefore);
       if (tools === null || error === null || tokensBefore === null) return null;
+      if (message.role !== "assistant" && thinking !== undefined) return null;
       if (message.role === "user" && (!text || tools !== undefined || error !== undefined)) return null;
-      if (message.role === "assistant" && !text && !tools?.length && !error) return null;
+      if (message.role === "assistant" && !text && !thinking && !tools?.length && !error) return null;
       const outputTokens = parsePiOutputTokens(message.outputTokens);
       const outputTokensPerSecond = parsePiOutputTokensPerSecond(message.outputTokensPerSecond);
       if (outputTokens === null || outputTokensPerSecond === null) return null;
@@ -59,7 +64,7 @@ export function parsePiChatReplacement(data: string): PiChatReplacement | null {
       if (message.role === "compaction" && (!text || tools !== undefined || error !== undefined || outputTokens !== undefined || outputTokensPerSecond !== undefined)) return null;
       if (message.role !== "compaction" && tokensBefore !== undefined) return null;
       messages.push({
-        id: message.id, role: message.role, ...(text ? { text } : {}), ...(tools?.length ? { tools } : {}), createdAt: message.createdAt,
+        id: message.id, role: message.role, ...(text ? { text } : {}), ...(thinking ? { thinking } : {}), ...(tools?.length ? { tools } : {}), createdAt: message.createdAt,
         ...(tokensBefore !== undefined ? { tokensBefore } : {}),
         ...(outputTokens !== undefined ? { outputTokens } : {}),
         ...(outputTokensPerSecond !== undefined ? { outputTokensPerSecond } : {}),
@@ -194,6 +199,7 @@ export function piChatMessagesToBundles(messages: PiChatMessage[], initialParent
                     ...(message.tokensBefore !== undefined ? { tokensBefore: message.tokensBefore } : {}),
                 }]
                 : [
+                    ...(message.thinking ? [{ id: `${message.id}:reasoning`, type: "reasoning", text: message.thinking }] : []),
                     ...(message.text ? [{ id: `${message.id}:text`, type: "text", text: message.text }] : []),
                     ...(message.tools ?? []).map((tool) => ({
                         id: tool.id,

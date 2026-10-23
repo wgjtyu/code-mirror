@@ -31,15 +31,29 @@ type ToolLocation = { deviceId: string; projectPath: string; sessionId: string; 
 
 function ImagePreviewPlaceholder() { return null; }
 
-export function messageGroupSegments(messages: MessageBundle[], deviceId: string, projectId: string, projectPath: string, sessionId = "") {
+export function messageGroupSegments(messages: MessageBundle[], deviceId: string, projectId: string, projectPath: string, sessionId = "", streamingMessageId = "") {
   const items: MessagePartItem[] = [];
   for (const message of messages) {
     const completedTime = formatCompletedTime(message.info.completedTime);
     for (const part of safeParts(message)) items.push({ messageId: message.info.id, part, completedTime });
   }
+  // 只有当前流式消息的最后一个可见部分仍在生成。thinking 后面一旦出现正文
+  // 或工具调用，就说明思考已经结束，应立即折叠。
+  const lastVisibleIndex = items.reduce((last, item, index) => rendersNoBlock(item.part) ? last : index, -1);
   const segments: Array<{ messageId: string; node: React.ReactNode }> = [];
   let batch: Array<MessagePartItem & { index: number }> = [];
-  const render = (item: MessagePartItem, index: number, detailsExpanded = false) => renderPartBlock(item.part, index, deviceId, projectId, projectPath, item.messageId, sessionId, item.completedTime, detailsExpanded);
+  const render = (item: MessagePartItem, index: number, detailsExpanded = false) => renderPartBlock(
+    item.part,
+    index,
+    deviceId,
+    projectId,
+    projectPath,
+    item.messageId,
+    sessionId,
+    item.completedTime,
+    detailsExpanded,
+    streamingMessageId !== "" && item.messageId === streamingMessageId && index === lastVisibleIndex,
+  );
   const flushBatch = () => {
     if (batch.length === 1) segments.push({ messageId: batch[0].messageId, node: render(batch[0], batch[0].index) });
     // Batch contents open already expanded: the batch itself is the single
@@ -86,10 +100,13 @@ function nextVisiblePartIsBatchedTool(items: MessagePartItem[], start: number) {
   return false;
 }
 
-function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, messageId: string, sessionId: string, completedTime = "", compactDetailsExpanded = false) {
+function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, messageId: string, sessionId: string, completedTime = "", compactDetailsExpanded = false, activeReasoning = false) {
   const type = stringPartValue(part.type);
   if (type === "step-start") return null;
-  if (type === "reasoning" && !partText(part).trim()) return null;
+  if (type === "reasoning") {
+    const thinking = partText(part);
+    return thinking.trim() ? <ThinkingBlock key={partKey(part, index)} active={activeReasoning} text={thinking} /> : null;
+  }
   if (type === "step-finish") return <StepFinishBlock key={partKey(part, index)} part={part} completedTime={completedTime} />;
   if (type === "patch") return <PatchBlock key={partKey(part, index)} part={part} />;
   if (type === "tool") {
@@ -114,6 +131,53 @@ function MarkdownBlock({ text, muted = false }: { text: string; muted?: boolean 
     <Box className={muted ? "markdown-content reasoning-text" : "markdown-content"}>
       <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
     </Box>
+  );
+}
+
+/**
+ * 思考卡片默认只在流式生成期间展开。思考结束后自动折叠，用户仍可再次展开；
+ * 展开态使用固定高度，超出 8 行的内容在卡片内部滚动。
+ */
+function ThinkingBlock({ active, text }: { active: boolean; text: string }) {
+  const [expanded, setExpanded] = useState(active);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const previousActiveRef = useRef(active);
+  const bodyId = useId();
+  useEffect(() => {
+    if (previousActiveRef.current === active) return;
+    previousActiveRef.current = active;
+    setExpanded(active);
+  }, [active]);
+  // 流式期间跟随最新内容，但用户向上滚动阅读时不强行拉回底部。
+  useEffect(() => {
+    if (!active || !expanded) return;
+    const content = contentRef.current;
+    if (!content || !isElementNearBottom(content, 40)) return;
+    content.scrollTop = content.scrollHeight;
+  }, [active, expanded, text]);
+  return (
+    <Card className="thinking-card event-card" withBorder>
+      <UnstyledButton
+        type="button"
+        className="tool-card-summary"
+        onClick={() => setExpanded((value) => !value)}
+        aria-expanded={expanded}
+        aria-controls={expanded ? bodyId : undefined}
+        aria-label={expanded ? "Collapse thinking" : "Expand thinking"}
+      >
+        <IconChevronRight aria-hidden="true" className={expanded ? "tool-card-chevron is-expanded" : "tool-card-chevron"} size={14} stroke={2.2} />
+        <Box component="span" className="tool-card-summary-text">
+          <Text component="span" fw={700} size="sm">Thinking</Text>
+          <Text component="span" size="xs" c="dimmed">{active ? "Streaming thinking" : "Thinking complete"}</Text>
+        </Box>
+        <Badge component="span" color={active ? "blue" : "gray"} variant="light">{active ? "live" : "thinking"}</Badge>
+      </UnstyledButton>
+      {expanded && (
+        <Box className="markdown-content reasoning-text thinking-content" id={bodyId} ref={contentRef}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+        </Box>
+      )}
+    </Card>
   );
 }
 
