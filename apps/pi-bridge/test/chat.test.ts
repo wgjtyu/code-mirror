@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { MAX_MODELS, PiBridge, SidecarSessionCatalog, activeKey, ToolBroker, createBrokerBackedTools, createChatModelsFileWatcher, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, discoverUserExtensionPaths, normalizeTextMessages, sanitizeModels, staticChatModelsPath } from '../dist/main.js'
+import { MAX_MODELS, PiBridge, SidecarSessionCatalog, activeKey, ToolBroker, createBrokerBackedTools, createChatModelsFileWatcher, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, discoverUserExtensionPaths, normalizeTextMessages, sanitizeModels, selectChatDeltaBase, staticChatModelsPath } from '../dist/main.js'
 
 test('user extension discovery accepts Pi layouts and ignores unrelated entries', () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-extension-discovery-'))
@@ -42,6 +42,28 @@ function makeManager() {
     getCwd: () => '/work/proj',
   }
 }
+
+test('chat history keeps a message id stable while its content grows', () => {
+  const timestamp = 2
+  const partial = (text: string) => normalizeTextMessages([], undefined, { role: 'assistant', content: [{ type: 'text', text }], timestamp })
+  const before = partial('par')
+  const after = partial('partial')
+  assert.equal(before.length, 1)
+  assert.equal(after.length, 1)
+  // 流式消息在每次更新时内容都会变；id 必须只由位置和身份决定。
+  assert.equal(before[0].id, after[0].id)
+  assert.notEqual(before[0].text, after[0].text)
+})
+
+test('chat delta base falls back to the newest message still in the window', () => {
+  const current = new Set(['pim_a', 'pim_b'])
+  // 首选基线仍在窗口内时直接使用。
+  assert.equal(selectChatDeltaBase(['pim_a', 'pim_b'], current, 'pim_b'), 'pim_b')
+  // 首选基线已被替换时退回上一窗口里仍然存在的最后一条。
+  assert.equal(selectChatDeltaBase(['pim_a', 'pim_gone'], current, 'pim_gone'), 'pim_a')
+  // 两个窗口没有共同消息时没有安全基线。
+  assert.equal(selectChatDeltaBase(['pim_gone'], current, 'pim_gone'), undefined)
+})
 
 test('chat history normalizes text and drops unknown SDK content', () => {
   const messages = normalizeTextMessages([

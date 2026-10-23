@@ -961,6 +961,29 @@ test('chat events carry monotonic event ids that history reads do not advance', 
     assert.equal(events().at(-1)?.prevEventId, 2)
 })
 
+test('a repaired history snapshot keeps the streaming message id used by deltas', async (t) => {
+    const { history, events, prompt, runtimes } = await liveBridge(t)
+    await prompt()
+    const sdk = runtimes[0]
+    sdk.partial('first')
+    await waitFor(() => events().length > 0)
+    const firstEvent = events().at(-1)!
+    const streamingId = firstEvent.messages.at(-1)!.id
+    // 内容在下一帧之前继续增长：订阅者此时用 chat.history 修复。
+    sdk.partial('second')
+    const repaired = await history()
+    // 历史窗口必须仍持有上一帧流式消息的 id，否则下一帧的 baseMessageId 永远
+    // 找不到，订阅者会在每个聊天事件后重复拉取历史。
+    assert.ok(repaired.messages.some((message) => message.id === streamingId),
+        'history snapshot must keep the streaming message id stable')
+    sdk.partial('third')
+    await waitFor(() => events().length > 1)
+    const next = events().at(-1)!
+    assert.ok(next.baseMessageId, 'delta must carry a base message id')
+    assert.ok(repaired.messages.some((message) => message.id === next.baseMessageId),
+        'the repaired snapshot must contain the next delta base')
+})
+
 test('chat history returns only messages after the anchor', async (t) => {
     const { bridge, runtimes, history , view} = await liveBridge(t)
     const sdk = runtimes[0]

@@ -69,8 +69,9 @@ export function getPiChatCursor(userId: string, deviceId: string, sessionId: str
     return cursor && { ...cursor };
 }
 
-// 同步锚点是本地最后一条稳定消息的 id。会话 busy 时最后一条助手消息可能仍在
-// 流式增长（id 含文本指纹），因此退一条，避免锚点立即失效。
+// 同步锚点是本地最后一条稳定消息的 id。会话 busy 时最后一条助手消息仍在流式
+// 增长，退一条可以让 idle 后的权威校验重新读取最终正文；消息 id 与内容无关，
+// 锚点不会因为流式更新而失效。
 export function getPiChatAnchor(userId: string, deviceId: string, sessionId: string): string | undefined {
     if (!authorized(userId, deviceId, sessionId)) return;
     return scopes.get(sessionKey(deviceId, sessionId))?.anchor;
@@ -112,6 +113,7 @@ function mergeMessageBundles(base: MessageBundle[], delta: MessageBundle[]): Mes
 
 function syncAnchor(messages: MessageBundle[], status: "busy" | "idle"): string | undefined {
     if (messages.length === 0) return undefined;
+    // busy 时退一条锚点，让 idle 后的校验覆盖最后一条流式消息的最终内容。
     const index = status === "busy" && messages.length >= 2 ? messages.length - 2 : messages.length - 1;
     return messages[index]?.info.id;
 }

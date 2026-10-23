@@ -282,6 +282,17 @@ interface ActiveEntry {
     unsubscribeChat?: () => void
 }
 
+// selectChatDeltaBase 选出下一个增量可以安全使用的基线消息 id。首选上一窗口的
+// 最后一条消息；它不在当前窗口时，退回到上一窗口里仍然存在的最后一条。返回
+// undefined 表示两个窗口没有共同消息，调用方必须退回 resync。
+export function selectChatDeltaBase(previousIds: readonly string[], currentIds: ReadonlySet<string>, preferred: string): string | undefined {
+    if (preferred && currentIds.has(preferred)) return preferred
+    for (let index = previousIds.length - 1; index >= 0; index -= 1) {
+        if (currentIds.has(previousIds[index])) return previousIds[index]
+    }
+    return undefined
+}
+
 interface ChatSnapshot {
     messages: PiChatMessage[]
     status: 'busy' | 'idle'
@@ -2023,11 +2034,12 @@ export function normalizeTextMessages(messages: unknown[], cwd = '', partial?: u
     if (typeof value.timestamp !== 'number' || !Number.isFinite(value.timestamp)) continue
     const time = new Date(value.timestamp)
     if (Number.isNaN(time.valueOf())) continue
-    // Pi records do not expose a protocol-safe message ID. Derive one from
-    // stable transcript position and visible fields; it identifies replacements,
-    // not a persistent SDK object.
-    const toolFingerprint = tools.map((tool) => `${tool.id}:${tool.name}`).join(',')
-    const id = syntheticID('pim', `${sourceIndex}\x00${value.role}\x00${time.toISOString()}\x00${text}\x00${toolFingerprint}`)
+    // Pi records do not expose a protocol-safe message ID. Derive one from the
+    // transcript position only; it identifies replacements, not content. Content
+    // must stay out of the ID: streaming updates and late tool results change the
+    // visible content, and a content-derived ID would invalidate every delta
+    // baseline that still points at this message.
+    const id = syntheticID('pim', `${sourceIndex}\x00${value.role}\x00${time.toISOString()}`)
     normalized.push({ id, role: value.role, ...(text ? { text } : {}), ...(tools.length > 0 ? { tools } : {}), createdAt: time.toISOString(), ...(error ? { error } : {}) })
   }
   return normalized
@@ -2760,7 +2772,22 @@ export class PiBridge {
         if (changed.length > MAX_CHAT_HISTORY_DELTA_MESSAGES) {
             return { resync: true, messages: [], removals: [], nextState }
         }
-        return { resync: false, baseMessageId: previous.lastId, messages: changed, removals, nextState }
+        // 上一窗口的最后一条消息可能已经不在当前窗口。此时必须换一个客户端仍然
+        // 持有的基线，并把基线之后的整段消息一起下发，否则订阅者会一直认为基线
+        // 缺失，反复拉取权威历史。
+        const baseId = selectChatDeltaBase(previous.ids, new Set(hashes.keys()), previous.lastId)
+        if (!baseId) {
+            return { resync: true, messages: [], removals: [], nextState }
+        }
+        let messages = changed
+        if (baseId !== previous.lastId) {
+            const baseIndex = snapshot.messages.findIndex((message) => message.id === baseId)
+            messages = baseIndex >= 0 ? snapshot.messages.slice(baseIndex + 1) : changed
+            if (messages.length > MAX_CHAT_HISTORY_DELTA_MESSAGES) {
+                return { resync: true, messages: [], removals: [], nextState }
+            }
+        }
+        return { resync: false, baseMessageId: baseId, messages, removals, nextState }
     }
 
     private commitChatDelta(key: string, nextState: ChatDeltaState): void {
