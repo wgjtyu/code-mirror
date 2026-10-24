@@ -408,7 +408,7 @@ export function usePiRealtimeEventStream({
           }
           trace("replay_repair", eventInfo);
           snapshotRequired = replacement;
-          invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
+          if (!snapshotInFlight) invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
           setRuntimeStatus(replacement.status);
           cursor = undefined;
           buffered = [];
@@ -420,7 +420,7 @@ export function usePiRealtimeEventStream({
         if (piChatEventGap(lastEventId, replacement)) {
           trace("gap_repair", eventInfo);
           snapshotRequired = replacement;
-          invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
+          if (!snapshotInFlight) invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
           setRuntimeStatus(replacement.status);
           cursor = undefined;
           buffered = [];
@@ -434,7 +434,7 @@ export function usePiRealtimeEventStream({
           && !hasPiChatMessage(trustedUserId, trustedDeviceId, trustedSessionId, replacement.baseMessageId)) {
         trace("base_repair", eventInfo);
         snapshotRequired = replacement;
-        invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
+        if (!snapshotInFlight) invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
         setRuntimeStatus(replacement.status);
         cursor = undefined;
         buffered = [];

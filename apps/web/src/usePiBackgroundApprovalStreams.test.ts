@@ -78,6 +78,32 @@ describe("usePiBackgroundApprovalStreams", () => {
         expect(listPiChatHistory).toHaveBeenCalledTimes(2);
     });
 
+    it("keeps an in-flight authoritative fetch when a newer event arrives", async () => {
+        vi.useFakeTimers();
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        let resolveHistory!: (value: unknown) => void;
+        vi.mocked(listPiChatHistory).mockImplementationOnce(() => new Promise((resolve) => { resolveHistory = resolve; }) as never);
+        const { notifyTaskCompleted } = renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        expect(listPiChatHistory).toHaveBeenCalledTimes(1);
+        // 快照在途时到达一条基线缺失的事件。旧实现会作废在途快照，导致每次
+        // 重试都被下一帧作废，形成 2 秒一次的 chat.history 循环。
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("pi", {
+            data: JSON.stringify({ body: {
+                type: "chat.delta", sessionId: "pis_background", epoch, sequence: 2, status: "idle",
+                baseMessageId: "pim_missing", messages: [], contextUsage: null, eventId: 2, prevEventId: 1,
+            } }),
+        })));
+        await act(async () => resolveHistory({
+            messages: finalMessages, cursor: { epoch, sequence: 3 }, status: "idle",
+            anchorFound: true, truncated: false, eventId: 3,
+        }));
+        expect(getPiChatCursor("user-a", "dev_1", "pis_background")?.sequence).toBe(3);
+        // 快照在需求到达前发出，因此还会再核对一次；核对结果来自刚提交的游标。
+        await act(() => vi.advanceTimersByTimeAsync(300));
+        expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_background");
+    });
+
     it("retries failed bootstrap without more frames and caches final history before retiring", async () => {
         vi.useFakeTimers();
         vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });

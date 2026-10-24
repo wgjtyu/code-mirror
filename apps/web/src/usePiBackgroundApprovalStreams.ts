@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { isValidPiSessionId, listPiApprovals, type PiApprovalEvent } from "./api";
+import { isValidPiSessionId, listPiApprovals, logFrontend, type PiApprovalEvent } from "./api";
 import { subscribePiSessionEvents } from "./piEventStream";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { isDefinitivePiApprovalError } from "./piApprovalErrors";
@@ -151,6 +151,20 @@ export function usePiBackgroundApprovalStreams({
               || (chatRequired && (requiredAtStart !== chatRequired || (boundary.epoch === chatRequired.epoch
               ? boundary.sequence < chatRequired.sequence
               : !committed)))) {
+              const reason = !boundary
+                ? 'no_cursor'
+                : (history.cursor.epoch !== boundary.epoch && !committed)
+                  ? 'epoch_mismatch'
+                  : 'required_not_met';
+              void logFrontend("info", "frontend pi background snapshot retry", {
+                sessionID: sessionId,
+                deviceID: deviceId,
+                reason,
+                committed,
+                boundarySequence: boundary ? boundary.sequence : null,
+                historySequence: history.cursor.sequence,
+                requiredSequence: chatRequired && boundary && chatRequired.epoch === boundary.epoch ? chatRequired.sequence : null,
+              });
               chatQueued = true;
               return;
           }
@@ -184,7 +198,9 @@ export function usePiBackgroundApprovalStreams({
       // 增量事件只有在基线仍存在时才能安全合并；否则必须重新拉取历史。
       const requireChatCompletion = (replacement: PiChatReplacement) => {
         if (chatRequired?.epoch === replacement.epoch && replacement.sequence <= chatRequired.sequence) return;
-        invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
+        // 不要作废在途的权威读取。那个读取就是当前修复本身；作废它会让每次事件
+        // 都拒绝上一帧的结果，形成每 2 秒一次的重试循环。读取结果的旧序列由下面
+        // 的 chatRequired 检查处理。
         chatRequired = replacement;
         void refreshCompletion();
       };
