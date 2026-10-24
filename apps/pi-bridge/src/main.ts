@@ -586,13 +586,19 @@ function sessionDisplayTitle(info: Pick<SessionInfo, 'name'>): string {
   return normalizeDisplayTitle(info.name) || 'Pi session'
 }
 
+// textParts 只取出响应中可见的 text 片段，忽略图片、思考和其他结构。
+function textParts(content: unknown): string[] {
+  if (!Array.isArray(content)) return []
+  return content
+    .filter((part): part is { type: 'text'; text: string } => Boolean(part && typeof part === 'object' && (part as { type?: unknown }).type === 'text' && typeof (part as { text?: unknown }).text === 'string'))
+    .map((part) => part.text)
+}
+
 function normalizeGeneratedSessionName(response: unknown): string {
   if (!response || typeof response !== 'object') return ''
   const content = (response as { content?: unknown }).content
   if (!Array.isArray(content)) return ''
-  const text = content
-    .filter((part): part is { type: 'text'; text: string } => Boolean(part && typeof part === 'object' && (part as { type?: unknown }).type === 'text' && typeof (part as { text?: unknown }).text === 'string'))
-    .map((part) => part.text)
+  const text = textParts(content)
     .join(' ')
     .replace(/^[\s`*_#"“”'‘’]+|[\s`*_#"“”'‘’。.!！?？:：;；]+$/g, '')
   return normalizeDisplayTitle(text)
@@ -602,11 +608,7 @@ function parseApprovalReviewResponse(response: unknown): { decision: 'allow' | '
   if (!response || typeof response !== 'object') throw new ApprovalReviewResponseError('reviewer returned no response')
   const content = (response as { content?: unknown }).content
   if (!Array.isArray(content)) throw new ApprovalReviewResponseError('reviewer returned no content')
-  const text = content
-    .filter((part): part is { type: 'text'; text: string } => Boolean(part && typeof part === 'object' && (part as { type?: unknown }).type === 'text' && typeof (part as { text?: unknown }).text === 'string'))
-    .map((part) => part.text)
-    .join('')
-    .trim()
+  const text = textParts(content).join('').trim()
   if (!text || Buffer.byteLength(text, 'utf8') > 2048) throw new ApprovalReviewResponseError('reviewer returned invalid content')
   let parsed: unknown
   try {
@@ -944,6 +946,19 @@ export class SidecarSessionCatalog {
     return resolved
   }
 
+  // findSessionInfo 在 listAll 结果中按 id 和规范化 cwd 查找会话。会话可能记录
+  // 在指向同一目录的符号链接路径下，所以同时比较 realpath，而不只是词法路径。
+  private findSessionInfo(infos: readonly SessionInfo[], sessionId: string, cwd: string): SessionInfo | undefined {
+    const targetCanonical = this.realpathOrNull(cwd)
+    return infos.find((info) => {
+      if (info.id !== sessionId) return false
+      const infoCwd = info.cwd || cwd || ''
+      if (infoCwd === cwd) return true
+      const infoCanonical = this.realpathOrNull(infoCwd)
+      return targetCanonical !== null && infoCanonical !== null && targetCanonical === infoCanonical
+    })
+  }
+
   // assertCwdStable re-resolves cwd NOW and asserts it still equals the pinned
   // canonical target captured at the start of the operation (item 10). A symlink
   // retargeted between the Agent's containment check and our SDK call would
@@ -1116,12 +1131,7 @@ export class SidecarSessionCatalog {
     // runtime in the closing map so disposeAll/retry can still target it
     // instead of dropping an untracked runtime (item 6).
     if (params.signal?.aborted) {
-      try {
-        await this.disposeRuntime(runtime)
-      } catch (err) {
-        this.retainForCleanup(nativeId, cwd, runtime)
-        throw err instanceof Error ? err : new Error('session create canceled')
-      }
+      await this.disposeOrRetain(nativeId, cwd, runtime)
       throw new Error('session create canceled')
     }
     const nativeTitle = normalizeDisplayTitle(params.title)
@@ -1211,15 +1221,7 @@ export class SidecarSessionCatalog {
     this.assertCwdStable(params.cwd, pinned, pinResolved)
     // Use listAll filtered by canonical realpath so a session recorded under a
     // lexical symlink cwd is still found by its canonical target (item 5).
-    const targetCanonical = this.realpathOrNull(params.cwd)
-    const allInfos = await this.sessionManager.listAll()
-    const match = allInfos.find((info) => {
-      if (info.id !== params.sessionId) return false
-      const infoCwd: string = info.cwd || params.cwd || ''
-      if (infoCwd === params.cwd) return true
-      const infoCanonical = this.realpathOrNull(infoCwd)
-      return targetCanonical !== null && infoCanonical !== null && targetCanonical === infoCanonical
-    })
+    const match = this.findSessionInfo(await this.sessionManager.listAll(), params.sessionId, params.cwd)
     if (!match) {
       throw new Error('session not found')
     }
@@ -1229,12 +1231,7 @@ export class SidecarSessionCatalog {
     const manager = this.sessionManager.open(match.path, undefined, params.cwd)
     const runtime = await this.runtimeFactory(manager, params.cwd)
     if (params.signal?.aborted) {
-      try {
-        await this.disposeRuntime(runtime)
-      } catch (err) {
-        this.retainForCleanup(match.id, params.cwd, runtime)
-        throw err instanceof Error ? err : new Error('session get canceled')
-      }
+      await this.disposeOrRetain(match.id, params.cwd, runtime)
       throw new Error('session get canceled')
     }
     const nativeId = match.id
@@ -1290,6 +1287,17 @@ export class SidecarSessionCatalog {
     }
   }
 
+  // disposeOrRetain 释放 runtime。释放失败时把 runtime 放进清理列表再抛出，
+  // 避免调用方丢掉一个无法再寻址的运行时。
+  private async disposeOrRetain(nativeId: string, cwd: string, runtime: AgentSessionRuntimeLike): Promise<void> {
+    try {
+      await this.disposeRuntime(runtime)
+    } catch (err) {
+      this.retainForCleanup(nativeId, cwd, runtime)
+      throw err
+    }
+  }
+
   // closeSession targets a single (cwd, nativeId) tuple and disposes the
   // runtime exactly once even under concurrent duplicate closes. Disposal
   // failure is never silently dropped: the entry is removed from the active map
@@ -1342,18 +1350,10 @@ export class SidecarSessionCatalog {
 
   async deleteSession(params: { sessionId: string; cwd?: string }): Promise<{ ok: true; sessionId: string }> {
     if (!params.cwd) throw new Error('cwd is required')
-    const targetCanonical = this.realpathOrNull(params.cwd)
     const active = this.active.get(activeKey(params.cwd, params.sessionId))
     let sessionFile = active?.sessionFile
     if (!sessionFile && this.sessionManager) {
-      const infos = await this.sessionManager.listAll()
-      const match = infos.find((info) => {
-        if (info.id !== params.sessionId) return false
-        const infoCwd = info.cwd || params.cwd || ''
-        if (infoCwd === params.cwd) return true
-        const infoCanonical = this.realpathOrNull(infoCwd)
-        return targetCanonical !== null && infoCanonical !== null && targetCanonical === infoCanonical
-      })
+      const match = this.findSessionInfo(await this.sessionManager.listAll(), params.sessionId, params.cwd)
       sessionFile = match?.path
     }
     await this.closeSession(params)
@@ -1610,14 +1610,7 @@ export class SidecarSessionCatalog {
     const manager = this.sessionManager.open(entry.sessionFile, undefined, entry.cwd)
     if (manager.getSessionId() !== entry.nativeId) throw new Error('session identity changed')
     const runtime = await factory(manager, entry.cwd)
-    const discard = async () => {
-      try {
-        await this.disposeRuntime(runtime)
-      } catch (err) {
-        this.retainForCleanup(entry.nativeId, entry.cwd, runtime)
-        throw err
-      }
-    }
+    const discard = () => this.disposeOrRetain(entry.nativeId, entry.cwd, runtime)
     const loaded = sessionFileSnapshot(entry.sessionFile)
     if (!loaded || loaded.version !== observed.version || entry.chatRun || entry.closing || this.activeEntry(entry.cwd, entry.nativeId) !== entry) {
       await discard()
@@ -1765,15 +1758,7 @@ export class SidecarSessionCatalog {
       const pinned = pinnedRaw ?? params.cwd
       const pinResolved = pinnedRaw !== null
       this.assertCwdStable(params.cwd, pinned, pinResolved)
-      const targetCanonical = this.realpathOrNull(params.cwd)
-      const allInfos = await this.sessionManager.listAll()
-      const match = allInfos.find((info) => {
-        if (info.id !== params.sessionId) return false
-        const infoCwd = info.cwd || params.cwd
-        if (infoCwd === params.cwd) return true
-        const infoCanonical = this.realpathOrNull(infoCwd)
-        return targetCanonical !== null && infoCanonical !== null && targetCanonical === infoCanonical
-      })
+      const match = this.findSessionInfo(await this.sessionManager.listAll(), params.sessionId, params.cwd)
       if (!match) throw new Error('session not found')
       this.assertCwdStable(params.cwd, pinned, pinResolved)
       temporaryDir = mkdtempSync(join(tmpdir(), 'code-mirror-pi-model-list-'))
@@ -1803,10 +1788,7 @@ export class SidecarSessionCatalog {
     } finally {
       if (temporary) {
         try {
-          await this.disposeRuntime(runtime)
-        } catch (err) {
-          this.retainForCleanup(params.sessionId, params.cwd, runtime)
-          throw err
+          await this.disposeOrRetain(params.sessionId, params.cwd, runtime)
         } finally {
           if (temporaryDir) rmSync(temporaryDir, { recursive: true, force: true })
         }
@@ -1943,12 +1925,7 @@ export class SidecarSessionCatalog {
     if (params.signal?.aborted) throw new Error('chat operation canceled')
     const transition = this.chatRuntimeFactory(entry.manager, entry.cwd).then(async (runtime) => {
       if (params.signal?.aborted || entry.closing || this.activeEntry(params.cwd, params.sessionId) !== entry) {
-        try {
-          await this.disposeRuntime(runtime)
-        } catch (err) {
-          this.retainForCleanup(entry.nativeId, entry.cwd, runtime)
-          throw err
-        }
+        await this.disposeOrRetain(entry.nativeId, entry.cwd, runtime)
         throw new Error(params.signal?.aborted ? 'chat operation canceled' : 'session is closing')
       }
       try {
@@ -2365,6 +2342,31 @@ function truncateUtf8(text: string, maxBytes: number): string {
   return end === text.length ? text : text.slice(0, end)
 }
 
+interface OperationResult {
+  status: number
+  body: unknown
+  ok: boolean
+}
+
+// stringParam 把缺失或非字符串的操作参数统一成空字符串，供后续必填检查使用。
+function stringParam(params: Record<string, unknown>, key: string): string {
+  const value = params[key]
+  return typeof value === 'string' ? value : ''
+}
+
+function optionalStringParam(params: Record<string, unknown>, key: string): string | undefined {
+  const value = params[key]
+  return typeof value === 'string' ? value : undefined
+}
+
+function badRequest(error: string): OperationResult {
+  return { status: 400, ok: false, body: { error } }
+}
+
+function notAvailable(error: string): OperationResult {
+  return { status: 501, ok: false, body: { error } }
+}
+
 export class PiBridge {
   private readonly caps: SidecarCapabilities
   private readonly catalog: SidecarSessionCatalog
@@ -2457,7 +2459,7 @@ export class PiBridge {
     await this.eventTail
   }
 
-  async handle(operation: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<{ status: number; body: unknown; ok: boolean }> {
+  async handle(operation: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<OperationResult> {
     try {
       switch (operation) {
         case 'project.list': {
@@ -2468,18 +2470,18 @@ export class PiBridge {
           return { status: 200, ok: true, body: { projects } }
         }
         case 'session.list': {
-          const cwd = typeof params.cwd === 'string' ? params.cwd : undefined
+          const cwd = optionalStringParam(params, 'cwd')
           if (cwd) this.knownRoots.add(cwd)
           const sessions = await this.catalog.listSessions(cwd)
           return { status: 200, ok: true, body: { sessions } }
         }
         case 'session.create': {
-          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
+          const cwd = stringParam(params, 'cwd')
           if (!cwd) {
-            return { status: 400, ok: false, body: { error: 'cwd is required' } }
+            return badRequest('cwd is required')
           }
-          const projectId = typeof params.projectId === 'string' ? params.projectId : ''
-          const title = typeof params.title === 'string' ? params.title : ''
+          const projectId = stringParam(params, 'projectId')
+          const title = stringParam(params, 'title')
           const summary = await this.catalog.createSession({ cwd, projectId, title, signal })
           this.closedSessions.delete(activeKey(cwd, summary.nativeId))
           this.queueStatusIndexReplacement()
@@ -2487,13 +2489,13 @@ export class PiBridge {
           return { status: 200, ok: true, body: { session: summary } }
         }
         case 'session.get': {
-          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+          const sessionId = stringParam(params, 'sessionId')
           if (!sessionId) {
-            return { status: 400, ok: false, body: { error: 'sessionId is required' } }
+            return badRequest('sessionId is required')
           }
-          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
+          const cwd = stringParam(params, 'cwd')
           if (!cwd) {
-            return { status: 400, ok: false, body: { error: 'cwd is required' } }
+            return badRequest('cwd is required')
           }
           const summary = await this.catalog.getSession({ sessionId, cwd, signal })
           this.closedSessions.delete(activeKey(summary.cwd, sessionId))
@@ -2503,13 +2505,13 @@ export class PiBridge {
         }
         case 'session.close':
         case 'session.delete': {
-          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+          const sessionId = stringParam(params, 'sessionId')
           if (!sessionId) {
-            return { status: 400, ok: false, body: { error: 'sessionId is required' } }
+            return badRequest('sessionId is required')
           }
-          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
+          const cwd = stringParam(params, 'cwd')
           if (!cwd) {
-            return { status: 400, ok: false, body: { error: 'cwd is required' } }
+            return badRequest('cwd is required')
           }
           const key = activeKey(this.catalog.activeEntry(cwd, sessionId)?.cwd || cwd, sessionId)
           this.sessionEventGenerations.set(key, (this.sessionEventGenerations.get(key) || 0) + 1)
@@ -2535,25 +2537,25 @@ export class PiBridge {
           return { status: 200, ok: true, body: result }
         }
         case 'session.name.regenerate': {
-          if (!hasExactKeys(params, ['cwd', 'sessionId'])) return { status: 400, ok: false, body: { error: 'invalid session.name.regenerate params' } }
-          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
-          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
-          if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
-          if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
+          if (!hasExactKeys(params, ['cwd', 'sessionId'])) return badRequest('invalid session.name.regenerate params')
+          const sessionId = stringParam(params, 'sessionId')
+          const cwd = stringParam(params, 'cwd')
+          if (!sessionId || !cwd) return badRequest('cwd and sessionId are required')
+          if (!this.caps.chat) return notAvailable('chat unavailable')
           const summary = await this.catalog.regenerateSessionName({ sessionId, cwd, signal })
           // 标题变化要让 Cloud 的目录快照同步更新。
           void this.refreshSessionIndex()
           return { status: 200, ok: true, body: { session: summary } }
         }
         case 'chat.history': {
-          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
-          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
-          const afterMessageId = typeof params.afterMessageId === 'string' ? params.afterMessageId : ''
-          if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
+          const sessionId = stringParam(params, 'sessionId')
+          const cwd = stringParam(params, 'cwd')
+          const afterMessageId = stringParam(params, 'afterMessageId')
+          if (!sessionId || !cwd) return badRequest('cwd and sessionId are required')
           if (afterMessageId && !/^[A-Za-z0-9_-]{1,128}$/.test(afterMessageId)) {
-            return { status: 400, ok: false, body: { error: 'invalid afterMessageId' } }
+            return badRequest('invalid afterMessageId')
           }
-          if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
+          if (!this.caps.chat) return notAvailable('chat unavailable')
           this.closedSessions.delete(activeKey(cwd, sessionId))
           // 先读事件基线再取快照：若期间有新事件，客户端的 prevEventId 会不一致，
           // 从而触发一次增量修复，而不是静默跳过。
@@ -2570,11 +2572,11 @@ export class PiBridge {
           }
         }
         case 'chat.prompt': {
-          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
-          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
-          const prompt = typeof params.prompt === 'string' ? params.prompt : ''
-          if (!sessionId || !cwd || !prompt) return { status: 400, ok: false, body: { error: 'cwd, sessionId and prompt are required' } }
-          if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
+          const sessionId = stringParam(params, 'sessionId')
+          const cwd = stringParam(params, 'cwd')
+          const prompt = stringParam(params, 'prompt')
+          if (!sessionId || !cwd || !prompt) return badRequest('cwd, sessionId and prompt are required')
+          if (!this.caps.chat) return notAvailable('chat unavailable')
           this.closedSessions.delete(activeKey(cwd, sessionId))
           const result = await this.catalog.chatPrompt({
             sessionId,
@@ -2587,60 +2589,60 @@ export class PiBridge {
           return { status: 200, ok: true, body: result }
         }
         case 'chat.cancel': {
-          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
-          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
-          if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
-          if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
+          const sessionId = stringParam(params, 'sessionId')
+          const cwd = stringParam(params, 'cwd')
+          if (!sessionId || !cwd) return badRequest('cwd and sessionId are required')
+          if (!this.caps.chat) return notAvailable('chat unavailable')
           this.closedSessions.delete(activeKey(cwd, sessionId))
           const result = await this.catalog.chatCancel({ sessionId, cwd, signal })
           this.queueChatReplacement(sessionId, cwd, 'idle')
           return { status: 200, ok: true, body: result }
         }
         case 'chat.compact': {
-          if (!hasExactKeys(params, ['cwd', 'sessionId'])) return { status: 400, ok: false, body: { error: 'invalid chat.compact params' } }
-          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
-          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
-          if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
-          if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
+          if (!hasExactKeys(params, ['cwd', 'sessionId'])) return badRequest('invalid chat.compact params')
+          const sessionId = stringParam(params, 'sessionId')
+          const cwd = stringParam(params, 'cwd')
+          if (!sessionId || !cwd) return badRequest('cwd and sessionId are required')
+          if (!this.caps.chat) return notAvailable('chat unavailable')
           this.closedSessions.delete(activeKey(cwd, sessionId))
           const result = await this.catalog.chatCompact({ sessionId, cwd, signal })
           this.queueChatReplacement(sessionId, cwd, 'idle')
           return { status: 200, ok: true, body: result }
         }
         case 'model.list': {
-          if (!this.caps.modelCatalog) return { status: 501, ok: false, body: { error: 'model catalog unavailable' } }
-          if (!hasExactKeys(params, ['cwd', 'sessionId'])) return { status: 400, ok: false, body: { error: 'invalid model.list params' } }
-          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
-          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
-          if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
+          if (!this.caps.modelCatalog) return notAvailable('model catalog unavailable')
+          if (!hasExactKeys(params, ['cwd', 'sessionId'])) return badRequest('invalid model.list params')
+          const sessionId = stringParam(params, 'sessionId')
+          const cwd = stringParam(params, 'cwd')
+          if (!sessionId || !cwd) return badRequest('cwd and sessionId are required')
           return { status: 200, ok: true, body: await this.catalog.modelList({ sessionId, cwd, signal }) }
         }
         case 'model.catalog': {
-          if (!this.caps.modelCatalog) return { status: 501, ok: false, body: { error: 'model catalog unavailable' } }
-          if (!hasExactKeys(params, [])) return { status: 400, ok: false, body: { error: 'invalid model.catalog params' } }
+          if (!this.caps.modelCatalog) return notAvailable('model catalog unavailable')
+          if (!hasExactKeys(params, [])) return badRequest('invalid model.catalog params')
           return { status: 200, ok: true, body: await this.catalog.modelCatalog({ signal }) }
         }
         case 'approval.review': {
-          if (!this.caps.modelInvocation) return { status: 501, ok: false, body: { error: 'model invocation unavailable' } }
-          if (!hasExactKeys(params, ['cwd', 'sessionId', 'providerId', 'modelId', 'tool', 'policy', ...(params.tool === 'bash' ? ['command'] : ['path'])])) return { status: 400, ok: false, body: { error: 'invalid approval.review params' } }
-          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
-          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
-          const providerId = typeof params.providerId === 'string' ? params.providerId : ''
-          const modelId = typeof params.modelId === 'string' ? params.modelId : ''
+          if (!this.caps.modelInvocation) return notAvailable('model invocation unavailable')
+          if (!hasExactKeys(params, ['cwd', 'sessionId', 'providerId', 'modelId', 'tool', 'policy', ...(params.tool === 'bash' ? ['command'] : ['path'])])) return badRequest('invalid approval.review params')
+          const sessionId = stringParam(params, 'sessionId')
+          const cwd = stringParam(params, 'cwd')
+          const providerId = stringParam(params, 'providerId')
+          const modelId = stringParam(params, 'modelId')
           const tool = params.tool
-          const policy = typeof params.policy === 'string' ? params.policy : ''
-          const path = typeof params.path === 'string' ? params.path : undefined
-          const command = typeof params.command === 'string' ? params.command : undefined
-          if (!sessionId || !cwd || !validProviderId(providerId) || !validModelId(modelId) || !BROKER_TOOL_NAMES.includes(tool as BrokerToolName) || policy !== 'balanced-v2') return { status: 400, ok: false, body: { error: 'invalid approval.review params' } }
-          if (tool === 'bash' ? !command || command.includes('\x00') || Buffer.byteLength(command, 'utf8') > 8192 : !path || path.includes('\x00') || !isAbsolute(path) || Buffer.byteLength(path, 'utf8') > 4096) return { status: 400, ok: false, body: { error: 'invalid approval.review scope' } }
+          const policy = stringParam(params, 'policy')
+          const path = optionalStringParam(params, 'path')
+          const command = optionalStringParam(params, 'command')
+          if (!sessionId || !cwd || !validProviderId(providerId) || !validModelId(modelId) || !BROKER_TOOL_NAMES.includes(tool as BrokerToolName) || policy !== 'balanced-v2') return badRequest('invalid approval.review params')
+          if (tool === 'bash' ? !command || command.includes('\x00') || Buffer.byteLength(command, 'utf8') > 8192 : !path || path.includes('\x00') || !isAbsolute(path) || Buffer.byteLength(path, 'utf8') > 4096) return badRequest('invalid approval.review scope')
           return { status: 200, ok: true, body: await this.catalog.approvalReview({ sessionId, cwd, providerId, modelId, tool: tool as BrokerToolName, path, command, policy, signal }) }
         }
         case 'limits.set': {
-          if (!hasExactKeys(params, ['maxConcurrent', 'maxQueued'])) return { status: 400, ok: false, body: { error: 'invalid limits.set params' } }
+          if (!hasExactKeys(params, ['maxConcurrent', 'maxQueued'])) return badRequest('invalid limits.set params')
           const maxConcurrent = params.maxConcurrent
           const maxQueued = params.maxQueued
           if (typeof maxConcurrent !== 'number' || typeof maxQueued !== 'number' || !validSideOperationLimits({ maxConcurrent, maxQueued })) {
-            return { status: 400, ok: false, body: { error: 'invalid limits.set values' } }
+            return badRequest('invalid limits.set values')
           }
           this.sideOperationLimits.maxConcurrent = maxConcurrent
           this.sideOperationLimits.maxQueued = maxQueued
@@ -2648,30 +2650,30 @@ export class PiBridge {
           return { status: 200, ok: true, body: { maxConcurrent, maxQueued } }
         }
         case 'model.set': {
-          if (!this.caps.modelSelection) return { status: 501, ok: false, body: { error: 'model selection unavailable' } }
-          if (!hasExactKeys(params, ['cwd', 'sessionId', 'providerId', 'modelId']) && !hasExactKeys(params, ['cwd', 'sessionId', 'providerId', 'modelId', 'thinkingLevel'])) return { status: 400, ok: false, body: { error: 'invalid model.set params' } }
-          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
-          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
-          const providerId = typeof params.providerId === 'string' ? params.providerId : ''
-          const modelId = typeof params.modelId === 'string' ? params.modelId : ''
+          if (!this.caps.modelSelection) return notAvailable('model selection unavailable')
+          if (!hasExactKeys(params, ['cwd', 'sessionId', 'providerId', 'modelId']) && !hasExactKeys(params, ['cwd', 'sessionId', 'providerId', 'modelId', 'thinkingLevel'])) return badRequest('invalid model.set params')
+          const sessionId = stringParam(params, 'sessionId')
+          const cwd = stringParam(params, 'cwd')
+          const providerId = stringParam(params, 'providerId')
+          const modelId = stringParam(params, 'modelId')
           const thinkingLevel = params.thinkingLevel
-          if (!sessionId || !cwd || !providerId || !modelId || (thinkingLevel !== undefined && !validThinkingLevel(thinkingLevel))) return { status: 400, ok: false, body: { error: 'model.set params are required' } }
+          if (!sessionId || !cwd || !providerId || !modelId || (thinkingLevel !== undefined && !validThinkingLevel(thinkingLevel))) return badRequest('model.set params are required')
           return { status: 200, ok: true, body: await this.catalog.modelSet({ sessionId, cwd, providerId, modelId, thinkingLevel, signal }) }
         }
         case 'chat.subscribe': {
-          const subscriptionId = typeof params.subscriptionId === 'string' ? params.subscriptionId : ''
+          const subscriptionId = stringParam(params, 'subscriptionId')
           if (!/^[A-Za-z0-9._:-]{1,128}$/.test(subscriptionId)) {
-            return { status: 400, ok: false, body: { error: 'valid subscriptionId is required' } }
+            return badRequest('valid subscriptionId is required')
           }
-          const baselineMessageId = typeof params.baselineMessageId === 'string' ? params.baselineMessageId : ''
-          const baselineSessionId = typeof params.baselineSessionId === 'string' ? params.baselineSessionId : ''
-          const baselineCwd = typeof params.baselineCwd === 'string' ? params.baselineCwd : ''
+          const baselineMessageId = stringParam(params, 'baselineMessageId')
+          const baselineSessionId = stringParam(params, 'baselineSessionId')
+          const baselineCwd = stringParam(params, 'baselineCwd')
           if (baselineMessageId || baselineSessionId || baselineCwd) {
             if (!baselineMessageId || !baselineSessionId || !baselineCwd
               || !/^[A-Za-z0-9_-]{1,128}$/.test(baselineMessageId)
               || !baselineCwd.startsWith('/') || baselineCwd.length > 4096
               || baselineSessionId.length > 256 || /[\x00\n\r\t /\\]/.test(baselineSessionId)) {
-              return { status: 400, ok: false, body: { error: 'invalid chat baseline' } }
+              return badRequest('invalid chat baseline')
             }
             // 订阅者提供的一次性基线；下一次增量使用后丢弃。
             this.pendingChatBaselines.set(activeKey(baselineCwd, baselineSessionId), baselineMessageId)
@@ -2686,9 +2688,9 @@ export class PiBridge {
           return { status: 200, ok: true, body: { subscribed: true } }
         }
         case 'chat.unsubscribe': {
-          const subscriptionId = typeof params.subscriptionId === 'string' ? params.subscriptionId : ''
+          const subscriptionId = stringParam(params, 'subscriptionId')
           if (!/^[A-Za-z0-9._:-]{1,128}$/.test(subscriptionId)) {
-            return { status: 400, ok: false, body: { error: 'valid subscriptionId is required' } }
+            return badRequest('valid subscriptionId is required')
           }
           this.eventSubscriptions.delete(subscriptionId)
           if (this.eventSubscriptions.size === 0) {
@@ -2982,7 +2984,8 @@ export class PiBridge {
 
 function hasExactKeys(value: Record<string, unknown>, expected: string[]): boolean {
   const keys = Object.keys(value).sort()
-  return keys.length === expected.length && keys.every((key, index) => key === [...expected].sort()[index])
+  const wanted = [...expected].sort()
+  return keys.length === wanted.length && keys.every((key, index) => key === wanted[index])
 }
 
 function fatal(message: string): never {
@@ -3780,6 +3783,25 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'> & Partial<Pick<
     activeSideOperations = Math.max(0, activeSideOperations - 1)
     admitSideWaiters()
   }
+
+  // writeCanceled 为已取消的请求写出唯一一个关联终态帧，方便读取端结算。
+  const writeCanceled = (id: string) => write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
+
+  // runRequest 执行一次已登记的操作。取消检查放在调用前后，保证取消的请求
+  // 只得到 canceled 终态，不会同时写出结果帧。
+  const runRequest = async (id: string, op: string, params: Record<string, unknown>, controller: AbortController): Promise<void> => {
+    if (controller.signal.aborted) {
+      await writeCanceled(id)
+      return
+    }
+    const { status, body, ok } = await bridge.handle(op, params, controller.signal)
+    if (controller.signal.aborted) {
+      await writeCanceled(id)
+      return
+    }
+    await writeResultFrame(id, ok, status, body, write)
+  }
+
     let readFailed = false
     try {
   for await (const line of rl) {
@@ -3851,21 +3873,12 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'> & Partial<Pick<
       const operation = (async () => {
         try {
           if (runsImmediately) {
-            if (controller.signal.aborted) {
-              await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
-              return
-            }
-            const { status, body, ok } = await bridge.handle(op, params, controller.signal)
-            if (controller.signal.aborted) {
-              await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
-              return
-            }
-            await writeResultFrame(id, ok, status, body, write)
+            await runRequest(id, op, params, controller)
             return
           }
           if (!(await acquireSideSlot(controller.signal))) {
             if (controller.signal.aborted) {
-              await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
+              await writeCanceled(id)
             } else {
               await writeResultFrame(id, false, 503, {
                 error: op === 'approval.review' ? 'reviewer_capacity_limited' : 'concurrent operation limit reached',
@@ -3874,16 +3887,7 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'> & Partial<Pick<
             return
           }
           try {
-            if (controller.signal.aborted) {
-              await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
-              return
-            }
-            const { status, body, ok } = await bridge.handle(op, params, controller.signal)
-            if (controller.signal.aborted) {
-              await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
-              return
-            }
-            await writeResultFrame(id, ok, status, body, write)
+            await runRequest(id, op, params, controller)
           } finally {
             releaseSideSlot()
           }
@@ -3910,21 +3914,7 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'> & Partial<Pick<
       try {
         // Keep the controller registered until past the abort check so a cancel
         // arriving while a request is in flight can still find and abort it.
-        if (controller.signal.aborted) {
-          // Canceled before dispatch: emit one correlated terminal canceled
-          // frame (status 499 / code "canceled") instead of returning
-          // silently, so the reader's cancel bookkeeping can settle.
-            await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
-          return
-        }
-        const { status, body, ok } = await bridge.handle(op, params, controller.signal)
-        if (controller.signal.aborted) {
-          // Canceled during/after handling: the operation was aborted; emit one
-          // correlated terminal canceled frame so the reader can settle.
-            await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
-          return
-        }
-        await writeResultFrame(id, ok, status, body, write)
+        await runRequest(id, op, params, controller)
       } finally {
         // Release the reservation exactly once, and only if this exact
         // controller still owns the id (a newer duplicate must not be
