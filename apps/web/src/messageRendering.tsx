@@ -23,10 +23,10 @@ export function messageBlocks(message: MessageBundle, deviceId: string, projectI
 
 type MessagePartItem = { messageId: string; part: MessageBundle["parts"][number]; completedTime: string };
 
-// A run of bash/read/write/grep calls collapses into one batch card. Runs span
-// the messages of one assistant group, because agent transcripts usually carry
-// a single tool call per assistant message; any visible non-tool part ends the
-// run so text and other cards keep their position.
+// A run of tool calls and visible thinking collapses into one batch card.
+// Runs span the messages of one assistant group, because agent transcripts
+// usually carry a single tool call per assistant message; any visible non-batch
+// part ends the run so text and other cards keep their position.
 type ToolLocation = { deviceId: string; projectPath: string; sessionId: string; messageId: string; partId: string };
 
 function ImagePreviewPlaceholder() { return null; }
@@ -42,6 +42,7 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
   const lastVisibleIndex = items.reduce((last, item, index) => rendersNoBlock(item.part) ? last : index, -1);
   const segments: Array<{ messageId: string; node: React.ReactNode }> = [];
   let batch: Array<MessagePartItem & { index: number }> = [];
+  const isActivePart = (item: MessagePartItem, index: number) => streamingMessageId !== "" && item.messageId === streamingMessageId && index === lastVisibleIndex;
   const render = (item: MessagePartItem, index: number, detailsExpanded = false) => renderPartBlock(
     item.part,
     index,
@@ -52,18 +53,24 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
     sessionId,
     item.completedTime,
     detailsExpanded,
-    streamingMessageId !== "" && item.messageId === streamingMessageId && index === lastVisibleIndex,
+    isActivePart(item, index),
   );
   const flushBatch = () => {
     if (batch.length === 1) segments.push({ messageId: batch[0].messageId, node: render(batch[0], batch[0].index) });
     // Batch contents open already expanded: the batch itself is the single
     // collapse boundary, and each entry can still be collapsed individually.
-    if (batch.length > 1) segments.push({ messageId: batch[0].messageId, node: <ToolBatchBlock key={`batch_${partKey(batch[0].part, batch[0].index)}`} entries={batch.map((entry) => ({ index: entry.index, part: entry.part, node: render(entry, entry.index, true) }))} /> });
+    if (batch.length > 1) {
+      // 流式 thinking 是最后可见部分时默认展开整个批次，思考结束后自动折叠。
+      const activeThinking = batch.some((entry) => isThinkingPart(entry.part) && isActivePart(entry, entry.index));
+      // 自动展开批次时只展开仍在流式的 thinking，其余工具条目保持单行。
+      const entries = batch.map((entry) => ({ index: entry.index, part: entry.part, node: render(entry, entry.index, !activeThinking || isActivePart(entry, entry.index)) }));
+      segments.push({ messageId: batch[0].messageId, node: <ToolBatchBlock key={`batch_${partKey(batch[0].part, batch[0].index)}`} activeThinking={activeThinking} entries={entries} /> });
+    }
     batch = [];
   };
   items.forEach((item, index) => {
     const type = stringPartValue(item.part.type);
-    if (isBatchableToolPart(item.part)) {
+    if (isBatchablePart(item.part)) {
       batch.push({ ...item, index });
       return;
     }
@@ -72,7 +79,7 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
     if (rendersNoBlock(item.part)) return;
     // A clean step finish between two compact calls is noise inside a batch, so
     // it is dropped there; failed steps stay visible and end the run.
-    if (type === "step-finish" && stringPartValue(item.part.reason) !== "error" && nextVisiblePartIsBatchedTool(items, index + 1)) return;
+    if (type === "step-finish" && stringPartValue(item.part.reason) !== "error" && nextVisiblePartIsBatchable(items, index + 1)) return;
     flushBatch();
     segments.push({ messageId: item.messageId, node: render(item, index) });
   });
@@ -87,15 +94,22 @@ function rendersNoBlock(part: MessageBundle["parts"][number]) {
   return false;
 }
 
-function isBatchableToolPart(part: MessageBundle["parts"][number]) {
-  return stringPartValue(part.type) === "tool" && !NON_COMPACT_TOOL_NAMES.has(stringPartValue(part.tool));
+function isBatchablePart(part: MessageBundle["parts"][number]) {
+  const type = stringPartValue(part.type);
+  // thinking 与工具调用同组展示；正文、步骤和其他事件仍然切断批次。
+  if (isThinkingPart(part)) return Boolean(partText(part).trim());
+  return type === "tool" && !NON_COMPACT_TOOL_NAMES.has(stringPartValue(part.tool));
 }
 
-function nextVisiblePartIsBatchedTool(items: MessagePartItem[], start: number) {
+function isThinkingPart(part: MessageBundle["parts"][number]) {
+  return stringPartValue(part.type) === "reasoning";
+}
+
+function nextVisiblePartIsBatchable(items: MessagePartItem[], start: number) {
   for (let index = start; index < items.length; index++) {
     const part = items[index].part;
     if (rendersNoBlock(part)) continue;
-    return isBatchableToolPart(part);
+    return isBatchablePart(part);
   }
   return false;
 }
@@ -105,7 +119,7 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
   if (type === "step-start") return null;
   if (type === "reasoning") {
     const thinking = partText(part);
-    return thinking.trim() ? <ThinkingBlock key={partKey(part, index)} active={activeReasoning} text={thinking} /> : null;
+    return thinking.trim() ? <ThinkingBlock key={partKey(part, index)} active={activeReasoning} defaultExpanded={compactDetailsExpanded} text={thinking} /> : null;
   }
   if (type === "step-finish") return <StepFinishBlock key={partKey(part, index)} part={part} completedTime={completedTime} />;
   if (type === "patch") return <PatchBlock key={partKey(part, index)} part={part} />;
@@ -135,11 +149,12 @@ function MarkdownBlock({ text, muted = false }: { text: string; muted?: boolean 
 }
 
 /**
- * 思考卡片默认只在流式生成期间展开。思考结束后自动折叠，用户仍可再次展开；
- * 展开态使用固定高度，超出 8 行的内容在卡片内部滚动。
+ * thinking 使用与 CompactToolCard 相同的单行折叠卡片，以便和 bash、read、write
+ * 等工具调用处于同一层级。流式生成期间默认展开；结束后自动折叠。展开态使用
+ * 固定高度，超出 8 行的内容在卡片内部滚动。
  */
-function ThinkingBlock({ active, text }: { active: boolean; text: string }) {
-  const [expanded, setExpanded] = useState(active);
+function ThinkingBlock({ active, text, defaultExpanded = false }: { active: boolean; text: string; defaultExpanded?: boolean }) {
+  const [expanded, setExpanded] = useState(active || defaultExpanded);
   const contentRef = useRef<HTMLDivElement>(null);
   const previousActiveRef = useRef(active);
   const bodyId = useId();
@@ -156,7 +171,7 @@ function ThinkingBlock({ active, text }: { active: boolean; text: string }) {
     content.scrollTop = content.scrollHeight;
   }, [active, expanded, text]);
   return (
-    <Card className="thinking-card event-card" withBorder>
+    <Card className="tool-card tool-card-compact thinking-card" withBorder>
       <UnstyledButton
         type="button"
         className="tool-card-summary"
@@ -173,8 +188,10 @@ function ThinkingBlock({ active, text }: { active: boolean; text: string }) {
         <Badge component="span" color={active ? "blue" : "gray"} variant="light">{active ? "live" : "thinking"}</Badge>
       </UnstyledButton>
       {expanded && (
-        <Box className="markdown-content reasoning-text thinking-content" id={bodyId} ref={contentRef}>
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+        <Box className="tool-card-expanded" id={bodyId}>
+          <Box className="markdown-content reasoning-text thinking-content" ref={contentRef}>
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+          </Box>
         </Box>
       )}
     </Card>
@@ -262,26 +279,41 @@ function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionI
   );
 }
 
-// One collapsed row for a run of adjacent tool calls. Expanding it shows the
-// individual cards with their details already open; each entry can still be
-// collapsed on its own.
-function ToolBatchBlock({ entries }: { entries: { index: number; part: MessageBundle["parts"][number]; node: React.ReactNode }[] }) {
-  const [expanded, setExpanded] = useState(false);
+// One collapsed row for a run of adjacent tool calls and thinking. Expanding it
+// shows the individual rows with their details already open; each entry can
+// still be collapsed on its own.
+function ToolBatchBlock({ activeThinking = false, entries }: { activeThinking?: boolean; entries: { index: number; part: MessageBundle["parts"][number]; node: React.ReactNode }[] }) {
+  const [expanded, setExpanded] = useState(activeThinking);
+  const previousActiveThinkingRef = useRef(activeThinking);
   const bodyId = useId();
-  const toolCounts = new Map<string, number>();
+  // thinking 从流式变为完成时折叠批次，与单项 thinking 卡片的行为保持一致。
+  useEffect(() => {
+    if (previousActiveThinkingRef.current === activeThinking) return;
+    previousActiveThinkingRef.current = activeThinking;
+    setExpanded(activeThinking);
+  }, [activeThinking]);
+  const entryCounts = new Map<string, number>();
   let failed = false;
-  let running = false;
+  let running = activeThinking;
+  let toolCount = 0;
+  let thinkingCount = 0;
   for (const entry of entries) {
-    const tool = stringPartValue(entry.part.tool) || "tool";
-    toolCounts.set(tool, (toolCounts.get(tool) || 0) + 1);
+    const thinkingEntry = isThinkingPart(entry.part);
+    const entryLabel = thinkingEntry ? "thinking" : stringPartValue(entry.part.tool) || "tool";
+    entryCounts.set(entryLabel, (entryCounts.get(entryLabel) || 0) + 1);
+    if (thinkingEntry) {
+      thinkingCount++;
+      continue;
+    }
+    toolCount++;
     const state = isObject(entry.part.state) ? entry.part.state : {};
     const status = stringPartValue(state.status) || "completed";
     failed = failed || status === "failed" || status === "error";
     running = running || status === "running";
   }
   const statusLabel = failed ? "failed" : running ? "running" : "completed";
-  const breakdown = [...toolCounts.entries()].map(([tool, count]) => `${tool} ×${count}`).join(" · ");
-  const label = `${entries.length} tool calls`;
+  const breakdown = [...entryCounts.entries()].map(([entryLabel, count]) => `${entryLabel} ×${count}`).join(" · ");
+  const label = batchLabel(toolCount, thinkingCount);
 
   return (
     <Card className="tool-card tool-batch-card" withBorder>
@@ -307,6 +339,12 @@ function ToolBatchBlock({ entries }: { entries: { index: number; part: MessageBu
       )}
     </Card>
   );
+}
+
+function batchLabel(toolCount: number, thinkingCount: number) {
+  if (thinkingCount === 0) return `${toolCount} tool calls`;
+  if (toolCount === 0) return `${thinkingCount} thinking`;
+  return `${toolCount} ${toolCount === 1 ? "tool call" : "tool calls"} + ${thinkingCount} thinking`;
 }
 
 // Codex-style compact tool card: a one-line summary that stays collapsed until

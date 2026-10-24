@@ -2614,14 +2614,9 @@ body {
   white-space: pre-wrap;
 }
 
-.thinking-card {
-  padding: 8px 10px !important;
-}
-
-/* 固定 8 行高度，超出部分在卡片内部滚动；行高与 .reasoning-text 一致。 */
+/* thinking 复用工具卡片样式；展开后固定 8 行高度，超出部分在卡片内部滚动。 */
 .thinking-content {
   height: calc(8 * 1.55em);
-  margin-top: 6px;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-right: 4px;
