@@ -3,6 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { type CreateCloudNotification, isValidPiSessionId, logFrontend, Session } from "./api";
 import { NotificationTarget, PendingPiApproval, useWebStore } from "./store";
 import { interactionCompositeKeyForItem } from "./interactionIdentity";
+import { isInboxInteractionNotification } from "./notificationDisplay";
 import { getPiChatCursor } from "./piChatCache";
 
 export type BrowserNotificationPermission = NotificationPermission | "unsupported";
@@ -239,7 +240,9 @@ function piCompletionNotificationTitle(subject: string) {
   async function presentNotification(item: { title: string; message: string; color?: string; target?: NotificationTarget; kind?: string; sourceKey?: string; suppressNative?: boolean; directDelivery?: boolean }) {
     if (!rememberPiCompletionPresentation(item.sourceKey, presentedPiCompletionKeysRef.current)) return;
     const target = item.target;
-    if (toastNotificationsEnabled) showToast({ title: item.title, message: item.message, color: item.color || "blue", target });
+    // Pi 审批已由 Inbox 弹窗交给用户处理，不再叠加可关闭的页面内浮动通知（ADR-0133）。
+    const suppressToast = isInboxInteractionNotification({ sourceKey: item.sourceKey });
+    if (toastNotificationsEnabled && !suppressToast) showToast({ title: item.title, message: item.message, color: item.color || "blue", target });
     if (item.sourceKey?.startsWith("share:") || item.sourceKey?.startsWith("restart:")) return;
     playAlertSound(item.kind === "success" ? "done" : "input");
     if (!desktopNotificationsEnabled || document.hasFocus() || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;

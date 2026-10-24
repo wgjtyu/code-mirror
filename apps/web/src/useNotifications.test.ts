@@ -1,4 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
+import { notifications } from "@mantine/notifications";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWebStore } from "./store";
 import { useNotifications } from "./useNotifications";
@@ -43,6 +44,39 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe("useNotifications in-app toast", () => {
+  it("skips the floating toast for a Pi approval handled by the Inbox dialog", async () => {
+    const show = vi.spyOn(notifications, "show");
+    const { result } = renderNotifications({ isPushSubscriptionActive: async () => true });
+
+    await act(async () => {
+      await result.current.presentNotification({
+        title: "Pi needs approval",
+        message: "app: Pi needs tool approval.",
+        sourceKey: "pi:dev_1:proj:native_1:pi-approval:pia_1",
+      });
+    });
+
+    expect(show).not.toHaveBeenCalled();
+  });
+
+  it("keeps the floating toast for other notification kinds", async () => {
+    const show = vi.spyOn(notifications, "show");
+    const { result } = renderNotifications({ isPushSubscriptionActive: async () => true });
+
+    await act(async () => {
+      await result.current.presentNotification({
+        title: "Session is idle",
+        message: "",
+        sourceKey: "task:pi-notify:dev_1:native_1:epoch:7",
+        directDelivery: true,
+      });
+    });
+
+    expect(show).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("useNotifications native presentation", () => {
