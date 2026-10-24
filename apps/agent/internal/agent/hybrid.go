@@ -55,6 +55,7 @@ func NewBackendRouterWithDiagnostics(config Config, logger *zap.Logger, diagnost
 	// The direct data plane is device-scoped. NewDirectManager takes the
 	// router as its backend, so the assignment must stay after pi is set.
 	rt.direct = NewDirectManager(config.DeviceID, rt)
+	rt.direct.Logger = logger
 	rt.direct.SetPiNotify(piNotify)
 	piNotify.BindLeaseSource(rt.direct.liveLeaseIDs)
 	return rt

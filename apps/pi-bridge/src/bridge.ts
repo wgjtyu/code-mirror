@@ -12,6 +12,34 @@ import { writeFrame } from './frame-writer.js'
 import { validSideOperationLimits } from './limits.js'
 import type { BrokerToolName, ChatDelta, ChatDeltaState, ChatSnapshot, Frame, PiChatMessage, PiSessionResult, PiSessionStatusRef, PiSideOperationLimits, SidecarCapabilities } from './types.js'
 
+// cmdiag 前缀的诊断行由 Agent 转发到自身日志。它只包含 id、计数和原因，
+// 永远不包含消息正文。总量有上限，避免故障时刷爆 stderr。
+const BRIDGE_DIAG_PREFIX = 'cmdiag '
+const BRIDGE_DIAG_LIMIT = 4000
+const BRIDGE_DIAG_WINDOW_MS = 1000
+let bridgeDiagBudget = BRIDGE_DIAG_LIMIT
+const bridgeDiagLast = new Map<string, number>()
+
+function writeBridgeDiag(event: string, fields: Record<string, unknown>): void {
+    if (bridgeDiagBudget <= 0) return
+    bridgeDiagBudget -= 1
+    try {
+        process.stderr.write(`${BRIDGE_DIAG_PREFIX}${JSON.stringify({ event, ...fields })}\n`)
+    } catch {
+        // stderr 不可用时诊断失败不能影响主流程。
+    }
+}
+
+// diagEvery 对同一个 key 限速，避免流式更新产生大量重复诊断。
+function diagEvery(key: string, event: string, fields: Record<string, unknown>, windowMs = BRIDGE_DIAG_WINDOW_MS): void {
+    const now = Date.now()
+    const last = bridgeDiagLast.get(key) ?? 0
+    if (now - last < windowMs) return
+    bridgeDiagLast.set(key, now)
+    if (bridgeDiagLast.size > 256) bridgeDiagLast.clear()
+    writeBridgeDiag(event, fields)
+}
+
 export class PiBridge {
   private readonly caps: SidecarCapabilities
   private readonly catalog: SidecarSessionCatalog
@@ -325,6 +353,7 @@ export class PiBridge {
           }
           const startPolling = this.eventSubscriptions.size === 0
           this.eventSubscriptions.add(subscriptionId)
+          writeBridgeDiag('subscribers_changed', { reason: 'subscribed', count: this.eventSubscriptions.size })
           if (startPolling) this.startExternalSessionPoll()
           this.startSessionIndexScan()
           // 新订阅者需要一份完整索引，因此强制发送。
@@ -338,6 +367,7 @@ export class PiBridge {
             return badRequest('valid subscriptionId is required')
           }
           this.eventSubscriptions.delete(subscriptionId)
+          writeBridgeDiag('subscribers_changed', { reason: 'unsubscribed', count: this.eventSubscriptions.size })
           if (this.eventSubscriptions.size === 0) {
               this.stopExternalSessionPoll()
               this.stopSessionIndexScan()
@@ -364,9 +394,15 @@ export class PiBridge {
   }
 
     private queueChatReplacement(sessionId: string, cwd: string, status: 'busy' | 'idle', immediate = true): void {
-        if (this.eventSubscriptions.size === 0) return
+        if (this.eventSubscriptions.size === 0) {
+            diagEvery(`nosub:${cwd}\u0000${sessionId}`, 'chat_emit_skipped', { reason: 'no_subscribers', sessionId, subscribers: 0 })
+            return
+        }
         const key = activeKey(cwd, sessionId)
-        if (this.closedSessions.has(key)) return
+        if (this.closedSessions.has(key)) {
+            diagEvery(`closed:${key}`, 'chat_emit_skipped', { reason: 'closed_session', sessionId, subscribers: this.eventSubscriptions.size })
+            return
+        }
         let pending = this.pendingChatUpdates.get(key)
         if (!pending) {
             pending = { queued: false, dirty: false, status }
@@ -413,9 +449,22 @@ export class PiBridge {
                 if (body.type === 'chat.delta' && Buffer.byteLength(JSON.stringify({ kind: 'event', event: 'pi', body }), 'utf8') > (256 << 10) - 64) {
                     body = { type: 'chat.resync', ...baseBody, messages: [] }
                 }
-                if (!current()) return
+                if (!current()) {
+                    diagEvery(`stale:${key}`, 'chat_emit_skipped', { reason: 'update_superseded', sessionId })
+                    return
+                }
                 // 只有真正写入时才消耗事件编号，避免制造假漏检。
-                await this.writeEvent({ kind: 'event', event: 'pi', body: { ...body, ...this.nextChatEventIDs(key) } })
+                const eventIds = this.nextChatEventIDs(key)
+                await this.writeEvent({ kind: 'event', event: 'pi', body: { ...body, ...eventIds } })
+                diagEvery(`emit:${key}`, 'chat_emit', {
+                    sessionId,
+                    type: body.type,
+                    sequence: snapshot.sequence,
+                    eventId: eventIds.eventId,
+                    messages: Array.isArray(body.messages) ? body.messages.length : 0,
+                    removals: Array.isArray(body.removals) ? body.removals.length : 0,
+                    subscribers: this.eventSubscriptions.size,
+                })
                 // 写入成功后才推进已发送状态；失败时下一帧会重发本次变化。
                 this.commitChatDelta(key, delta.nextState)
             } catch {
@@ -427,7 +476,9 @@ export class PiBridge {
                 const sequence = this.catalog.invalidateChatSnapshot(cwd, sessionId)
                 const entry = this.catalog.activeEntry(cwd, sessionId)
                 const status = entry?.chatRun ? 'busy' : 'idle'
-                await this.writeEvent({ kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages: [], contextUsage: readContextUsage(entry?.runtime.session), ...this.nextChatEventIDs(key) } })
+                const resyncIds = this.nextChatEventIDs(key)
+                await this.writeEvent({ kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages: [], contextUsage: readContextUsage(entry?.runtime.session), ...resyncIds } })
+                diagEvery(`emit:${key}`, 'chat_emit', { sessionId, type: 'chat.resync', sequence, eventId: resyncIds.eventId, messages: 0, removals: 0, subscribers: this.eventSubscriptions.size })
             }
             this.queueStatusIndexReplacement()
         }).catch(() => {

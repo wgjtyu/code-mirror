@@ -858,13 +858,15 @@ func (s *Server) canonicalPiApprovalForInteractionScope(scope piInteractionScope
 		if candidate == nil {
 			return protocol.PiApprovalEvent{}, false
 		}
-		return s.canonicalPiApprovalEvent(candidate, envelope)
+		event, ok, _ := s.canonicalPiApprovalEvent(candidate, envelope)
+		return event, ok
 	}
 	candidates := scope.ByNative[raw.SessionID]
 	if len(candidates) != 1 {
 		return protocol.PiApprovalEvent{}, false
 	}
-	return s.canonicalPiApprovalEvent(candidates[0], envelope)
+	event, ok, _ := s.canonicalPiApprovalEvent(candidates[0], envelope)
+	return event, ok
 }
 
 func accountInteractionSourceStatus(source accountInteractionSourceKey, reason string) map[string]string {

@@ -1226,19 +1226,37 @@ func (r *PiRuntime) readLoop(stdout io.ReadCloser, pgen piGen) {
 	}
 }
 
+// bridgeDiagStderrPrefix 标记 bridge 的结构化诊断行。Agent 把它们转发到自身日志，
+// 其余 stderr 仍然丢弃，避免把第三方输出写进日志。
+const (
+	bridgeDiagStderrPrefix = "cmdiag "
+	bridgeDiagMaxBytes     = 1024
+	bridgeDiagForwardLimit = 5000
+)
+
 func (r *PiRuntime) discardStderr(stderr io.ReadCloser, ch *genChannels) {
 	defer stderr.Close()
 	defer close(ch.stderrDone)
 	scanner := bufio.NewScanner(stderr)
 	var count int
+	forwarded := 0
 	for scanner.Scan() {
 		if count < 100_000 {
 			count++
 			ch.stderrLines.Store(int64(count))
 		}
+		if forwarded >= bridgeDiagForwardLimit {
+			continue
+		}
+		line := scanner.Text()
+		if len(line) > bridgeDiagMaxBytes || !strings.HasPrefix(line, bridgeDiagStderrPrefix) {
+			continue
+		}
+		forwarded++
+		r.logger.Info("pi bridge diagnostic", zap.String("detail", line[len(bridgeDiagStderrPrefix):]))
 	}
 	if count > 0 {
-		r.logger.Debug("pi stderr discarded", zap.Int("lines", count))
+		r.logger.Debug("pi stderr discarded", zap.Int("lines", count), zap.Int("forwarded", forwarded))
 	}
 }
 

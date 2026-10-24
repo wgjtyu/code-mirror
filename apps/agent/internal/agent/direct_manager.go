@@ -14,6 +14,7 @@ import (
 
 	"code-mirror/packages/protocol"
 	"github.com/pion/webrtc/v4"
+	"go.uber.org/zap"
 )
 
 const (
@@ -42,6 +43,8 @@ type DirectManager struct {
 	DeviceID string
 	Backend  DirectBackend
 	MaxPeers int
+	// Logger 记录直连租约、订阅与发送失败。为空时回退到全局 logger。
+	Logger *zap.Logger
 
 	// piNotify 是进程级的 Pi 通知上报器（ADR-0099）。直连管理器向它报告
 	// 发起租约和租约死亡；它可以为空（未启用 Pi 的设备）。
@@ -92,6 +95,13 @@ type queuedDirectEvent struct {
 
 func NewDirectManager(deviceID string, backend DirectBackend) *DirectManager {
 	return &DirectManager{DeviceID: deviceID, Backend: backend, MaxPeers: maxDirectPeers, peers: make(map[string]*directPeer), pending: make(map[string]bool)}
+}
+
+func (m *DirectManager) logger() *zap.Logger {
+	if m != nil && m.Logger != nil {
+		return m.Logger
+	}
+	return zap.L()
 }
 
 // SetPiNotify 绑定 Pi 通知上报器。由 BackendRouter 在构建期调用。
@@ -214,6 +224,7 @@ func (m *DirectManager) handleOffer(ctx context.Context, request protocol.Envelo
 	peer.establishTimer = time.AfterFunc(directEstablishWait, peer.close)
 	peer.mu.Unlock()
 	go peer.sendEvents()
+	m.logger().Info("direct lease accepted", zap.String("deviceID", m.DeviceID), zap.Bool("readOnly", offer.Scope.ReadOnly))
 	body, _ := json.Marshal(protocol.DirectOfferResponse{LeaseID: offer.LeaseID, AnswerSDP: local.SDP, ExpiresAt: offer.Scope.ExpiresAt})
 	return protocol.Envelope{OK: true, Status: http.StatusOK, Body: body}, nil
 }
@@ -297,6 +308,7 @@ func (p *directPeer) attachDataChannel(dc *webrtc.DataChannel) {
 			p.establishTimer.Stop()
 		}
 		p.mu.Unlock()
+		p.manager.logger().Info("direct channel open", zap.String("deviceID", p.manager.DeviceID))
 		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlReady})
 	})
 	dc.OnClose(func() { go p.close() })
@@ -502,6 +514,7 @@ func (p *directPeer) subscribe(control protocol.DirectControlMessage) {
 		return
 	}
 	_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlSubscribe, ID: control.ID, OK: true, Status: http.StatusOK, SubscriptionID: control.SubscriptionID})
+	p.manager.logger().Info("direct event subscription started", zap.String("deviceID", p.manager.DeviceID), zap.String("target", string(control.Target)), zap.Bool("baseline", control.Query != ""))
 }
 
 // registerSubscription 登记一个 target 的事件订阅。每个 target 最多一个订阅；
@@ -550,6 +563,7 @@ func (p *directPeer) unsubscribe(control protocol.DirectControlMessage) {
 		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, ID: control.ID, Error: "unknown direct subscription"})
 		return
 	}
+	p.manager.logger().Info("direct event subscription stopped", zap.String("deviceID", p.manager.DeviceID), zap.String("target", string(target)))
 	if cancel != nil {
 		cancel()
 	}
@@ -585,6 +599,7 @@ func (p *directPeer) enqueueEvent(target protocol.RouteTarget, event protocol.En
 		}
 		if p.eventQueueSize+queued.size > directEventQueueSize {
 			p.mu.Unlock()
+			p.manager.logger().Warn("direct event queue full", zap.String("deviceID", p.manager.DeviceID), zap.Int("eventQueueSize", p.eventQueueSize))
 			go p.close()
 			return errors.New("direct event queue is full")
 		}
@@ -601,6 +616,7 @@ func (p *directPeer) enqueueEvent(target protocol.RouteTarget, event protocol.En
 			p.mu.Lock()
 			p.eventQueueSize -= queued.size
 			p.mu.Unlock()
+			p.manager.logger().Warn("direct event queue full", zap.String("deviceID", p.manager.DeviceID), zap.Int("eventQueueSize", p.eventQueueSize))
 			go p.close()
 			return errors.New("direct event queue is full")
 		}
@@ -618,6 +634,7 @@ func (p *directPeer) sendEvents() {
 			return
 		}
 		if err := p.sendEnvelope(protocol.DirectFrameEvent, p.manager.nextEventID(), event); err != nil {
+			p.manager.logger().Warn("direct event sender stopped", zap.String("deviceID", p.manager.DeviceID), zap.Error(err))
 			return
 		}
 	}

@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
 )
 
 const piEventScopeRefreshInterval = 30 * time.Second
@@ -149,8 +151,17 @@ func (s *Server) handleDevicePiEvents(w http.ResponseWriter, r *http.Request) {
 				flusher.Flush()
 				return
 			}
-			name, event, ok := s.canonicalPiEnvelopeEvent(meta, envelope)
+			name, event, ok, reason := s.canonicalPiEnvelopeEvent(meta, envelope)
 			if !ok {
+				// 丢弃聊天/审批帧会让界面静默停住；记录原因以便定位。
+				if allowPiEventDropLog(deviceID + "\x00" + sessionID + "\x00" + reason) {
+					zap.L().Warn("pi event dropped",
+						zap.String("deviceID", deviceID),
+						zap.String("sessionID", sessionID),
+						zap.String("event", envelope.Event),
+						zap.String("reason", reason),
+					)
+				}
 				continue
 			}
 			// Pi event bodies are ephemeral replacements. They are sent directly
@@ -159,6 +170,32 @@ func (s *Server) handleDevicePiEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+// piEventDropLog 限速记录被丢弃的事件。身份不匹配是配置问题，会持续发生；
+// 每个 设备/会话/原因 每 30 秒只记录一次，避免刷屏。
+var piEventDropLog = struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}{last: make(map[string]time.Time)}
+
+const piEventDropLogInterval = 30 * time.Second
+
+func allowPiEventDropLog(key string) bool {
+	piEventDropLog.mu.Lock()
+	defer piEventDropLog.mu.Unlock()
+	if at, ok := piEventDropLog.last[key]; ok && time.Since(at) < piEventDropLogInterval {
+		return false
+	}
+	piEventDropLog.last[key] = time.Now()
+	if len(piEventDropLog.last) > 256 {
+		for key, at := range piEventDropLog.last {
+			if time.Since(at) > piEventDropLogInterval {
+				delete(piEventDropLog.last, key)
+			}
+		}
+	}
+	return true
 }
 
 func singlePiEventSessionID(r *http.Request) (string, bool) {
@@ -195,74 +232,88 @@ func piEventBaselineFromRequest(r *http.Request, meta *piSessionRow) (piEventBas
 	return piEventBaseline{SessionID: meta.NativeID, Cwd: meta.Cwd, MessageID: messageID}, nil
 }
 
-func (s *Server) canonicalPiEvent(meta *piSessionRow, envelope protocol.Envelope) (protocol.PiChatEvent, bool) {
-	if meta == nil || envelope.Event != "pi" || len(envelope.Body) == 0 || len(envelope.Body) > protocol.MaxPiEventBytes || hasDuplicateJSONKeys(envelope.Body) {
-		return protocol.PiChatEvent{}, false
+// canonicalPiEvent 把 Agent 事件改写成公开会话 id。dropReason 为空表示成功；
+// 失败时返回稳定的原因码，只用于日志。
+func (s *Server) canonicalPiEvent(meta *piSessionRow, envelope protocol.Envelope) (protocol.PiChatEvent, bool, string) {
+	if meta == nil || envelope.Event != "pi" {
+		return protocol.PiChatEvent{}, false, "event_mismatch"
+	}
+	if len(envelope.Body) == 0 || len(envelope.Body) > protocol.MaxPiEventBytes || hasDuplicateJSONKeys(envelope.Body) {
+		return protocol.PiChatEvent{}, false, "body_invalid"
 	}
 	var event protocol.PiChatEvent
-	if err := decodeJSONStrict(&event, envelope.Body); err != nil || event.Validate() != nil || event.SessionID != meta.NativeID {
-		return protocol.PiChatEvent{}, false
+	if err := decodeJSONStrict(&event, envelope.Body); err != nil || event.Validate() != nil {
+		return protocol.PiChatEvent{}, false, "invalid_event"
+	}
+	if event.SessionID != meta.NativeID {
+		return protocol.PiChatEvent{}, false, "native_session_mismatch"
 	}
 	cwd := event.Cwd
 	if cwd != "" && envelope.ProjectPath != "" && cwd != envelope.ProjectPath {
-		return protocol.PiChatEvent{}, false
+		return protocol.PiChatEvent{}, false, "cwd_conflict"
 	}
 	if cwd == "" {
 		cwd = envelope.ProjectPath
 	}
 	if cwd != "" {
 		if cwd != meta.Cwd {
-			return protocol.PiChatEvent{}, false
+			return protocol.PiChatEvent{}, false, "cwd_mismatch"
 		}
 	} else if !s.uniquePiNativeSession(meta) {
-		return protocol.PiChatEvent{}, false
+		return protocol.PiChatEvent{}, false, "ambiguous_native"
 	}
 	event.SessionID = meta.ID
 	event.Cwd = ""
-	return event, true
+	return event, true, ""
 }
 
-func (s *Server) canonicalPiEnvelopeEvent(meta *piSessionRow, envelope protocol.Envelope) (string, any, bool) {
+func (s *Server) canonicalPiEnvelopeEvent(meta *piSessionRow, envelope protocol.Envelope) (string, any, bool, string) {
 	switch envelope.Event {
 	case "pi":
-		event, ok := s.canonicalPiEvent(meta, envelope)
-		return "pi", event, ok
+		event, ok, reason := s.canonicalPiEvent(meta, envelope)
+		return "pi", event, ok, reason
 	case "pi-approval":
-		event, ok := s.canonicalPiApprovalEvent(meta, envelope)
-		return "pi-approval", event, ok
+		event, ok, reason := s.canonicalPiApprovalEvent(meta, envelope)
+		return "pi-approval", event, ok, reason
 	default:
-		return "", nil, false
+		return "", nil, false, "unsupported_event"
 	}
 }
 
-func (s *Server) canonicalPiApprovalEvent(meta *piSessionRow, envelope protocol.Envelope) (protocol.PiApprovalEvent, bool) {
-	if meta == nil || envelope.Event != "pi-approval" || len(envelope.Body) == 0 || len(envelope.Body) > protocol.MaxPiApprovalSnapshotBytes || hasDuplicateJSONKeys(envelope.Body) {
-		return protocol.PiApprovalEvent{}, false
+func (s *Server) canonicalPiApprovalEvent(meta *piSessionRow, envelope protocol.Envelope) (protocol.PiApprovalEvent, bool, string) {
+	if meta == nil || envelope.Event != "pi-approval" {
+		return protocol.PiApprovalEvent{}, false, "event_mismatch"
+	}
+	if len(envelope.Body) == 0 || len(envelope.Body) > protocol.MaxPiApprovalSnapshotBytes || hasDuplicateJSONKeys(envelope.Body) {
+		return protocol.PiApprovalEvent{}, false, "body_invalid"
 	}
 	var event protocol.PiApprovalEvent
-	if err := decodeJSONStrict(&event, envelope.Body); err != nil || event.Validate() != nil || event.SessionID != meta.NativeID {
-		return protocol.PiApprovalEvent{}, false
+	if err := decodeJSONStrict(&event, envelope.Body); err != nil || event.Validate() != nil {
+		return protocol.PiApprovalEvent{}, false, "invalid_event"
+	}
+	if event.SessionID != meta.NativeID {
+		return protocol.PiApprovalEvent{}, false, "native_session_mismatch"
 	}
 	eventCwd := event.Cwd
 	if eventCwd != "" && envelope.ProjectPath != "" && eventCwd != envelope.ProjectPath {
-		return protocol.PiApprovalEvent{}, false
+		return protocol.PiApprovalEvent{}, false, "cwd_conflict"
 	}
 	if eventCwd == "" {
 		eventCwd = envelope.ProjectPath
 	}
 	if eventCwd != "" {
 		if eventCwd != meta.Cwd {
-			return protocol.PiApprovalEvent{}, false
+			return protocol.PiApprovalEvent{}, false, "cwd_mismatch"
 		}
 	} else if !s.uniquePiNativeSession(meta) {
-		return protocol.PiApprovalEvent{}, false
+		return protocol.PiApprovalEvent{}, false, "ambiguous_native"
 	}
 	event.SessionID = meta.ID
 	event.Cwd = ""
 	for i := range event.Approvals {
 		event.Approvals[i].SessionID = meta.ID
 	}
-	return event, true
+	return event, true, ""
 }
 
 // Legacy Agent Pi events carry only a native session ID. If persisted metadata

@@ -62,7 +62,7 @@ func TestCanonicalPiEventAcceptsCompactionSummary(t *testing.T) {
 		ID: "pim_compact", Role: "compaction", Text: "Earlier work", TokensBefore: &tokensBefore,
 		CreatedAt: "2026-01-01T00:00:00Z",
 	}}
-	canonical, ok := server.canonicalPiEvent(meta, piEventEnvelope("pi", event))
+	canonical, ok, _ := server.canonicalPiEvent(meta, piEventEnvelope("pi", event))
 	if !ok || len(canonical.Messages) != 1 || canonical.Messages[0].Role != "compaction" || canonical.Messages[0].TokensBefore == nil || *canonical.Messages[0].TokensBefore != tokensBefore {
 		t.Fatalf("canonical compaction event = %#v, ok=%t", canonical, ok)
 	}
@@ -76,7 +76,7 @@ func TestCanonicalPiApprovalEventIsStrictAndSessionScoped(t *testing.T) {
 	meta := insertPiEventSession(t, server, device, admin.ID, "/workspace/pi", "native_session")
 
 	validEnvelope := piEventEnvelope("pi-approval", piApprovalReplacementEvent(meta.NativeID, "pia_valid", "/outside/file.txt"))
-	canonical, ok := server.canonicalPiApprovalEvent(meta, validEnvelope)
+	canonical, ok, _ := server.canonicalPiApprovalEvent(meta, validEnvelope)
 	if !ok || canonical.SessionID != meta.ID || len(canonical.Approvals) != 1 || canonical.Approvals[0].SessionID != meta.ID {
 		t.Fatalf("canonical approval event = %#v, ok=%t", canonical, ok)
 	}
@@ -103,37 +103,37 @@ func TestCanonicalPiApprovalEventIsStrictAndSessionScoped(t *testing.T) {
 		{Type: protocol.MessageTypeEvent, Event: "pi-approval", Body: json.RawMessage(strings.Repeat("x", protocol.MaxPiEventBytes+1))},
 	}
 	for i, envelope := range invalid {
-		if event, ok := server.canonicalPiApprovalEvent(meta, envelope); ok {
+		if event, ok, _ := server.canonicalPiApprovalEvent(meta, envelope); ok {
 			t.Errorf("invalid approval event %d accepted: %#v", i, event)
 		}
 	}
 
 	insertPiEventSession(t, server, device, admin.ID, "/workspace/pi-other", meta.NativeID)
-	if event, ok := server.canonicalPiApprovalEvent(meta, validEnvelope); ok {
+	if event, ok, _ := server.canonicalPiApprovalEvent(meta, validEnvelope); ok {
 		t.Fatalf("ambiguous native session accepted: %#v", event)
 	}
 	scoped := piApprovalReplacementEvent(meta.NativeID, "pia_scoped", "/outside/file.txt")
 	scoped.Cwd = meta.Cwd
-	if event, ok := server.canonicalPiApprovalEvent(meta, piEventEnvelope("pi-approval", scoped)); !ok || event.SessionID != meta.ID || event.Cwd != "" {
+	if event, ok, _ := server.canonicalPiApprovalEvent(meta, piEventEnvelope("pi-approval", scoped)); !ok || event.SessionID != meta.ID || event.Cwd != "" {
 		t.Fatalf("tuple-scoped approval event rejected: %#v ok=%t", event, ok)
 	}
 	envelopeScoped := piEventEnvelope("pi-approval", piApprovalReplacementEvent(meta.NativeID, "pia_envelope", "/outside/file.txt"))
 	envelopeScoped.ProjectPath = meta.Cwd
-	if event, ok := server.canonicalPiApprovalEvent(meta, envelopeScoped); !ok || event.SessionID != meta.ID || event.Cwd != "" {
+	if event, ok, _ := server.canonicalPiApprovalEvent(meta, envelopeScoped); !ok || event.SessionID != meta.ID || event.Cwd != "" {
 		t.Fatalf("envelope-scoped approval event rejected: %#v ok=%t", event, ok)
 	}
 	envelopeScoped.ProjectPath = "/workspace/pi-other"
-	if event, ok := server.canonicalPiApprovalEvent(meta, envelopeScoped); ok {
+	if event, ok, _ := server.canonicalPiApprovalEvent(meta, envelopeScoped); ok {
 		t.Fatalf("wrong envelope cwd approval event accepted: %#v", event)
 	}
 	scoped.Cwd = "/workspace/pi-other"
-	if event, ok := server.canonicalPiApprovalEvent(meta, piEventEnvelope("pi-approval", scoped)); ok {
+	if event, ok, _ := server.canonicalPiApprovalEvent(meta, piEventEnvelope("pi-approval", scoped)); ok {
 		t.Fatalf("wrong-cwd approval event accepted: %#v", event)
 	}
 	scoped.Cwd = meta.Cwd
 	conflictingScope := piEventEnvelope("pi-approval", scoped)
 	conflictingScope.ProjectPath = "/workspace/pi-other"
-	if event, ok := server.canonicalPiApprovalEvent(meta, conflictingScope); ok {
+	if event, ok, _ := server.canonicalPiApprovalEvent(meta, conflictingScope); ok {
 		t.Fatalf("conflicting body and envelope cwd accepted: %#v", event)
 	}
 }
@@ -147,30 +147,30 @@ func TestCanonicalPiChatEventUsesTupleScope(t *testing.T) {
 	insertPiEventSession(t, server, device, admin.ID, "/workspace/pi-other", meta.NativeID)
 
 	legacy := piEventEnvelope("pi", piReplacementEvent(meta.NativeID, "legacy"))
-	if event, ok := server.canonicalPiEvent(meta, legacy); ok {
+	if event, ok, _ := server.canonicalPiEvent(meta, legacy); ok {
 		t.Fatalf("ambiguous legacy chat event accepted: %#v", event)
 	}
 	scoped := piReplacementEvent(meta.NativeID, "scoped")
 	scoped.Cwd = meta.Cwd
 	scopedTokens := int64(2048)
 	scoped.ContextUsage = &protocol.PiContextUsage{Tokens: &scopedTokens, ContextWindow: 200_000}
-	if event, ok := server.canonicalPiEvent(meta, piEventEnvelope("pi", scoped)); !ok || event.SessionID != meta.ID || event.Cwd != "" || event.ContextUsage == nil || event.ContextUsage.Tokens == nil || *event.ContextUsage.Tokens != scopedTokens {
+	if event, ok, _ := server.canonicalPiEvent(meta, piEventEnvelope("pi", scoped)); !ok || event.SessionID != meta.ID || event.Cwd != "" || event.ContextUsage == nil || event.ContextUsage.Tokens == nil || *event.ContextUsage.Tokens != scopedTokens {
 		t.Fatalf("tuple-scoped chat event rejected: %#v ok=%t", event, ok)
 	}
 	invalid := piReplacementEvent(meta.NativeID, "invalid")
 	invalid.Cwd = meta.Cwd
 	invalid.ContextUsage = &protocol.PiContextUsage{ContextWindow: 0}
-	if event, ok := server.canonicalPiEvent(meta, piEventEnvelope("pi", invalid)); ok {
+	if event, ok, _ := server.canonicalPiEvent(meta, piEventEnvelope("pi", invalid)); ok {
 		t.Fatalf("invalid context usage accepted: %#v", event)
 	}
 	envelopeScoped := legacy
 	envelopeScoped.ProjectPath = meta.Cwd
-	if event, ok := server.canonicalPiEvent(meta, envelopeScoped); !ok || event.SessionID != meta.ID || event.Cwd != "" {
+	if event, ok, _ := server.canonicalPiEvent(meta, envelopeScoped); !ok || event.SessionID != meta.ID || event.Cwd != "" {
 		t.Fatalf("envelope-scoped chat event rejected: %#v ok=%t", event, ok)
 	}
 	conflicting := piEventEnvelope("pi", scoped)
 	conflicting.ProjectPath = "/workspace/pi-other"
-	if event, ok := server.canonicalPiEvent(meta, conflicting); ok {
+	if event, ok, _ := server.canonicalPiEvent(meta, conflicting); ok {
 		t.Fatalf("conflicting chat cwd accepted: %#v", event)
 	}
 }
@@ -455,4 +455,30 @@ func readNamedSSEData(t *testing.T, reader *bufio.Reader, name string) string {
 	}
 	t.Fatalf("Pi SSE did not contain event %q", name)
 	return ""
+}
+
+// TestCanonicalPiEventReportsDropReason 证明丢弃事件时会带出稳定原因，
+// Cloud 日志可以据此区分身份不匹配和目录不匹配。
+func TestCanonicalPiEventReportsDropReason(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", "").Device
+	meta := insertPiEventSession(t, server, device, admin.ID, "/workspace/pi", "native_session")
+
+	good := piReplacementEvent(meta.NativeID, "text")
+	if _, ok, reason := server.canonicalPiEvent(meta, piEventEnvelope("pi", good)); !ok || reason != "" {
+		t.Fatalf("valid event ok=%t reason=%q", ok, reason)
+	}
+
+	nativeMismatch := piReplacementEvent("other_native", "text")
+	if _, ok, reason := server.canonicalPiEvent(meta, piEventEnvelope("pi", nativeMismatch)); ok || reason != "native_session_mismatch" {
+		t.Fatalf("native mismatch ok=%t reason=%q", ok, reason)
+	}
+
+	cwdMismatch := piReplacementEvent(meta.NativeID, "text")
+	cwdMismatch.Cwd = "/workspace/other"
+	if _, ok, reason := server.canonicalPiEvent(meta, piEventEnvelope("pi", cwdMismatch)); ok || reason != "cwd_mismatch" {
+		t.Fatalf("cwd mismatch ok=%t reason=%q", ok, reason)
+	}
 }

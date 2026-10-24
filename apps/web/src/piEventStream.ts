@@ -1,6 +1,6 @@
-import { piEventsURL } from "./api";
+import { logFrontend, piEventsURL } from "./api";
 import { clientID } from "./clientIdentity";
-import { subscribeDirectEventStream } from "./directTransport";
+import { directTransportLastCloseReason, directTransportState, subscribeDirectEventStream } from "./directTransport";
 import { useWebStore } from "./store";
 
 // Pi 事件源模块（ADR-0098）。
@@ -134,6 +134,17 @@ export function subscribePiSessionEvents(
   let relay: EventSource | undefined;
   let unsubscribeDirect: (() => void) | undefined;
   let directOpen = false;
+  // logSource 记录当前事件来源与切换原因，用来确认直连是否真的在工作。
+  const logSource = (next: "relay" | "direct", reason: string) => {
+    void logFrontend("info", "frontend pi stream source", {
+      deviceId,
+      sessionId,
+      source: next,
+      reason,
+      directState: directTransportState(deviceId),
+      directCloseReason: directTransportLastCloseReason(deviceId),
+    });
+  };
 
   const closeRelay = () => {
     relay?.close();
@@ -146,6 +157,7 @@ export function subscribePiSessionEvents(
     relay = next;
     next.addEventListener("connected", () => {
       if (closed || relay !== next) return;
+      if (source === "relay") logSource("relay", "connected");
       handlers.onOpen();
     });
     next.addEventListener("pi", (event) => {
@@ -167,6 +179,7 @@ export function subscribePiSessionEvents(
     if (!useWebStore.getState().piRoutingBySessionKey[`${deviceId}:${sessionId}`]) return false;
     source = "direct";
     closeRelay();
+    logSource("direct", "took_over");
     handlers.onOpen();
     return true;
   };
@@ -200,6 +213,7 @@ export function subscribePiSessionEvents(
         directOpen = false;
         if (closed || source !== "direct") return;
         source = "relay";
+        logSource("relay", "direct_unavailable");
         handlers.onError();
         startRelay();
       },

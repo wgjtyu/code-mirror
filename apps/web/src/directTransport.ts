@@ -511,6 +511,9 @@ class Transport {
       return info;
     }
   }
+  closeReason(): string | undefined {
+    return this.lastCloseReason;
+  }
   private setState(state: DirectTransportState) {
     this.state = state;
     this.notify();
@@ -878,6 +881,12 @@ export function warmDirectTransport(deviceId: string) {
 
 export function directTransportState(deviceId: string) {
   return transports.get(deviceId)?.state ?? "closed";
+}
+
+// directTransportLastCloseReason 返回最近一次关闭原因，用于确认 ping 超时、
+// 队列溢出等静默失效。
+export function directTransportLastCloseReason(deviceId: string): string | undefined {
+  return transports.get(deviceId)?.closeReason();
 }
 
 // directConnectionInfo 读取设备直连通道的状态快照。没有通道实例时返回一个
