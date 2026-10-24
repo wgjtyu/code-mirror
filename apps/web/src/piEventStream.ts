@@ -145,6 +145,32 @@ export function subscribePiSessionEvents(
       directCloseReason: directTransportLastCloseReason(deviceId),
     });
   };
+  // 直连帧翻译失败会被静默丢弃。限速记录丢弃原因，避免中继关闭后正文断流却
+  // 没有任何证据。
+  let lastDirectDropLog = 0;
+  const logDirectDrop = (raw: string) => {
+    const now = Date.now();
+    if (now - lastDirectDropLog < 10_000) return;
+    lastDirectDropLog = now;
+    let nativeId = "";
+    let cwd = "";
+    try {
+      const frame = JSON.parse(raw) as { projectPath?: unknown; body?: { sessionId?: unknown } };
+      nativeId = typeof frame.body?.sessionId === "string" ? frame.body.sessionId : "";
+      cwd = typeof frame.projectPath === "string" ? frame.projectPath : "";
+    } catch {
+      // 无法解析的帧也按丢弃记录。
+    }
+    const routing = useWebStore.getState().piRoutingBySessionKey[`${deviceId}:${sessionId}`];
+    void logFrontend("warn", "frontend pi direct frame dropped", {
+      deviceId,
+      sessionId,
+      nativeId,
+      routingNativeId: routing?.nativeId || "",
+      nativeMatches: Boolean(routing && nativeId === routing.nativeId),
+      cwdMatches: Boolean(routing && cwd === routing.directory),
+    });
+  };
 
   const closeRelay = () => {
     relay?.close();
@@ -198,7 +224,10 @@ export function subscribePiSessionEvents(
         // 先按路由表严格反查；反查失败时用订阅范围兜底，避免关闭中继后正文断流。
         const translated = translatePiDirectEvent(deviceId, data)
           ?? translatePiDirectEventForSession(deviceId, sessionId, data);
-        if (!translated) return;
+        if (!translated) {
+          logDirectDrop(data);
+          return;
+        }
         if ("reset" in translated) {
           // Pi runtime 重启：让调用方修复，并重建直接订阅以获得新的游标边界。
           handlers.onError();
