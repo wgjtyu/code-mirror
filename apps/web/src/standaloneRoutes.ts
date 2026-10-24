@@ -5,9 +5,11 @@ const STANDALONE_ROUTE_PATTERNS: RegExp[] = [
   /^\/notifications$/,
   /^\/sessions\/[^/]+\/todos$/,
   /^\/sessions\/[^/]+\/tools\/.+$/,
+  /^\/sessions\/[^/]+\/thinking\/.+$/,
   /^\/sessions\/[^/]+\/subagents\/.+$/,
   /^\/devices\/[^/]+\/projects\/[^/]+\/sessions\/[^/]+\/todos$/,
   /^\/devices\/[^/]+\/projects\/[^/]+\/sessions\/[^/]+\/tools\/.+$/,
+  /^\/devices\/[^/]+\/projects\/[^/]+\/sessions\/[^/]+\/thinking\/.+$/,
   /^\/devices\/[^/]+\/projects\/[^/]+\/sessions\/[^/]+\/subagents\/.+$/,
 ];
 

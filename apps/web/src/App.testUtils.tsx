@@ -19,6 +19,7 @@ import { InboxPage } from "./InboxPage";
 import { SharesPage } from "./SharesPage";
 import { NotificationsPage } from "./NotificationsPage";
 import { ToolDetailPage } from "./ToolDetailPage";
+import { ThinkingDetailPage } from "./ThinkingDetailPage";
 import { ProjectListPage } from "./ProjectListPage";
 import { SessionListPage } from "./SessionListPage";
 import { ChatPage } from "./ChatPage";
@@ -81,6 +82,10 @@ export function renderAppWithHistory(initialEntries: InitialEntry[]) {
               <Route
                 path="devices/:deviceId/projects/:projectId/sessions/:sessionId/tools/:messageId/:partId"
                 element={<ToolDetailPage />}
+              />
+              <Route
+                path="devices/:deviceId/projects/:projectId/sessions/:sessionId/thinking/:messageId/:partId"
+                element={<ThinkingDetailPage />}
               />
               <Route
                 path="sessions/:sessionId/tools/:messageId/:partId"

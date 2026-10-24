@@ -2614,12 +2614,15 @@ body {
   white-space: pre-wrap;
 }
 
-/* thinking 复用工具卡片样式；展开后固定 8 行高度，超出部分在卡片内部滚动。 */
-.thinking-content {
-  height: calc(8 * 1.55em);
+/* thinking 详情在弹窗内滚动，手机端详情页使用自然高度。 */
+.thinking-detail-modal-body {
+  max-height: 65vh;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-right: 4px;
+}
+
+.thinking-detail-content {
+  overflow-wrap: anywhere;
 }
 
 .tool-card,

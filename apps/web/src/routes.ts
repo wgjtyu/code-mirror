@@ -5,6 +5,7 @@ export type SessionListRoute = { name: "sessions"; deviceId: string; projectId: 
 export type ChatRoute = { name: "chat"; deviceId: string; projectId: string; sessionId: string };
 export type TodosRoute = { name: "todos"; deviceId: string; projectId: string; sessionId: string };
 export type ToolDetailRoute = { name: "toolDetail"; deviceId: string; projectId: string; sessionId: string; messageId: string; partId: string };
+export type ThinkingDetailRoute = { name: "thinkingDetail"; deviceId: string; projectId: string; sessionId: string; messageId: string; partId: string };
 export type SubAgentRoute = { name: "subAgent"; deviceId: string; projectId: string; sessionId: string; subAgentSessionId: string };
 export type InboxRoute = { name: "inbox" };
 export type InboxInteractionRoute = { name: "inboxInteraction"; deviceId: string; kind: "permission" | "pi-approval" | "question"; interactionId: string };
@@ -20,6 +21,7 @@ export type WorkspaceRoute =
   | ChatRoute
   | TodosRoute
   | ToolDetailRoute
+  | ThinkingDetailRoute
   | SubAgentRoute;
 
 export type AppRoute = WorkspaceRoute | InboxRoute | InboxInteractionRoute | SharesRoute | NotificationsRoute | AdminRoute;
@@ -52,6 +54,10 @@ export function todosPath(deviceId: string, projectId: string, sessionId: string
 
 export function toolDetailPath(deviceId: string, projectId: string, sessionId: string, messageId: string, partId: string): string {
   return `${chatPath(deviceId, projectId, sessionId)}/tools/${encodeURIComponent(messageId)}/${encodeURIComponent(partId)}`;
+}
+
+export function thinkingDetailPath(deviceId: string, projectId: string, sessionId: string, messageId: string, partId: string): string {
+  return `${chatPath(deviceId, projectId, sessionId)}/thinking/${encodeURIComponent(messageId)}/${encodeURIComponent(partId)}`;
 }
 
 export function subAgentPath(deviceId: string, projectId: string, sessionId: string, subAgentSessionId: string): string {
@@ -156,6 +162,15 @@ export function parseRoute(pathname: string): AppRoute | null {
           }
         }
 
+        const thinkingMatch = sessionRest.match(/^thinking\/([^/]+)\/([^/]+)\/?$/);
+        if (thinkingMatch) {
+          const messageId = decodeSegment(thinkingMatch[1]);
+          const partId = decodeSegment(thinkingMatch[2]);
+          if (messageId && partId) {
+            return { name: "thinkingDetail", deviceId, projectId, sessionId, messageId, partId };
+          }
+        }
+
         const subagentsMatch = sessionRest.match(/^subagents\/([^/]+)\/?$/);
         if (subagentsMatch) {
           const subAgentSessionId = decodeSegment(subagentsMatch[1]);
@@ -186,6 +201,8 @@ export function routeToPath(route: AppRoute): string {
       return todosPath(route.deviceId, route.projectId, route.sessionId);
     case "toolDetail":
       return toolDetailPath(route.deviceId, route.projectId, route.sessionId, route.messageId, route.partId);
+    case "thinkingDetail":
+      return thinkingDetailPath(route.deviceId, route.projectId, route.sessionId, route.messageId, route.partId);
     case "subAgent":
       return subAgentPath(route.deviceId, route.projectId, route.sessionId, route.subAgentSessionId);
     case "inbox":
@@ -215,6 +232,7 @@ export function parentRoute(route: WorkspaceRoute): AppRoute {
       return { name: "sessions", deviceId: route.deviceId, projectId: route.projectId };
     case "todos":
     case "toolDetail":
+    case "thinkingDetail":
     case "subAgent":
       return { name: "chat", deviceId: route.deviceId, projectId: route.projectId, sessionId: route.sessionId };
   }
@@ -241,6 +259,7 @@ export function mobileBackRoute(route: AppRoute, deviceCount?: number, returnTo?
       return { name: "sessions", deviceId: route.deviceId, projectId: route.projectId };
     case "todos":
     case "toolDetail":
+    case "thinkingDetail":
     case "subAgent":
       return { name: "chat", deviceId: route.deviceId, projectId: route.projectId, sessionId: route.sessionId };
     case "inbox":
@@ -268,6 +287,8 @@ export function routeTitle(route: AppRoute, deviceName?: string, projectName?: s
       return sessionTitle ? `Todos · ${sessionTitle}` : "Todos";
     case "toolDetail":
       return sessionTitle ? `Tool details · ${sessionTitle}` : "Tool details";
+    case "thinkingDetail":
+      return sessionTitle ? `Thinking · ${sessionTitle}` : "Thinking";
     case "subAgent":
       return sessionTitle ? `Sub-agent · ${sessionTitle}` : "Sub-agent";
     case "inbox":
@@ -328,6 +349,7 @@ export type LegacySessionSuffix =
   | { kind: "chat" }
   | { kind: "todos" }
   | { kind: "toolDetail"; messageId: string; partId: string }
+  | { kind: "thinkingDetail"; messageId: string; partId: string }
   | { kind: "subAgent"; subAgentSessionId: string };
 
 export function parseLegacySessionSuffix(suffix: string | undefined): LegacySessionSuffix {
@@ -339,6 +361,12 @@ export function parseLegacySessionSuffix(suffix: string | undefined): LegacySess
     const messageId = decodeSegment(toolsMatch[1]);
     const partId = decodeSegment(toolsMatch[2]);
     if (messageId && partId) return { kind: "toolDetail", messageId, partId };
+  }
+  const thinkingMatch = trimmed.match(/^thinking\/([^/]+)\/([^/]+)$/);
+  if (thinkingMatch) {
+    const messageId = decodeSegment(thinkingMatch[1]);
+    const partId = decodeSegment(thinkingMatch[2]);
+    if (messageId && partId) return { kind: "thinkingDetail", messageId, partId };
   }
   const subagentsMatch = trimmed.match(/^subagents\/([^/]+)$/);
   if (subagentsMatch) {
@@ -361,6 +389,8 @@ export function canonicalPathFromLegacySession(
       return todosPath(deviceId, projectId, sessionId);
     case "toolDetail":
       return toolDetailPath(deviceId, projectId, sessionId, suffix.messageId, suffix.partId);
+    case "thinkingDetail":
+      return thinkingDetailPath(deviceId, projectId, sessionId, suffix.messageId, suffix.partId);
     case "subAgent":
       return subAgentPath(deviceId, projectId, sessionId, suffix.subAgentSessionId);
   }

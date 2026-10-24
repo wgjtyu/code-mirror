@@ -22,6 +22,11 @@ describe("isStandaloneRoute", () => {
     expect(isStandaloneRoute("/sessions/ses_123/tools/msg_1/part_2")).toBe(true);
   });
 
+  it("returns true for session thinking detail route", () => {
+    expect(isStandaloneRoute("/sessions/ses_123/thinking/msg_1/part_2")).toBe(true);
+    expect(isStandaloneRoute("/devices/dev_1/projects/proj_1/sessions/ses_123/thinking/msg_1/part_2")).toBe(true);
+  });
+
   it("returns true for session sub-agents route", () => {
     expect(isStandaloneRoute("/sessions/ses_parent/subagents/ses_child")).toBe(true);
   });

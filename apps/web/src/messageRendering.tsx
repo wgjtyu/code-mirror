@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { useNavigate } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -8,7 +8,8 @@ import { MessageBundle } from "./api";
 import { formatTokenCount } from "./contextUsage";
 import { booleanPartValue, formatCompletedTime, formatJSON, formattedPartValue, normalizeTokens, numberValue, optionalNumberValue, partText, safeParts, shortPath, shortSessionID, stringPartValue, tokenTotal, toolTitle, truncateText } from "./messageUtils";
 import { useConsoleContext } from "./ConsoleContext";
-import { toolDetailPath } from "./routes";
+import { thinkingDetailPath, toolDetailPath } from "./routes";
+import { ThinkingDetailContent } from "./ThinkingDetailContent";
 import { ToolDetailContent } from "./ToolDetailContent";
 
 
@@ -37,8 +38,7 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
     const completedTime = formatCompletedTime(message.info.completedTime);
     for (const part of safeParts(message)) items.push({ messageId: message.info.id, part, completedTime });
   }
-  // 只有当前流式消息的最后一个可见部分仍在生成。thinking 后面一旦出现正文
-  // 或工具调用，就说明思考已经结束，应立即折叠。
+  // 只有当前流式消息的最后一个可见部分仍在生成，用于 thinking 的 live 状态。
   const lastVisibleIndex = items.reduce((last, item, index) => rendersNoBlock(item.part) ? last : index, -1);
   const segments: Array<{ messageId: string; node: React.ReactNode }> = [];
   let batch: Array<MessagePartItem & { index: number }> = [];
@@ -60,11 +60,8 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
     // Batch contents open already expanded: the batch itself is the single
     // collapse boundary, and each entry can still be collapsed individually.
     if (batch.length > 1) {
-      // 流式 thinking 是最后可见部分时默认展开整个批次，思考结束后自动折叠。
-      const activeThinking = batch.some((entry) => isThinkingPart(entry.part) && isActivePart(entry, entry.index));
-      // 自动展开批次时只展开仍在流式的 thinking，其余工具条目保持单行。
-      const entries = batch.map((entry) => ({ index: entry.index, part: entry.part, node: render(entry, entry.index, !activeThinking || isActivePart(entry, entry.index)) }));
-      segments.push({ messageId: batch[0].messageId, node: <ToolBatchBlock key={`batch_${partKey(batch[0].part, batch[0].index)}`} activeThinking={activeThinking} entries={entries} /> });
+      const entries = batch.map((entry) => ({ index: entry.index, part: entry.part, node: render(entry, entry.index, true) }));
+      segments.push({ messageId: batch[0].messageId, node: <ToolBatchBlock key={`batch_${partKey(batch[0].part, batch[0].index)}`} entries={entries} /> });
     }
     batch = [];
   };
@@ -119,7 +116,7 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
   if (type === "step-start") return null;
   if (type === "reasoning") {
     const thinking = partText(part);
-    return thinking.trim() ? <ThinkingBlock key={partKey(part, index)} active={activeReasoning} defaultExpanded={compactDetailsExpanded} text={thinking} /> : null;
+    return thinking.trim() ? <ThinkingBlock key={partKey(part, index)} active={activeReasoning} deviceId={deviceId} messageId={messageId} partId={stringPartValue(part.id)} projectId={projectId} sessionId={sessionId} text={thinking} /> : null;
   }
   if (type === "step-finish") return <StepFinishBlock key={partKey(part, index)} part={part} completedTime={completedTime} />;
   if (type === "patch") return <PatchBlock key={partKey(part, index)} part={part} />;
@@ -149,52 +146,54 @@ function MarkdownBlock({ text, muted = false }: { text: string; muted?: boolean 
 }
 
 /**
- * thinking 使用与 CompactToolCard 相同的单行折叠卡片，以便和 bash、read、write
- * 等工具调用处于同一层级。流式生成期间默认展开；结束后自动折叠。展开态使用
- * 固定高度，超出 8 行的内容在卡片内部滚动。
+ * thinking 与工具调用保持同样的单行入口。桌面端在弹窗中展示完整内容，手机端
+ * 跳转到独立的 thinking 详情页。
  */
-function ThinkingBlock({ active, text, defaultExpanded = false }: { active: boolean; text: string; defaultExpanded?: boolean }) {
-  const [expanded, setExpanded] = useState(active || defaultExpanded);
-  const contentRef = useRef<HTMLDivElement>(null);
-  const previousActiveRef = useRef(active);
-  const bodyId = useId();
-  useEffect(() => {
-    if (previousActiveRef.current === active) return;
-    previousActiveRef.current = active;
-    setExpanded(active);
-  }, [active]);
-  // 流式期间跟随最新内容，但用户向上滚动阅读时不强行拉回底部。
-  useEffect(() => {
-    if (!active || !expanded) return;
-    const content = contentRef.current;
-    if (!content || !isElementNearBottom(content, 40)) return;
-    content.scrollTop = content.scrollHeight;
-  }, [active, expanded, text]);
+function ThinkingBlock({ active, deviceId, messageId, partId, projectId, sessionId, text }: { active: boolean; deviceId: string; messageId: string; partId: string; projectId: string; sessionId: string; text: string }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const { isMobileConsole } = useConsoleContext();
+  const navigate = useNavigate();
+  const navigatesToDetail = isMobileConsole && Boolean(deviceId && projectId && sessionId && messageId && partId);
+
+  const handleOpen = () => {
+    if (navigatesToDetail) {
+      navigate(thinkingDetailPath(deviceId, projectId, sessionId, messageId, partId));
+      return;
+    }
+    setDetailsOpen(true);
+  };
+
   return (
-    <Card className="tool-card tool-card-compact thinking-card" withBorder>
-      <UnstyledButton
-        type="button"
-        className="tool-card-summary"
-        onClick={() => setExpanded((value) => !value)}
-        aria-expanded={expanded}
-        aria-controls={expanded ? bodyId : undefined}
-        aria-label={expanded ? "Collapse thinking" : "Expand thinking"}
-      >
-        <IconChevronRight aria-hidden="true" className={expanded ? "tool-card-chevron is-expanded" : "tool-card-chevron"} size={14} stroke={2.2} />
-        <Box component="span" className="tool-card-summary-text">
-          <Text component="span" fw={700} size="sm">Thinking</Text>
-          <Text component="span" size="xs" c="dimmed">{active ? "Streaming thinking" : "Thinking complete"}</Text>
-        </Box>
-        <Badge component="span" color={active ? "blue" : "gray"} variant="light">{active ? "live" : "thinking"}</Badge>
-      </UnstyledButton>
-      {expanded && (
-        <Box className="tool-card-expanded" id={bodyId}>
-          <Box className="markdown-content reasoning-text thinking-content" ref={contentRef}>
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+    <>
+      <Card className="tool-card tool-card-compact thinking-card" withBorder>
+        <UnstyledButton
+          type="button"
+          className="tool-card-summary"
+          onClick={handleOpen}
+          aria-haspopup={navigatesToDetail ? undefined : "dialog"}
+          aria-label="Open thinking details"
+        >
+          {!navigatesToDetail && <IconChevronRight aria-hidden="true" className="tool-card-chevron" size={14} stroke={2.2} />}
+          <Box component="span" className="tool-card-summary-text">
+            <Text component="span" fw={700} size="sm">Thinking</Text>
+            <Text component="span" size="xs" c="dimmed">{active ? "Streaming thinking" : "Thinking complete"}</Text>
           </Box>
-        </Box>
+          <Badge component="span" color={active ? "blue" : "gray"} variant="light">{active ? "live" : "thinking"}</Badge>
+        </UnstyledButton>
+      </Card>
+      {!navigatesToDetail && (
+        <Modal
+          opened={detailsOpen}
+          onClose={() => setDetailsOpen(false)}
+          title="Thinking"
+          size="xl"
+          centered
+          classNames={{ body: "thinking-detail-modal-body" }}
+        >
+          <ThinkingDetailContent text={text} />
+        </Modal>
       )}
-    </Card>
+    </>
   );
 }
 
@@ -282,19 +281,12 @@ function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionI
 // One collapsed row for a run of adjacent tool calls and thinking. Expanding it
 // shows the individual rows with their details already open; each entry can
 // still be collapsed on its own.
-function ToolBatchBlock({ activeThinking = false, entries }: { activeThinking?: boolean; entries: { index: number; part: MessageBundle["parts"][number]; node: React.ReactNode }[] }) {
-  const [expanded, setExpanded] = useState(activeThinking);
-  const previousActiveThinkingRef = useRef(activeThinking);
+function ToolBatchBlock({ entries }: { entries: { index: number; part: MessageBundle["parts"][number]; node: React.ReactNode }[] }) {
+  const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
-  // thinking 从流式变为完成时折叠批次，与单项 thinking 卡片的行为保持一致。
-  useEffect(() => {
-    if (previousActiveThinkingRef.current === activeThinking) return;
-    previousActiveThinkingRef.current = activeThinking;
-    setExpanded(activeThinking);
-  }, [activeThinking]);
   const entryCounts = new Map<string, number>();
   let failed = false;
-  let running = activeThinking;
+  let running = false;
   let toolCount = 0;
   let thinkingCount = 0;
   for (const entry of entries) {
@@ -707,11 +699,6 @@ function UnknownPartBlock({ part }: { part: MessageBundle["parts"][number] }) {
 
 function partKey(part: MessageBundle["parts"][number], index: number) {
   return stringPartValue(part.id) || `part_${index}`;
-}
-
-function isElementNearBottom(element: HTMLElement | null, threshold = 120) {
-  if (!element) return true;
-  return element.scrollHeight - element.scrollTop - element.clientHeight <= threshold;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

@@ -1,5 +1,5 @@
 import { MessageBundle } from "./api";
-import { formatJSON, formattedPartValue, stringPartValue, toolTitle } from "./messageUtils";
+import { formatJSON, formattedPartValue, partText, stringPartValue, toolTitle } from "./messageUtils";
 
 export type ToolDetailData = {
   tool: string;
@@ -9,6 +9,10 @@ export type ToolDetailData = {
   input: Record<string, unknown>;
   metadata: Record<string, unknown>;
   blobSource: Record<string, unknown>;
+};
+
+export type ThinkingDetailData = {
+  text: string;
 };
 
 export function sessionMessagesKey(deviceId: string, sessionId: string) {
@@ -68,6 +72,14 @@ export function extractToolDetail(part: MessageBundle["parts"][number]): ToolDet
   const metadata = isObject(state.metadata) ? state.metadata : isObject(record.metadata) ? record.metadata : {};
   const title = stringPartValue(state.title) || toolTitle(tool, input);
   return { tool, title, status, output, input, metadata, blobSource: record };
+}
+
+export function extractThinkingDetail(part: MessageBundle["parts"][number]): ThinkingDetailData | null {
+  if (!part || typeof part !== "object") return null;
+  const record = part as Record<string, unknown>;
+  if (stringPartValue(record.type) !== "reasoning") return null;
+  const text = partText(part);
+  return text.trim() ? { text } : null;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

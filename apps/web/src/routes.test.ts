@@ -13,6 +13,7 @@ import {
   chatPath,
   todosPath,
   toolDetailPath,
+  thinkingDetailPath,
   subAgentPath,
   deviceListPath,
   deviceListDevicesPath,
@@ -55,6 +56,12 @@ describe("route codecs", () => {
   it("builds tool detail path", () => {
     expect(toolDetailPath("dev_123", "proj_456", "ses_789", "msg_1", "part_2")).toBe(
       "/devices/dev_123/projects/proj_456/sessions/ses_789/tools/msg_1/part_2"
+    );
+  });
+
+  it("builds thinking detail path", () => {
+    expect(thinkingDetailPath("dev_123", "proj_456", "ses_789", "msg_1", "part_2")).toBe(
+      "/devices/dev_123/projects/proj_456/sessions/ses_789/thinking/msg_1/part_2"
     );
   });
 
@@ -109,6 +116,17 @@ describe("route codecs", () => {
     });
   });
 
+  it("parses thinking detail path", () => {
+    expect(parseRoute("/devices/dev_123/projects/proj_456/sessions/ses_789/thinking/msg_1/part_2")).toEqual({
+      name: "thinkingDetail",
+      deviceId: "dev_123",
+      projectId: "proj_456",
+      sessionId: "ses_789",
+      messageId: "msg_1",
+      partId: "part_2",
+    });
+  });
+
   it("parses subagent path", () => {
     expect(parseRoute("/devices/dev_123/projects/proj_456/sessions/ses_789/subagents/ses_child")).toEqual({
       name: "subAgent",
@@ -139,6 +157,7 @@ describe("route codecs", () => {
       { name: "chat" as const, deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" },
       { name: "todos" as const, deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" },
       { name: "toolDetail" as const, deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", messageId: "msg_1", partId: "part_2" },
+      { name: "thinkingDetail" as const, deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", messageId: "msg_1", partId: "part_2" },
       { name: "subAgent" as const, deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", subAgentSessionId: "ses_child" },
       { name: "inbox" as const },
       { name: "inboxInteraction" as const, deviceId: "dev_123", kind: "permission" as const, interactionId: "perm_1" },
@@ -177,6 +196,12 @@ describe("route codecs", () => {
       projectId: "proj_456",
       sessionId: "ses_789",
     });
+    expect(parentRoute({ name: "thinkingDetail", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", messageId: "msg_1", partId: "part_2" })).toEqual({
+      name: "chat",
+      deviceId: "dev_123",
+      projectId: "proj_456",
+      sessionId: "ses_789",
+    });
   });
 
   it("generates correct titles", () => {
@@ -188,6 +213,8 @@ describe("route codecs", () => {
     expect(routeTitle({ name: "todos", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" }, undefined, undefined, "Build app")).toBe("Todos · Build app");
     expect(routeTitle({ name: "todos", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" })).toBe("Todos");
     expect(routeTitle({ name: "toolDetail", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", messageId: "m", partId: "p" }, undefined, undefined, "Build app")).toBe("Tool details · Build app");
+    expect(routeTitle({ name: "thinkingDetail", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", messageId: "m", partId: "p" }, undefined, undefined, "Build app")).toBe("Thinking · Build app");
+    expect(routeTitle({ name: "thinkingDetail", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", messageId: "m", partId: "p" })).toBe("Thinking");
     expect(routeTitle({ name: "subAgent", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", subAgentSessionId: "s" }, undefined, undefined, "Build app")).toBe("Sub-agent · Build app");
     expect(routeTitle({ name: "shares" })).toBe("Shares");
     expect(routeTitle({ name: "inbox" })).toBe("Inbox");
@@ -206,6 +233,7 @@ describe("route codecs", () => {
     expect(mobileBackRoute({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" }, 1)).toEqual({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" });
     expect(mobileBackRoute({ name: "todos", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" })).toEqual({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" });
     expect(mobileBackRoute({ name: "toolDetail", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", messageId: "m", partId: "p" })).toEqual({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" });
+    expect(mobileBackRoute({ name: "thinkingDetail", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", messageId: "m", partId: "p" })).toEqual({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" });
     expect(mobileBackRoute({ name: "subAgent", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", subAgentSessionId: "s" })).toEqual({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" });
     expect(mobileBackRoute({ name: "inbox" })).toEqual({ name: "devices" });
     expect(mobileBackRoute({ name: "shares" })).toEqual({ name: "devices" });
@@ -272,6 +300,14 @@ describe("route codecs", () => {
       });
     });
 
+    it("parses thinking detail suffix", () => {
+      expect(parseLegacySessionSuffix("thinking/msg_1/part_2")).toEqual({
+        kind: "thinkingDetail",
+        messageId: "msg_1",
+        partId: "part_2",
+      });
+    });
+
     it("parses subagent suffix", () => {
       expect(parseLegacySessionSuffix("subagents/ses_child")).toEqual({
         kind: "subAgent",
@@ -298,6 +334,11 @@ describe("route codecs", () => {
     it("redirects legacy tool detail to canonical tool detail", () => {
       expect(canonicalPathFromLegacySession("dev_1", "proj_1", "ses_1", { kind: "toolDetail", messageId: "msg_1", partId: "part_2" }))
         .toBe("/devices/dev_1/projects/proj_1/sessions/ses_1/tools/msg_1/part_2");
+    });
+
+    it("redirects legacy thinking detail to canonical thinking detail", () => {
+      expect(canonicalPathFromLegacySession("dev_1", "proj_1", "ses_1", { kind: "thinkingDetail", messageId: "msg_1", partId: "part_2" }))
+        .toBe("/devices/dev_1/projects/proj_1/sessions/ses_1/thinking/msg_1/part_2");
     });
 
     it("redirects legacy subagent to canonical subagent", () => {
@@ -332,6 +373,7 @@ describe("route codecs", () => {
       expect(isTrustedReturnTo("/devices/dev_1/projects")).toBe(true);
       expect(isTrustedReturnTo("/devices/dev_1/projects/proj_1/sessions/ses_1")).toBe(true);
       expect(isTrustedReturnTo("/devices/dev_1/projects/proj_1/sessions/ses_1/todos")).toBe(true);
+      expect(isTrustedReturnTo("/devices/dev_1/projects/proj_1/sessions/ses_1/thinking/msg_1/part_2")).toBe(true);
     });
 
     it("accepts paths with query string or hash as long as path portion is parseable", () => {

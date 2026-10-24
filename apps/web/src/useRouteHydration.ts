@@ -766,7 +766,7 @@ export function useRouteHydration({
           });
         }
 
-        if (route.name === "chat" || route.name === "todos" || route.name === "toolDetail" || route.name === "subAgent") {
+        if (route.name === "chat" || route.name === "todos" || route.name === "toolDetail" || route.name === "thinkingDetail" || route.name === "subAgent") {
           await loadMessages(route.sessionId, {
             deviceId: route.deviceId,
             requestDirectory: session.directory || project.directory,

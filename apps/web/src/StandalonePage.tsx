@@ -28,7 +28,7 @@ export function StandalonePage({ title, children, onBack, backDisabled = false }
       } else {
         navigate(routeToPath(parentRoute(route as any)));
       }
-    } else if (location.pathname.match(/^\/sessions\/[^/]+\/(todos|tools|subagents)/)) {
+    } else if (location.pathname.match(/^\/sessions\/[^/]+\/(todos|tools|thinking|subagents)/)) {
       navigate("/");
     } else {
       navigate(-1);
