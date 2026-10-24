@@ -3805,9 +3805,11 @@ button.tool-card-summary:hover {
 
   .mobile-session-main-button {
     display: block;
-    flex: 1 1 auto;
+    flex: 1 1 0;
+    max-width: 100%;
     min-width: 0;
     padding: 0;
+    overflow: hidden;
     border: 0;
     color: inherit;
     font: inherit;
@@ -3856,15 +3858,25 @@ button.tool-card-summary:hover {
       0 10px 24px rgb(var(--cm-rgb-blue) / 0.08);
   }
 
+  .mobile-session-card-row {
+    align-items: flex-start;
+    min-width: 0;
+  }
+
   .mobile-project-main,
   .mobile-session-main {
     flex: 1 1 auto;
     min-width: 0;
   }
 
+  .mobile-session-main {
+    overflow: hidden;
+  }
+
   .mobile-project-title-group,
   .mobile-session-title-group {
     min-width: 0;
+    flex-wrap: nowrap;
   }
 
   .mobile-project-name,
@@ -3876,13 +3888,47 @@ button.tool-card-summary:hover {
     white-space: nowrap;
   }
 
-  .mobile-project-path,
-  .mobile-session-id {
+  .mobile-session-title {
+    display: block;
+  }
+
+  .mobile-session-starred {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    color: var(--cm-amber);
+  }
+
+  .mobile-session-meta-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin-top: 2px;
+  }
+
+  .mobile-session-meta-row .mobile-session-id {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .mobile-session-meta-row .session-activity,
+  .mobile-session-meta-row .session-status-badge {
+    flex: 0 0 auto;
+  }
+
+  .mobile-project-path {
     min-width: 0;
     overflow-wrap: anywhere;
   }
 
   .mobile-session-id {
+    display: block;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 11px;
   }
 

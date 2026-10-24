@@ -15,7 +15,7 @@ import {
   Title,
   Tooltip,
 } from "@mantine/core";
-import { IconPlus, IconRefresh, IconShare3 } from "@tabler/icons-react";
+import { IconPlus, IconStarFilled } from "@tabler/icons-react";
 import { Device, ResourceAccessRole, Session, logFrontend } from "./api";
 import { PendingPiApproval } from "./store";
 import { pendingCountForDeviceSession } from "./pending";
@@ -380,7 +380,12 @@ export function MobileSessionList({
                       {accessRole}
                     </span>
                   )}
-                  <Group justify="space-between" gap="sm" wrap="nowrap">
+                  <Group
+                    justify="space-between"
+                    gap={8}
+                    wrap="nowrap"
+                    className="mobile-session-card-row"
+                  >
                     <button
                       type="button"
                       className="mobile-session-main-button"
@@ -399,7 +404,15 @@ export function MobileSessionList({
                           >
                             {session.title || "Untitled session"}
                           </Text>
-                          <SessionActivity session={session} />
+                          {session.preferenceState === "starred" && (
+                            <span
+                              className="mobile-session-starred"
+                              aria-label="Starred"
+                              title="Starred"
+                            >
+                              <IconStarFilled size={12} />
+                            </span>
+                          )}
                           {recentlyIdle && (
                             <span
                               className="idle-notice-dot"
@@ -408,9 +421,13 @@ export function MobileSessionList({
                             />
                           )}
                         </Group>
-                        <Code className="mobile-session-id wrap-code">
-                          {session.id}
-                        </Code>
+                        <Box className="mobile-session-meta-row">
+                          <Code className="mobile-session-id">
+                            {session.id}
+                          </Code>
+                          <SessionActivity session={session} />
+                          {status && <SessionStatusBadge status={status} />}
+                        </Box>
                       </Box>
                     </button>
                     <Group
@@ -418,9 +435,9 @@ export function MobileSessionList({
                       wrap="nowrap"
                       className="mobile-session-side-actions"
                     >
-                      {status && <SessionStatusBadge status={status} />}
                       <SessionPreferenceActions
                         mobile
+                        compact
                         session={session}
                         disabled={preferencePendingSessionIds.has(session.id)}
                         onPreferenceChange={onPreferenceChange}
@@ -434,50 +451,20 @@ export function MobileSessionList({
                           sessionRuntimeStatuses[session.id] === "busy" ||
                           sessionRuntimeStatuses[session.id] === "retry"
                         }
-                      />
-                      {canShare(accessRole) && (
-                        <Tooltip
-                          label="Share session"
-                          openDelay={300}
-                          withArrow
-                        >
-                          <ActionIcon
-                            size="sm"
-                            variant="subtle"
-                            color="blue"
-                            className="resource-share-button"
-                            aria-label={`Share session ${session.title || session.id}`}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onShareSession(session);
-                            }}
-                          >
-                            <IconShare3 size={16} stroke={2} />
-                          </ActionIcon>
-                        </Tooltip>
-                      )}
-                      {onRegenerateSessionTitle &&
-                        canOperate(accessRole) &&
-                        session.id && (
-                          <Tooltip
-                            label="Regenerate session name"
-                            openDelay={300}
-                            withArrow
-                          >
-                            <ActionIcon
-                              size="sm"
-                              variant="subtle"
-                              aria-label={`Regenerate session name for ${session.id}`}
-                              loading={regeneratingSessionIds.has(session.id)}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                onRegenerateSessionTitle(session);
-                              }}
-                            >
-                              <IconRefresh size={16} stroke={2} />
-                            </ActionIcon>
-                          </Tooltip>
+                        onShareSession={
+                          canShare(accessRole) ? onShareSession : undefined
+                        }
+                        onRegenerateSessionTitle={
+                          onRegenerateSessionTitle &&
+                          canOperate(accessRole) &&
+                          session.id
+                            ? onRegenerateSessionTitle
+                            : undefined
+                        }
+                        regeneratePending={regeneratingSessionIds.has(
+                          session.id,
                         )}
+                      />
                     </Group>
                   </Group>
                 </div>
@@ -503,7 +490,12 @@ export function MobileSessionList({
                   data-session-key={sessionKey(session)}
                   className={`mobile-session-card archived ${session.id === selectedSessionId ? "active" : ""}`}
                 >
-                  <Group justify="space-between" wrap="nowrap">
+                  <Group
+                    justify="space-between"
+                    gap={8}
+                    wrap="nowrap"
+                    className="mobile-session-card-row"
+                  >
                     <button
                       type="button"
                       className="mobile-session-main-button"
@@ -517,14 +509,17 @@ export function MobileSessionList({
                         <Text className="mobile-session-title" fw={800} size="sm">
                           {session.title || "Untitled session"}
                         </Text>
-                        <SessionActivity session={session} />
                       </Group>
-                      <Code className="mobile-session-id wrap-code">
-                        {session.id}
-                      </Code>
+                      <Box className="mobile-session-meta-row">
+                        <Code className="mobile-session-id">
+                          {session.id}
+                        </Code>
+                        <SessionActivity session={session} />
+                      </Box>
                     </button>
                     <SessionPreferenceActions
                       mobile
+                      compact
                       session={session}
                       disabled={preferencePendingSessionIds.has(session.id)}
                       onPreferenceChange={onPreferenceChange}
