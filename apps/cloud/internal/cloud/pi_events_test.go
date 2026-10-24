@@ -482,3 +482,19 @@ func TestCanonicalPiEventReportsDropReason(t *testing.T) {
 		t.Fatalf("cwd mismatch ok=%t reason=%q", ok, reason)
 	}
 }
+
+// TestSinglePiEventSessionIDAllowsClientID 证明事件流地址可以携带 clientId。
+// 浏览器总是追加该参数；如果白名单不接受它，中继 SSE 会一直 404，
+// 客户端就只剩直连一条路径。
+func TestSinglePiEventSessionIDAllowsClientID(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/devices/dev_x/coding-agent/events?sessionId=pis_abcdefghijklmnop&clientId=client-1", nil)
+	sessionID, ok := singlePiEventSessionID(request)
+	if !ok || sessionID != "pis_abcdefghijklmnop" {
+		t.Fatalf("session id = %q ok = %t", sessionID, ok)
+	}
+
+	unknown := httptest.NewRequest(http.MethodGet, "/api/devices/dev_x/coding-agent/events?sessionId=pis_abcdefghijklmnop&unexpected=1", nil)
+	if _, ok := singlePiEventSessionID(unknown); ok {
+		t.Fatalf("unknown query key must be rejected")
+	}
+}

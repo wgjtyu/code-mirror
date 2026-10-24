@@ -200,8 +200,10 @@ func allowPiEventDropLog(key string) bool {
 
 func singlePiEventSessionID(r *http.Request) (string, bool) {
 	query := r.URL.Query()
+	// clientId 由浏览器总是追加（ADR-0118，用于在场登记）。它不参与会话解析，
+	// 但必须被白名单接受，否则整条中继事件流会 404。
 	allowed := map[string]bool{
-		"sessionId": true, "baselineSessionId": true, "baselineCwd": true, "baselineMessageId": true,
+		"sessionId": true, "baselineSessionId": true, "baselineCwd": true, "baselineMessageId": true, "clientId": true,
 	}
 	for key, values := range query {
 		if !allowed[key] || len(values) != 1 {
