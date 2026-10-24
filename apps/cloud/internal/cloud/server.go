@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 
-	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
 )
 
@@ -719,14 +718,6 @@ func bestResourceRole(current string, next string) string {
 	return current
 }
 
-// isPiSessionID reports whether the ID carries the reserved Pi canonical
-// session prefix.
-// session IDs ("ses_"), and any ID with this prefix must resolve to a Pi
-// session exclusively.
-func isPiSessionID(id string) bool {
-	return strings.HasPrefix(id, protocol.PiSessionIDPrefix)
-}
-
 func (s *Server) handleListResourceProjects(w http.ResponseWriter, r *http.Request) {
 	user, ok := s.currentUser(r)
 	if !ok {
@@ -862,7 +853,7 @@ func (s *Server) handleDeleteResourceSession(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	rawID := r.PathValue("id")
-	if _, ok := validCanonicalSessionID(rawID); !ok {
+	if _, ok := validPiSessionID(rawID); !ok {
 		// Malformed session IDs must return 404 consistently and
 		// never reach the Agent.
 		writeError(w, http.StatusNotFound, "session_not_found", "session not found")
@@ -944,9 +935,7 @@ func (s *Server) handleListResourceSessions(w http.ResponseWriter, r *http.Reque
 		}
 		session.AccessRole = s.sessionAccessRole(user, session)
 		if session.AccessRole != "" {
-			if isPiSessionID(session.ID) {
-				session.Directory = "pi-project:" + session.ProjectID
-			}
+			session.Directory = "pi-project:" + session.ProjectID
 			visible = append(visible, session)
 			visibleSessionIDs = append(visibleSessionIDs, session.ID)
 			visibleProjectIDs = append(visibleProjectIDs, session.ProjectID)
@@ -974,17 +963,6 @@ func (s *Server) canManageResource(user User, resourceType string, resourceID st
 		return err == nil && (user.Role == "admin" || project.OwnerUserID == user.ID)
 	}
 	if resourceType == resourceTypeSession {
-		// A reserved Pi canonical ID must authorize against the Pi session
-		// exclusively.
-		// collide (req #1).
-		if isPiSessionID(resourceID) {
-			piSession, err := s.piSessionByID(resourceID)
-			return err == nil && (user.Role == "admin" || piSession.OwnerUserID == user.ID)
-		}
-		session, err := s.resources.sessionByID(resourceID)
-		if err == nil {
-			return user.Role == "admin" || session.OwnerUserID == user.ID
-		}
 		piSession, err := s.piSessionByID(resourceID)
 		return err == nil && (user.Role == "admin" || piSession.OwnerUserID == user.ID)
 	}
@@ -1034,12 +1012,10 @@ func (s *Server) handleListMyShares(w http.ResponseWriter, r *http.Request) {
 		projects[i].Directory = ""
 	}
 	for i := range sessions {
-		if isPiSessionID(sessions[i].ID) {
-			if strings.TrimSpace(sessions[i].Title) == "" {
-				sessions[i].Title = "Pi session"
-			}
-			sessions[i].Directory = ""
+		if strings.TrimSpace(sessions[i].Title) == "" {
+			sessions[i].Title = "Pi session"
 		}
+		sessions[i].Directory = ""
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"projects": projects, "sessions": sessions})
 }
@@ -1217,22 +1193,7 @@ func (s *Server) grantDeviceID(grant ResourceGrant) string {
 			return project.DeviceID
 		}
 	case resourceTypeSession:
-		// A reserved Pi canonical ID must resolve to a Pi session
-		// exclusively. Tying the lookup to another table first would let a
-		// stale or malicious row with a colliding id steer share
-		// mutation locking to the wrong device (req #1).
-		if isPiSessionID(grant.ResourceID) {
-			if piSession, err := s.piSessionByID(grant.ResourceID); err == nil {
-				return piSession.DeviceID
-			}
-			return ""
-		}
-		session, err := s.resources.sessionByID(grant.ResourceID)
-		if err == nil {
-			return session.DeviceID
-		}
-		piSession, err := s.piSessionByID(grant.ResourceID)
-		if err == nil {
+		if piSession, err := s.piSessionByID(grant.ResourceID); err == nil {
 			return piSession.DeviceID
 		}
 	}

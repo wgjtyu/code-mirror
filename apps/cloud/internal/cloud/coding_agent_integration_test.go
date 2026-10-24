@@ -460,8 +460,8 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 		t.Fatalf("decode create: %v", err)
 	}
 	sessionID := createResp.Session.ID
-	if !strings.HasPrefix(sessionID, "pis_") {
-		t.Fatalf("session id = %q, want pis_ prefix", sessionID)
+	if !protocol.ValidPiSessionID(sessionID) {
+		t.Fatalf("session id = %q, want a valid native Pi session id", sessionID)
 	}
 	if createResp.Session.AccessRole != "owner" {
 		t.Fatalf("session.create accessRole = %q, want owner", createResp.Session.AccessRole)
@@ -709,15 +709,15 @@ func TestEndToEndCrossDeviceSessionRejected(t *testing.T) {
 	adminCookie := login(t, server)
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := server.resources.db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, created_at, modified_at, seen_at, active) VALUES ('pis_cross_test', ?, 'proj_x', 'usr_owner', 'native_x', '/work', ?, ?, ?, 1)`, otherDev.ID, now, now, now)
+	_, err := server.resources.db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, created_at, modified_at, seen_at, active) VALUES ('native_cross_test', ?, 'proj_x', 'usr_owner', 'native_x', '/work', ?, ?, ?, 1)`, otherDev.ID, now, now, now)
 	if err != nil {
 		t.Fatalf("insert: %v", err)
 	}
 
 	for _, operation := range []string{protocol.PiOpSessionGet, protocol.PiOpModelList, protocol.PiOpModelSet} {
-		body := `{"operation":"` + operation + `","sessionId":"pis_cross_test"}`
+		body := `{"operation":"` + operation + `","sessionId":"native_cross_test"}`
 		if operation == protocol.PiOpModelSet {
-			body = `{"operation":"model.set","sessionId":"pis_cross_test","providerId":"local","modelId":"model-1"}`
+			body = `{"operation":"model.set","sessionId":"native_cross_test","providerId":"local","modelId":"model-1"}`
 		}
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(body))
@@ -742,7 +742,7 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	}
 	seededNative := "native_grant_seed"
 	now := time.Now().UTC()
-	seededSessionID := PiSessionID(dev.ID, "/opt/cm-root/proj1", seededNative, server.resources.hmacSecret)
+	seededSessionID := seededNative
 	deviceOwner := server.devices.ownerUserID(dev.ID)
 	row := &piSessionRow{ID: seededSessionID, DeviceID: dev.ID, ProjectID: projectID, OwnerUserID: deviceOwner, NativeID: seededNative, Cwd: "/opt/cm-root/proj1", Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now}
 	if err := server.upsertPiSession(row); err != nil {
@@ -867,9 +867,6 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	if approvalListRec.Code != http.StatusOK {
 		t.Fatalf("viewer approval.list status = %d, body: %s", approvalListRec.Code, approvalListRec.Body.String())
 	}
-	if strings.Contains(approvalListRec.Body.String(), seededNative) {
-		t.Fatalf("approval.list exposed native session ID: %s", approvalListRec.Body.String())
-	}
 	var approvalList protocol.PiApprovalListResult
 	if err := json.NewDecoder(approvalListRec.Body).Decode(&approvalList); err != nil || len(approvalList.Approvals) != 2 || approvalList.Cursor.Sequence != 1 {
 		t.Fatalf("viewer approval.list invalid: %+v err=%v", approvalList, err)
@@ -889,9 +886,6 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	var history protocol.PiApprovalHistoryResult
 	if err := json.NewDecoder(historyRec.Body).Decode(&history); err != nil || history.Validate(seededSessionID) != nil || len(history.Items) != 1 || history.Items[0].DecisionSource != protocol.PiApprovalSourceSessionRule {
 		t.Fatalf("owner approval.history invalid: %+v err=%v", history, err)
-	}
-	if strings.Contains(historyRec.Body.String(), seededNative) {
-		t.Fatalf("approval.history exposed native session ID: %s", historyRec.Body.String())
 	}
 
 	var sessionRows int
@@ -1487,7 +1481,7 @@ func TestCodingAgentProjectNonDisclosure(t *testing.T) {
 	}
 	seededNative := "native_disclose"
 	now := time.Now().UTC()
-	seededSessionID := PiSessionID(dev.ID, "/opt/cm-root/nodisclose", seededNative, server.resources.hmacSecret)
+	seededSessionID := seededNative
 	row := &piSessionRow{ID: seededSessionID, DeviceID: dev.ID, ProjectID: projectID, OwnerUserID: admin.ID, NativeID: seededNative, Cwd: "/opt/cm-root/nodisclose", Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now}
 	if err := server.upsertPiSession(row); err != nil {
 		t.Fatalf("seed session: %v", err)
@@ -1554,7 +1548,7 @@ func TestCodingAgentSessionStateReconciliation(t *testing.T) {
 	now := time.Now().UTC()
 	seededIDs := make([]string, 0, 2)
 	for _, native := range []string{"native_a", "native_b"} {
-		sid := PiSessionID(dev.ID, "/opt/cm-root/reconcile", native, server.resources.hmacSecret)
+		sid := native
 		row := &piSessionRow{ID: sid, DeviceID: dev.ID, ProjectID: projectID, OwnerUserID: deviceOwner, NativeID: native, Cwd: "/opt/cm-root/reconcile", Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now}
 		if err := server.upsertPiSession(row); err != nil {
 			t.Fatalf("seed session: %v", err)
@@ -1620,7 +1614,7 @@ func TestCodingAgentEmptyListReconciliation(t *testing.T) {
 		t.Fatalf("insert project: %v", err)
 	}
 	now := time.Now().UTC()
-	sid := PiSessionID(dev.ID, "/opt/cm-root/empty", "native_empty", server.resources.hmacSecret)
+	sid := "native_empty"
 	row := &piSessionRow{ID: sid, DeviceID: dev.ID, ProjectID: projectID, OwnerUserID: admin.ID, NativeID: "native_empty", Cwd: "/opt/cm-root/empty", Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now}
 	if err := server.upsertPiSession(row); err != nil {
 		t.Fatalf("seed session: %v", err)
@@ -1681,7 +1675,7 @@ func TestCodingAgentReconcileRollback(t *testing.T) {
 	// to fail, rolling back everything including the native_a upsert.
 	now := time.Now().UTC()
 	devOwner := server.devices.ownerUserID(dev.ID)
-	seedID := PiSessionID(dev.ID, "/opt/cm-root/rollback", "native_b", server.resources.hmacSecret)
+	seedID := "native_b"
 	seedRow := &piSessionRow{ID: seedID, DeviceID: dev.ID, ProjectID: projectID, OwnerUserID: devOwner, NativeID: "native_b", Cwd: "/opt/cm-root/rollback", Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now}
 	if err := server.upsertPiSession(seedRow); err != nil {
 		t.Fatalf("seed session: %v", err)
@@ -1722,7 +1716,7 @@ func TestCodingAgentReconcileRollback(t *testing.T) {
 
 	// native_a must NOT have been persisted (transaction rolled back).
 	var count int
-	canonA := PiSessionID(dev.ID, "/opt/cm-root/rollback", "native_a", server.resources.hmacSecret)
+	canonA := "native_a"
 	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE id = ?", canonA).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("native_a should not exist after rollback, got %d (err %v)", count, err)
 	}

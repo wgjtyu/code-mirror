@@ -3,7 +3,7 @@ import { latestPiTokenSpeed, parsePiChatReplacement, piChatEventGap, piChatMessa
 import type { PiChatMessage, PiToolCall } from "./api";
 import { extractToolDetail } from "./messagePartLookup";
 
-const frame = JSON.stringify({ body: { type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [{ id: "pim_1", role: "assistant", text: "hello", createdAt: "2026-01-01T00:00:00Z" }] } });
+const frame = JSON.stringify({ body: { type: "chat.replaced", sessionId: "native_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [{ id: "pim_1", role: "assistant", text: "hello", createdAt: "2026-01-01T00:00:00Z" }] } });
 
 describe("Pi chat events", () => {
   it("accepts a bounded replacement and rejects cursor gaps", () => {
@@ -17,13 +17,13 @@ describe("Pi chat events", () => {
   });
 
   it("accepts an empty resync event and rejects resync transcript content", () => {
-    const resync = { type: "chat.resync", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 2, status: "busy", messages: [] };
+    const resync = { type: "chat.resync", sessionId: "native_1", epoch: "abcdefghijklmnop", sequence: 2, status: "busy", messages: [] };
     expect(parsePiChatReplacement(JSON.stringify({ body: resync }))).toMatchObject(resync);
     expect(parsePiChatReplacement(JSON.stringify({ body: { ...resync, messages: [{ id: "pim_1", role: "assistant", text: "no", createdAt: "2026-01-01T00:00:00Z" }] } }))).toBeNull();
   });
 
   it("reads valid Pi context usage and rejects malformed values", () => {
-    const withUsage = (contextUsage: unknown) => JSON.stringify({ body: { type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [], contextUsage } });
+    const withUsage = (contextUsage: unknown) => JSON.stringify({ body: { type: "chat.replaced", sessionId: "native_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [], contextUsage } });
     expect(parsePiChatReplacement(withUsage({ tokens: 1234, contextWindow: 200000 }))?.contextUsage).toEqual({ tokens: 1234, contextWindow: 200000 });
     // 压缩后 token 未知时窗口仍可展示。
     expect(parsePiChatReplacement(withUsage({ tokens: null, contextWindow: 200000 }))?.contextUsage).toEqual({ tokens: null, contextWindow: 200000 });
@@ -44,7 +44,7 @@ describe("Pi chat events", () => {
 
   it("keeps measured token speed on assistant messages and rejects invalid metrics", () => {
     const event = (message: Record<string, unknown>) => JSON.stringify({ body: {
-      type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [message],
+      type: "chat.replaced", sessionId: "native_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [message],
     } });
     const parsed = parsePiChatReplacement(event({ id: "pim_1", role: "assistant", text: "answer", createdAt: "2026-01-01T00:00:00Z", outputTokens: 120, outputTokensPerSecond: 42.5 }));
     expect(parsed?.messages[0]).toMatchObject({ outputTokens: 120, outputTokensPerSecond: 42.5 });
@@ -64,7 +64,7 @@ describe("Pi chat events", () => {
 
   it("keeps bounded thinking and maps it to a reasoning part", () => {
     const event = (message: Record<string, unknown>) => JSON.stringify({ body: {
-      type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "busy", messages: [message],
+      type: "chat.replaced", sessionId: "native_1", epoch: "abcdefghijklmnop", sequence: 1, status: "busy", messages: [message],
     } });
     const at = "2026-01-01T00:00:00Z";
     const parsed = parsePiChatReplacement(event({ id: "pim_1", role: "assistant", thinking: "inspect the cache", createdAt: at }));
@@ -87,7 +87,7 @@ describe("Pi chat events", () => {
 
   it("keeps pi error metadata and rejects malformed values", () => {
     const event = (message: Record<string, unknown>) => JSON.stringify({ body: {
-      type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [message],
+      type: "chat.replaced", sessionId: "native_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [message],
     } });
     const at = "2026-01-01T00:00:00Z";
     // 只有错误元数据的助手消息仍然合法，并生成 pi-error 部分。
@@ -112,7 +112,7 @@ describe("Pi chat events", () => {
 
   it("maps pi compaction summaries to compaction bundles", () => {
     const event = (message: Record<string, unknown>) => JSON.stringify({ body: {
-      type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [message],
+      type: "chat.replaced", sessionId: "native_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [message],
     } });
     const at = "2026-01-01T00:00:00Z";
     const parsed = parsePiChatReplacement(event({ id: "pim_compact", role: "compaction", text: "Earlier work", tokensBefore: 12_000, createdAt: at }));
@@ -155,7 +155,7 @@ describe("Pi chat events", () => {
 
   it("converts read-only tools to standard tool cards", () => {
     const replacement = parsePiChatReplacement(JSON.stringify({ body: {
-      type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle",
+      type: "chat.replaced", sessionId: "native_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle",
       messages: [{
         id: "pim_1", role: "assistant", createdAt: "2026-01-01T00:00:00Z",
         tools: [{ id: "pit_1", name: "read", input: { path: "src/main.ts", offset: 1 }, status: "completed", output: "source" }],
@@ -205,7 +205,7 @@ describe("Pi chat events", () => {
 
   it("accepts redacted mutation tools and rejects private inputs", () => {
     const event = (tool: Record<string, unknown>) => JSON.stringify({ body: {
-      type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle",
+      type: "chat.replaced", sessionId: "native_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle",
       messages: [{ id: "pim_1", role: "assistant", createdAt: "2026-01-01T00:00:00Z", tools: [tool] }],
     } });
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "write", input: { path: "src/main.ts" }, status: "completed" }))).not.toBeNull();
@@ -222,7 +222,7 @@ describe("Pi chat events", () => {
   });
 
   it("parses monotonic event ids and rejects inconsistent pairs", () => {
-    const withIds = (ids: Record<string, unknown>) => JSON.stringify({ body: { type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 2, status: "idle", messages: [], ...ids } });
+    const withIds = (ids: Record<string, unknown>) => JSON.stringify({ body: { type: "chat.replaced", sessionId: "native_1", epoch: "abcdefghijklmnop", sequence: 2, status: "idle", messages: [], ...ids } });
     expect(parsePiChatReplacement(withIds({ eventId: 2, prevEventId: 1 }))?.eventId).toBe(2);
     expect(parsePiChatReplacement(withIds({ eventId: 2 }))).toBeNull();
     expect(parsePiChatReplacement(withIds({ prevEventId: 1 }))).toBeNull();
@@ -231,7 +231,7 @@ describe("Pi chat events", () => {
   });
 
   it("parses chat deltas with base ids and removals", () => {
-    const body = { type: "chat.delta", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 2, status: "idle", baseMessageId: "pim_base", messages: [], removals: ["pim_gone"] };
+    const body = { type: "chat.delta", sessionId: "native_1", epoch: "abcdefghijklmnop", sequence: 2, status: "idle", baseMessageId: "pim_base", messages: [], removals: ["pim_gone"] };
     const parsed = parsePiChatReplacement(JSON.stringify({ body }));
     expect(parsed?.type).toBe("chat.delta");
     expect(parsed?.baseMessageId).toBe("pim_base");
@@ -242,7 +242,7 @@ describe("Pi chat events", () => {
   });
 
   it("detects missing chat events only when ids are present", () => {
-    const base = { type: "chat.replaced" as const, sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 3, status: "idle" as const, messages: [], contextUsage: null };
+    const base = { type: "chat.replaced" as const, sessionId: "native_1", epoch: "abcdefghijklmnop", sequence: 3, status: "idle" as const, messages: [], contextUsage: null };
     expect(piChatEventGap(4, { ...base, eventId: 5, prevEventId: 4 })).toBe(false);
     expect(piChatEventGap(4, { ...base, eventId: 6, prevEventId: 5 })).toBe(true);
     expect(piChatEventGap(undefined, { ...base, eventId: 6, prevEventId: 5 })).toBe(false);

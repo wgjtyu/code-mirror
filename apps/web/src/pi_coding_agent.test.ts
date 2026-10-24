@@ -89,91 +89,91 @@ describe("piCodingAgent api", () => {
 
   it("createPiSession requires projectId + optional title", async () => {
     const fetchMock = vi.fn(async () =>
-      new Response(JSON.stringify({ session: { id: "pis_new" } }), { status: 200 }),
+      new Response(JSON.stringify({ session: { id: "native_new" } }), { status: 200 }),
     )
     vi.stubGlobal("fetch", fetchMock)
     const result = await createPiSession("dev_1", "proj_x", "My Session")
-    expect(result.id).toBe("pis_new")
+    expect(result.id).toBe("native_new")
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
     const body = JSON.parse(String(call[1].body))
     expect(body).toEqual({ operation: "session.create", projectId: "proj_x", title: "My Session" })
   })
 
-  it("getPiSession uses canonical sessionId only", async () => {
+  it("getPiSession uses only the Pi sessionId", async () => {
     const fetchMock = vi.fn(async () =>
-      new Response(JSON.stringify({ session: { id: "pis_abc", active: true } }), { status: 200 }),
+      new Response(JSON.stringify({ session: { id: "native_abc", active: true } }), { status: 200 }),
     )
     vi.stubGlobal("fetch", fetchMock)
-    const result = await getPiSession("dev_1", "pis_abc")
+    const result = await getPiSession("dev_1", "native_abc")
     expect(result.active).toBe(true)
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
     const body = JSON.parse(String(call[1].body))
-    expect(body).toEqual({ operation: "session.get", sessionId: "pis_abc" })
+    expect(body).toEqual({ operation: "session.get", sessionId: "native_abc" })
   })
 
-  it("compactPiChat sends only the canonical session id", async () => {
+  it("compactPiChat sends only the Pi session id", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ compacted: true }), { status: 200 }),
     )
     vi.stubGlobal("fetch", fetchMock)
-    await compactPiChat("dev_1", "pis_abc")
+    await compactPiChat("dev_1", "native_abc")
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
-    expect(JSON.parse(String(call[1].body))).toEqual({ operation: "chat.compact", sessionId: "pis_abc" })
+    expect(JSON.parse(String(call[1].body))).toEqual({ operation: "chat.compact", sessionId: "native_abc" })
   })
 
   it("closePiSession idempotent", async () => {
     const fetchMock = vi.fn(async () =>
-      new Response(JSON.stringify({ ok: true, sessionId: "pis_abc" }), { status: 200 }),
+      new Response(JSON.stringify({ ok: true, sessionId: "native_abc" }), { status: 200 }),
     )
     vi.stubGlobal("fetch", fetchMock)
-    const result = await closePiSession("dev_1", "pis_abc")
-    expect(result.sessionId).toBe("pis_abc")
+    const result = await closePiSession("dev_1", "native_abc")
+    expect(result.sessionId).toBe("native_abc")
   })
 
-  it("regeneratePiSessionName sends only the canonical session ID", async () => {
+  it("regeneratePiSessionName sends only the Pi session ID", async () => {
     const fetchMock = vi.fn(async () =>
-      new Response(JSON.stringify({ session: { id: "pis_abc", title: "优化 Pi 会话命名" } }), { status: 200 }),
+      new Response(JSON.stringify({ session: { id: "native_abc", title: "优化 Pi 会话命名" } }), { status: 200 }),
     )
     vi.stubGlobal("fetch", fetchMock)
 
-    const result = await regeneratePiSessionName("dev_1", "pis_abc")
+    const result = await regeneratePiSessionName("dev_1", "native_abc")
 
     expect(result.title).toBe("优化 Pi 会话命名")
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
-    expect(JSON.parse(String(call[1].body))).toEqual({ operation: "session.name.regenerate", sessionId: "pis_abc" })
+    expect(JSON.parse(String(call[1].body))).toEqual({ operation: "session.name.regenerate", sessionId: "native_abc" })
   })
 
-  it("listPiModels sends only the canonical session ID", async () => {
+  it("listPiModels sends only the Pi session ID", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ models: [], current: null }), { status: 200 }),
     )
     vi.stubGlobal("fetch", fetchMock)
 
-    await listPiModels("dev_1", "pis_abc")
+    await listPiModels("dev_1", "native_abc")
 
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
     expect(String(call[0])).toBe("/api/devices/dev_1/coding-agent")
     const body = JSON.parse(String(call[1].body))
-    expect(body).toEqual({ operation: "model.list", sessionId: "pis_abc" })
+    expect(body).toEqual({ operation: "model.list", sessionId: "native_abc" })
     expect(body).not.toHaveProperty("cwd")
     expect(body).not.toHaveProperty("nativeId")
     expect(body).not.toHaveProperty("config")
   })
 
-  it("setPiModel sends the canonical model and thinking level fields", async () => {
+  it("setPiModel sends the model and thinking level fields", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ model: { providerId: "anthropic", modelId: "claude-sonnet", thinkingLevel: "high" } }), { status: 200 }),
     )
     vi.stubGlobal("fetch", fetchMock)
 
-    await expect(setPiModel("dev_1", "pis_abc", "anthropic", "claude-sonnet", "high"))
+    await expect(setPiModel("dev_1", "native_abc", "anthropic", "claude-sonnet", "high"))
       .resolves.toEqual({ providerId: "anthropic", modelId: "claude-sonnet", thinkingLevel: "high" })
 
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
     const body = JSON.parse(String(call[1].body))
     expect(body).toEqual({
       operation: "model.set",
-      sessionId: "pis_abc",
+      sessionId: "native_abc",
       providerId: "anthropic",
       modelId: "claude-sonnet",
       thinkingLevel: "high",
@@ -187,7 +187,7 @@ describe("piCodingAgent api", () => {
     vi.stubGlobal("fetch", vi.fn(async () =>
       new Response(JSON.stringify({ model: { providerId: "anthropic" } }), { status: 200 }),
     ))
-    await expect(setPiModel("dev_1", "pis_abc", "anthropic", "claude-sonnet", "high"))
+    await expect(setPiModel("dev_1", "native_abc", "anthropic", "claude-sonnet", "high"))
       .rejects.toThrow("malformed")
   })
 
@@ -207,22 +207,22 @@ describe("piCodingAgent api", () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify(responses.shift()), { status: 200 }))
     vi.stubGlobal("fetch", fetchMock)
 
-    await listPiApprovals("dev_1", "pis_1")
-    await respondPiApproval("dev_1", "pis_1", "pia_1", "session")
-    await clearPiApprovals("dev_1", "pis_1")
+    await listPiApprovals("dev_1", "native_1")
+    await respondPiApproval("dev_1", "native_1", "pia_1", "session")
+    await clearPiApprovals("dev_1", "native_1")
 
     const calls = fetchMock.mock.calls as unknown as Array<[RequestInfo, RequestInit]>
     expect(calls.map((call) => JSON.parse(String(call[1].body)))).toEqual([
-      { operation: "approval.list", sessionId: "pis_1" },
-      { operation: "approval.respond", sessionId: "pis_1", approvalId: "pia_1", decision: "session" },
-      { operation: "approval.clear", sessionId: "pis_1" },
+      { operation: "approval.list", sessionId: "native_1" },
+      { operation: "approval.respond", sessionId: "native_1", approvalId: "pia_1", decision: "session" },
+      { operation: "approval.clear", sessionId: "native_1" },
     ])
   })
 
   it("loads and validates paginated approval audit details", async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       items: [{
-        id: "pitr_1", sessionId: "pis_1", tool: "bash", command: "npm test",
+        id: "pitr_1", sessionId: "native_1", tool: "bash", command: "npm test",
         decision: "once", decisionSource: "llm", status: "succeeded",
         reviewerOutcome: "allow", reviewerDurationMs: 875,
         requestedAt: "2026-01-02T00:00:00Z", decidedAt: "2026-01-02T00:00:00Z",
@@ -233,18 +233,18 @@ describe("piCodingAgent api", () => {
     }), { status: 200 }))
     vi.stubGlobal("fetch", fetchMock)
 
-    const result = await listPiApprovalHistory("dev_1", "pis_1", 10, 10)
+    const result = await listPiApprovalHistory("dev_1", "native_1", 10, 10)
 
     expect(result.items[0]).toMatchObject({ command: "npm test", decisionSource: "llm", reviewerOutcome: "allow", reviewerDurationMs: 875, status: "succeeded" })
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
-    expect(JSON.parse(String(call[1].body))).toEqual({ operation: "approval.history", sessionId: "pis_1", offset: 10, limit: 10 })
+    expect(JSON.parse(String(call[1].body))).toEqual({ operation: "approval.history", sessionId: "native_1", offset: 10, limit: 10 })
   })
 
   it("preserves structured error codes", async () => {
     vi.stubGlobal("fetch", vi.fn(async () =>
       new Response(JSON.stringify({ error: { code: "model_operation_unsupported", message: "unsupported" } }), { status: 501 }),
     ))
-    await expect(listPiModels("dev_1", "pis_abc")).rejects.toMatchObject({
+    await expect(listPiModels("dev_1", "native_abc")).rejects.toMatchObject({
       status: 501,
       code: "model_operation_unsupported",
     })
@@ -260,9 +260,13 @@ describe("piCodingAgent api", () => {
 })
 
 describe("isValidPiSessionId", () => {
-  it("accepts pis_ prefixed ids", () => expect(isValidPiSessionId("pis_abc123")).toBe(true))
-  it("rejects non-pi ids", () => {
-    expect(isValidPiSessionId("ses_abc")).toBe(false)
+  it("accepts native Pi session ids", () => {
+    expect(isValidPiSessionId("0192f0a1-0000-7000-8000-000000000001")).toBe(true)
+    expect(isValidPiSessionId("native_1")).toBe(true)
+  })
+  it("rejects malformed ids", () => {
+    expect(isValidPiSessionId("-native")).toBe(false)
+    expect(isValidPiSessionId("native/1")).toBe(false)
     expect(isValidPiSessionId("")).toBe(false)
     expect(isValidPiSessionId(null)).toBe(false)
     expect(isValidPiSessionId(123)).toBe(false)
@@ -284,7 +288,7 @@ describe("isValidPiOperation", () => {
 describe("PiSession type", () => {
   it("requires projectId and has no nativeId or cwd field", () => {
     const s: PiSession = {
-      id: "pis_x",
+      id: "native_x",
       deviceId: "d",
       projectId: "proj_x",
       accessRole: "owner",

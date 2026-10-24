@@ -476,7 +476,7 @@ func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceI
 	metas := make([]*piSessionRow, 0, len(results.Sessions))
 	seen := make(map[string]struct{}, len(results.Sessions))
 	for _, session := range results.Sessions {
-		meta := s.canonicalizePiSessionFromSidecar(deviceID, authCtx, session)
+		meta := s.piSessionFromSidecar(deviceID, authCtx, session)
 		if meta == nil {
 			return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
 		}

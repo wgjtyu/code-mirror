@@ -3,7 +3,7 @@ import { parsePiApproval, parsePiApprovalEvent, parsePiApprovalList } from "./pi
 
 const approval = {
   id: "pia_request_1",
-  sessionId: "pis_session_1",
+  sessionId: "native_session_1",
   tool: "write",
   path: "/Users/alice/private/file.ts",
   createdAt: "2026-08-21T09:00:00Z",
@@ -46,7 +46,7 @@ describe("Pi approval protocol parsing", () => {
     expect(parsePiApproval({ ...approval, path: "../private" })).toBeNull();
     expect(parsePiApproval({ ...approval, expiresAt: approval.createdAt })).toBeNull();
     expect(parsePiApprovalList({ approvals: [approval, approval], cursor }, approval.sessionId)).toBeNull();
-    expect(parsePiApprovalList({ approvals: [{ ...approval, sessionId: "pis_other" }], cursor }, approval.sessionId)).toBeNull();
+    expect(parsePiApprovalList({ approvals: [{ ...approval, sessionId: "native_other" }], cursor }, approval.sessionId)).toBeNull();
   });
 
   it("parses replacement/resync bodies and rejects transcript-bearing resyncs", () => {

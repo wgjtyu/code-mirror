@@ -990,9 +990,9 @@ export type PiSession = {
   modifiedAt?: string;
   persisted: boolean;
   active: boolean;
-  // nativeId/directory 是直连路由信息：会话的原生 id 和真实工作目录（cwd），
-  // 与 Cloud 响应里的字段同名（ADR-0097）。深链接还没拿到它们之前，同一条
-  // 操作会走中继。
+  // nativeId/directory 是直连路由信息。Pi 会话 id 就是原生 id（ADR-0131），
+  // nativeId 与 id 相同；directory 是真实工作目录（cwd）。深链接还没拿到
+  // 它们之前，同一条操作会走中继。
   nativeId?: string;
   directory?: string;
 };
@@ -1105,7 +1105,7 @@ export type PiModelCatalog = { models: PiModel[]; current: PiModelSelection | nu
 
 // Discriminated request union: each operation accepts only its legal public
 // fields. The public request never carries cwd/nativeId — those are resolved
-// authoritatively on the Cloud side from the canonical session ID.
+// authoritatively on the Cloud side from the Pi session ID.
 export type PiCodingAgentRequest =
   | { operation: 'project.list' }
   | { operation: 'session.list'; projectId: string }
@@ -1141,9 +1141,8 @@ async function piCodingAgentSend<T>(
         if (response) {
           if (!response.ok && hasDirectFallbackHeader(response.headers)) throw new DirectTransportUnavailableError("direct request rejected");
           if (!response.ok) throw new RequestError(response.error || `coding-agent returned ${response.status}`, response.status || 500, typeof response.error === "string" ? response.error : undefined);
-          // 中继会把响应里的原生会话 id 改写成公开 id（approval.list/history），
-          // 直连响应要在这里做同样的翻译，浏览器解析器才能通过校验。
-          return translateDirectPiBody(response.body, routing.nativeId, request.sessionId) as T;
+          // 直连与中继现在使用同一个原生会话 id，响应无需改写。
+          return response.body as T;
         }
       } catch (error) {
         if (isAbortError(error) || options.signal?.aborted) throw new AbortError();
@@ -1317,21 +1316,6 @@ function piDirectAgentCommand(request: PiCodingAgentRequest, level: DirectLevel,
   return { payload: { method: "POST", path: "/cm/coding-agent", projectPath: routing.directory, projectID: routing.projectId, body: cmd }, isRead };
 }
 
-// translateDirectPiBody 把直连响应里的原生会话 id 翻译回公开 id。中继上由
-// Cloud 做同样的改写（approval.list/history），这里只触碰 sessionId 字段。
-function translateDirectPiBody<T>(body: T, nativeId: string, sessionId: string): T {
-  const walk = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(walk);
-    if (value && typeof value === "object") {
-      const next: Record<string, unknown> = {};
-      for (const [key, item] of Object.entries(value)) next[key] = key === "sessionId" && item === nativeId ? sessionId : walk(item);
-      return next;
-    }
-    return value;
-  };
-  return walk(body) as T;
-}
-
 export async function promptPiChat(deviceId: string, sessionId: string, prompt: string, options: RequestSignalOptions = {}): Promise<void> {
   await piCodingAgentSend<{ accepted: true }>(deviceId, { operation: 'chat.prompt', sessionId, prompt }, options);
 }
@@ -1449,7 +1433,10 @@ export function isPiThinkingLevel(value: unknown): value is PiThinkingLevel {
 }
 
 export function isValidPiSessionId(value: unknown): value is string {
-  return typeof value === 'string' && value.startsWith('pis_');
+  // Pi 会话 id 就是 SDK 原生 id（ADR-0131）：字母或数字开头结尾，中间可含 . - _。
+  return typeof value === 'string'
+    && value.length > 0 && value.length <= 256
+    && /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(value);
 }
 
 export function isValidPiOperation(value: unknown): value is PiCodingAgentOperation {

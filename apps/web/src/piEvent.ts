@@ -1,4 +1,4 @@
-import type { MessageBundle, PiChatMessage, PiChatMessageError, PiContextUsage, PiToolCall } from "./api";
+import { isValidPiSessionId, type MessageBundle, type PiChatMessage, type PiChatMessageError, type PiContextUsage, type PiToolCall } from "./api";
 import { truncateText } from "./messageUtils";
 
 const MAX_PI_TOOL_COMMAND_BYTES = 4096;
@@ -35,7 +35,7 @@ export function parsePiChatReplacement(data: string): PiChatReplacement | null {
   try {
     const outer = JSON.parse(data) as { body?: unknown };
     const value = outer.body && typeof outer.body === "object" ? outer.body as Record<string, unknown> : outer as Record<string, unknown>;
-    if ((value.type !== "chat.delta" && value.type !== "chat.replaced" && value.type !== "chat.resync") || typeof value.sessionId !== "string" || !value.sessionId.startsWith("pis_") || typeof value.epoch !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(value.epoch) || !Number.isSafeInteger(value.sequence) || Number(value.sequence) < 1 || (value.status !== "busy" && value.status !== "idle") || !Array.isArray(value.messages) || value.messages.length > 1000 || (value.type === "chat.resync" && value.messages.length !== 0)) return null;
+    if ((value.type !== "chat.delta" && value.type !== "chat.replaced" && value.type !== "chat.resync") || !isValidPiSessionId(value.sessionId) || typeof value.epoch !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(value.epoch) || !Number.isSafeInteger(value.sequence) || Number(value.sequence) < 1 || (value.status !== "busy" && value.status !== "idle") || !Array.isArray(value.messages) || value.messages.length > 1000 || (value.type === "chat.resync" && value.messages.length !== 0)) return null;
     const baseMessageId = parsePiMessageID(value.baseMessageId);
     const removals = parsePiRemovals(value.removals);
     if (baseMessageId === null || removals === null) return null;

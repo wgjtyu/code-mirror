@@ -318,7 +318,7 @@ WHERE g.resource_type = ? AND g.user_id = ? AND ps.project_id = ?`, resourceType
 	return ""
 }
 
-// piSessionGrantsForProject returns the set of canonical pi_session IDs the user
+// piSessionGrantsForProject returns the set of Pi session IDs the user
 // holds a direct session grant on within the given project. Used to filter a
 // session.list response down to exactly the sessions a session-grant-only caller
 // may see.
@@ -678,7 +678,7 @@ func (s *resourceStore) beginPreliminaryDelete(ctx context.Context, rootID strin
 	if s == nil || s.db == nil {
 		return preliminary, errors.New("preliminary delete requires resource store")
 	}
-	if _, ok := validCanonicalSessionID(rootID); !ok {
+	if _, ok := validPiSessionID(rootID); !ok {
 		return preliminary, sql.ErrNoRows
 	}
 	var found string
@@ -1502,25 +1502,4 @@ func sessionDeletionNotifyUsers(ctx context.Context, tx *sql.Tx, sessionIDs []st
 		users[userID] = struct{}{}
 	}
 	return users, rows.Err()
-}
-
-// isSessionTombstoned reports whether a session has a durable tombstone
-
-// isSessionTombstoned reports whether a session has a durable tombstone
-// (ADR-0048). The caller uses this to skip stale metadata upserts that would
-// otherwise recreate a deleted Session in the Cloud-owned catalog.
-//
-// This lookup fails CLOSED on DB error: callers must not silently let stale
-// metadata recreate a tombstoned session, so we surface the error and let the
-// caller treat it as tombstoned.
-func (s *resourceStore) isSessionTombstoned(sessionID string) (bool, error) {
-	if s == nil || s.db == nil || sessionID == "" {
-		return false, nil
-	}
-	var count int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM session_deletion_tombstones WHERE session_id = ?`, sessionID).Scan(&count)
-	if err != nil {
-		return false, err
-	}
-	return count > 0, nil
 }

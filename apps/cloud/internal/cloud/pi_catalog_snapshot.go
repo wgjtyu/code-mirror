@@ -206,7 +206,7 @@ WHERE device_id = ? AND cwd = ? AND native_id = ?`,
 			insertTitle = "Pi session"
 		}
 		_ = s.upsertPiSession(&piSessionRow{
-			ID:                     PiSessionID(deviceID, ref.Cwd, ref.SessionID, s.resources.hmacSecret),
+			ID:                     ref.SessionID,
 			DeviceID:               deviceID,
 			ProjectID:              project.ID,
 			OwnerUserID:            ownerUserID,
@@ -304,7 +304,7 @@ FROM pi_sessions WHERE device_id = ? AND project_id = ?`, deviceID, project.ID)
 			}
 		}
 		cards = append(cards, protocol.SessionCatalogCard{
-			ID:               PiSessionID(deviceID, ref.Cwd, ref.SessionID, s.resources.hmacSecret),
+			ID:               ref.SessionID,
 			Title:            title,
 			Directory:        "pi-project:" + project.ID,
 			ProjectID:        project.ID,

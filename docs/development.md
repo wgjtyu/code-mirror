@@ -68,7 +68,7 @@ canonical Pi project id.
 Shared routing:
 
 - `projectId`: canonical Pi project id selected in the Web console.
-- `sessionId`: canonical Pi session id used for chat, events, and approvals.
+- `sessionId`: native Pi session id (ADR-0131) used for chat, events, and approvals.
 - `projectPath`: bounded project metadata key, not the native workspace path.
 - pending approvals: Pi approval events, scoped to a device and session.
 
@@ -152,9 +152,9 @@ Pi chat reads only literal API keys or OAuth records from the local Pi
 `auth.json`. Command-backed credentials are rejected and never executed. Model
 responses expose only bounded identifiers, display names, token limits, and a
 reasoning flag. Provider credentials, URLs, headers, costs, sampling and
-compatibility data, native session IDs, and absolute workspace paths remain
-local. The `read`, `grep`, `find`, and `ls` tools are confined to the current
-workspace. Workspace-contained `write` and `edit` operations execute through
+compatibility data and absolute workspace paths remain local. Session IDs are
+the public native Pi IDs described in ADR-0131. The `read`, `grep`, `find`, and
+`ls` tools are confined to the current workspace. Workspace-contained `write` and `edit` operations execute through
 the Agent broker; external files and every shell command require a Web Inbox
 approval. User extensions from `~/.pi/agent/extensions` are loaded with their
 normal local authority; project extensions, settings/package extension sources,

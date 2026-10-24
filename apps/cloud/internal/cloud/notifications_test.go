@@ -523,11 +523,11 @@ func openNotificationEvents(t *testing.T, baseURL string, cookie *http.Cookie) (
 }
 
 func TestBrowserCreateNotificationOptionsSuppressPiCompletionPush(t *testing.T) {
-	piCompletion := browserCreateNotificationOptions(createNotificationRequest{SourceKey: "task:pi-notify:dev_1:pis_1:epoch_1:7"}, true)
+	piCompletion := browserCreateNotificationOptions(createNotificationRequest{SourceKey: "task:pi-notify:dev_1:native_1:epoch_1:7"}, true)
 	if !piCompletion.suppressPush || piCompletion.interactionWebPush || piCompletion.lastDeviceWebPush {
 		t.Fatalf("pi completion options = %#v, want suppressPush", piCompletion)
 	}
-	interaction := browserCreateNotificationOptions(createNotificationRequest{SourceKey: "pi:dev_1:proj:pis_1:pi-approval:pia_1"}, true)
+	interaction := browserCreateNotificationOptions(createNotificationRequest{SourceKey: "pi:dev_1:proj:native_1:pi-approval:pia_1"}, true)
 	if !interaction.suppressPush {
 		t.Fatalf("interaction options = %#v, want suppressPush", interaction)
 	}

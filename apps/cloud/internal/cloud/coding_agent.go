@@ -347,7 +347,7 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 	if operation == protocol.PiOpChatPrompt {
 		// 完成通知已由 Agent 主动上报（ADR-0099），中继路径不再挂提示观察，
 		// 只记录发起用户，供完成事件反查收件人。
-		s.piPromptActors.record(deviceID, authCtx.canonicalID, user.ID)
+		s.piPromptActors.record(deviceID, authCtx.sessionID, user.ID)
 	}
 
 	requestTimeout := 30 * time.Second
@@ -651,8 +651,8 @@ func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
 		} else {
 			sessionID = dst.(*piSessionActionRequest).SessionID
 		}
-		if !isPiSessionID(sessionID) || sessionID != strings.TrimSpace(sessionID) {
-			return "", nil, errors.New("sessionId must be canonical")
+		if !protocol.ValidPiSessionID(sessionID) {
+			return "", nil, errors.New("sessionId is invalid")
 		}
 	}
 	return operation, json.RawMessage(body), nil
@@ -821,7 +821,7 @@ type piAuthContext struct {
 	projectID       string
 	projectPath     string
 	nativeID        string
-	canonicalID     string
+	sessionID       string
 	deviceOwner     string
 	projectViewer   bool
 	grantedSessions map[string]bool
@@ -942,7 +942,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			return ctx, err
 		}
 		sessionID := strings.TrimSpace(req.SessionID)
-		if sessionID == "" || !strings.HasPrefix(sessionID, protocol.PiSessionIDPrefix) {
+		if !protocol.ValidPiSessionID(sessionID) {
 			return ctx, piForbidden("sessionId is required")
 		}
 		meta, err := s.piSessionByID(sessionID)
@@ -965,7 +965,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 		ctx.nativeID = meta.NativeID
 		ctx.projectID = meta.ProjectID
 		ctx.projectPath = meta.Cwd
-		ctx.canonicalID = meta.ID
+		ctx.sessionID = meta.ID
 		return ctx, nil
 	default:
 		return ctx, piForbidden("unknown operation")
@@ -1091,13 +1091,13 @@ func (s *Server) respondCodingAgent(w *codedAgentResponseWriter, operation strin
 	case protocol.PiOpModelSet:
 		return respondPiModelSet(w, response.Body, authCtx.providerID, authCtx.modelID, authCtx.thinkingLevel)
 	case protocol.PiOpApprovalList:
-		return respondPiApprovalList(w, response.Body, authCtx.nativeID, authCtx.canonicalID)
+		return respondPiApprovalList(w, response.Body, authCtx.nativeID, authCtx.sessionID)
 	case protocol.PiOpApprovalRespond:
 		return respondPiApprovalRespond(w, response.Body, authCtx.approvalID)
 	case protocol.PiOpApprovalClear:
 		return respondPiApprovalClear(w, response.Body)
 	case protocol.PiOpApprovalHistory:
-		return respondPiApprovalHistory(w, response.Body, authCtx.nativeID, authCtx.canonicalID)
+		return respondPiApprovalHistory(w, response.Body, authCtx.nativeID, authCtx.sessionID)
 	default:
 		return piInternalServerError("unknown operation")
 	}
@@ -1205,27 +1205,27 @@ func respondPiModelSet(w http.ResponseWriter, body json.RawMessage, providerID, 
 	return nil
 }
 
-func respondPiApprovalList(w http.ResponseWriter, body json.RawMessage, nativeID, canonicalID string) error {
+func respondPiApprovalList(w http.ResponseWriter, body json.RawMessage, nativeID, sessionID string) error {
 	var result protocol.PiApprovalListResult
 	if err := decodeSidecarResponse(&result, body); err != nil || result.Validate(nativeID) != nil {
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid approval.list response")
 		return nil
 	}
 	for i := range result.Approvals {
-		result.Approvals[i].SessionID = canonicalID
+		result.Approvals[i].SessionID = sessionID
 	}
 	writeJSON(w, http.StatusOK, result)
 	return nil
 }
 
-func respondPiApprovalHistory(w http.ResponseWriter, body json.RawMessage, nativeID, canonicalID string) error {
+func respondPiApprovalHistory(w http.ResponseWriter, body json.RawMessage, nativeID, sessionID string) error {
 	var result protocol.PiApprovalHistoryResult
 	if err := decodeSidecarResponse(&result, body); err != nil || result.Validate(nativeID) != nil {
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid approval.history response")
 		return nil
 	}
 	for i := range result.Items {
-		result.Items[i].SessionID = canonicalID
+		result.Items[i].SessionID = sessionID
 	}
 	writeJSON(w, http.StatusOK, result)
 	return nil
@@ -1315,7 +1315,7 @@ func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user
 		// the same cwd) so a malicious sidecar cannot force pointless
 		// upserts.
 		if _, dup := seen[resolvedID]; dup {
-			writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "duplicate canonical project id")
+			writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "duplicate project id")
 			return nil
 		}
 		seen[resolvedID] = struct{}{}
@@ -1404,13 +1404,13 @@ func (s *Server) respondSessionList(w http.ResponseWriter, deviceID string, user
 	metas := make([]*piSessionRow, 0, len(results.Sessions))
 	seenIDs := make(map[string]struct{}, len(results.Sessions))
 	for _, sc := range results.Sessions {
-		meta := s.canonicalizePiSessionFromSidecar(deviceID, authCtx, sc)
+		meta := s.piSessionFromSidecar(deviceID, authCtx, sc)
 		if meta == nil {
 			writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "sidecar returned invalid session")
 			return nil
 		}
 		if _, dup := seenIDs[meta.ID]; dup {
-			writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "duplicate canonical session id")
+			writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "duplicate session id")
 			return nil
 		}
 		seenIDs[meta.ID] = struct{}{}
@@ -1480,7 +1480,7 @@ func (s *Server) respondSessionCreate(w http.ResponseWriter, deviceID string, us
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid session.create response")
 		return nil
 	}
-	meta := s.canonicalizePiSessionFromSidecar(deviceID, authCtx, result.Session)
+	meta := s.piSessionFromSidecar(deviceID, authCtx, result.Session)
 	if meta == nil {
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "sidecar returned invalid session")
 		return nil
@@ -1541,7 +1541,7 @@ func (s *Server) respondSessionGet(w http.ResponseWriter, deviceID string, user 
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "sidecar returned empty native id")
 		return nil
 	}
-	meta := s.canonicalizePiSessionFromSidecar(deviceID, authCtx, result.Session)
+	meta := s.piSessionFromSidecar(deviceID, authCtx, result.Session)
 	if meta == nil {
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "sidecar returned invalid session")
 		return nil
@@ -1574,7 +1574,7 @@ func (s *Server) respondSessionClose(w http.ResponseWriter, deviceID string, use
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "close returned unexpected native id")
 		return nil
 	}
-	if authCtx.canonicalID == "" {
+	if authCtx.sessionID == "" {
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "close session not found")
 		return nil
 	}
@@ -1582,7 +1582,7 @@ func (s *Server) respondSessionClose(w http.ResponseWriter, deviceID string, use
 	// session is inactive either way. Only a query failure is fatal.
 	res, err := s.resources.db.Exec(
 		"UPDATE pi_sessions SET active = 0, seen_at = ? WHERE id = ? AND active = 1",
-		time.Now().UTC().Format(time.RFC3339Nano), authCtx.canonicalID)
+		time.Now().UTC().Format(time.RFC3339Nano), authCtx.sessionID)
 	if err != nil {
 		zap.L().Error("failed to mark pi session inactive", zap.Error(err))
 		return piInternalServerError("could not update session")
@@ -1591,7 +1591,7 @@ func (s *Server) respondSessionClose(w http.ResponseWriter, deviceID string, use
 		zap.L().Error("failed to read pi session update rows", zap.Error(err))
 		return piInternalServerError("could not update session")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sessionId": authCtx.canonicalID})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sessionId": authCtx.sessionID})
 	return nil
 }
 
@@ -1618,7 +1618,7 @@ FROM pi_sessions WHERE id = ?`, id).Scan(
 	return &row, nil
 }
 
-func (s *Server) canonicalizePiSessionFromSidecar(deviceID string, authCtx piAuthContext, sc protocol.PiSession) *piSessionRow {
+func (s *Server) piSessionFromSidecar(deviceID string, authCtx piAuthContext, sc protocol.PiSession) *piSessionRow {
 	if err := sc.Validate(); err != nil {
 		return nil
 	}
@@ -1631,7 +1631,6 @@ func (s *Server) canonicalizePiSessionFromSidecar(deviceID string, authCtx piAut
 	if projectID == "" {
 		return nil
 	}
-	canonicalID := PiSessionID(deviceID, cwd, nativeID, s.resources.hmacSecret)
 	title := sc.Title
 	if title == "" {
 		title = "Pi session"
@@ -1646,7 +1645,7 @@ func (s *Server) canonicalizePiSessionFromSidecar(deviceID string, authCtx piAut
 		modifiedAt = now
 	}
 	return &piSessionRow{
-		ID:                     canonicalID,
+		ID:                     nativeID,
 		DeviceID:               deviceID,
 		ProjectID:              projectID,
 		NativeID:               nativeID,
@@ -1686,6 +1685,11 @@ func (s *Server) upsertPiSessionBatch(metas []*piSessionRow) error {
 		if strings.TrimSpace(meta.ProjectID) == "" {
 			return errors.New("pi session project id is required")
 		}
+		// Pi 会话的公开 id 就是 SDK 原生 id（ADR-0131）。两者偏离会让
+		// 后续按 id 的授权和幂等更新落到错误的作用域。
+		if meta.ID != meta.NativeID {
+			return errors.New("pi session id must equal native id")
+		}
 	}
 	tx, err := s.resources.db.Begin()
 	if err != nil {
@@ -1693,16 +1697,21 @@ func (s *Server) upsertPiSessionBatch(metas []*piSessionRow) error {
 	}
 	defer tx.Rollback()
 	for _, meta := range metas {
-		if err := piSessionUpsertTx(context.Background(), tx, meta); err != nil {
+		if err := piSessionUpsertTx(context.Background(), tx, meta, legacyPiSessionID(meta.DeviceID, meta.Cwd, meta.NativeID, s.resources.hmacSecret)); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-func piSessionUpsertTx(ctx context.Context, tx *sql.Tx, meta *piSessionRow) error {
+func piSessionUpsertTx(ctx context.Context, tx *sql.Tx, meta *piSessionRow, legacyID string) error {
+	if meta.ID != meta.NativeID {
+		return errors.New("pi session id must equal native id")
+	}
 	var tombstoned int
-	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM session_deletion_tombstones WHERE session_id = ?`, meta.ID).Scan(&tombstoned); err == nil {
+	// 迁移前写入的删除墓碑存的是旧的 pis_ 规范 id。重新发现同一原生会话
+	// 时必须继续被墓碑拦住，否则已删除的会话会被目录扫描复活。
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM session_deletion_tombstones WHERE session_id = ? OR session_id = ?`, meta.ID, legacyID).Scan(&tombstoned); err == nil {
 		return nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -1755,7 +1764,7 @@ func piSessionReconcileActiveTx(ctx context.Context, tx *sql.Tx, deviceID, proje
 
 // upsertAndReconcilePiSessions upserts listed sessions and reconciles active
 // state in a single transaction. Any previously active row for the same
-// device+project absent from the returned canonical ID set is marked inactive.
+// device+project absent from the returned session ID set is marked inactive.
 func (s *Server) upsertAndReconcilePiSessions(deviceID string, authCtx piAuthContext, metas []*piSessionRow) error {
 	return s.upsertAndReconcilePiSessionsContext(context.Background(), deviceID, authCtx, metas)
 }
@@ -1784,7 +1793,7 @@ func (s *Server) upsertAndReconcilePiSessionsContext(ctx context.Context, device
 		}
 	}
 	for _, meta := range metas {
-		if err := piSessionUpsertTx(ctx, tx, meta); err != nil {
+		if err := piSessionUpsertTx(ctx, tx, meta, legacyPiSessionID(meta.DeviceID, meta.Cwd, meta.NativeID, s.resources.hmacSecret)); err != nil {
 			return err
 		}
 	}
@@ -1885,7 +1894,10 @@ func collapseUnderscores(value string) string {
 	return value
 }
 
-func PiSessionID(deviceID string, cwd string, nativeID string, hmacSecret string) string {
+// legacyPiSessionID reproduces the retired ADR-0052 opaque session id. It is
+// never exposed: it only matches deletion tombstones written before the
+// migration to native Pi session ids (ADR-0131).
+func legacyPiSessionID(deviceID string, cwd string, nativeID string, hmacSecret string) string {
 	mac := hmac.New(sha256.New, []byte(hmacSecret))
 	mac.Write([]byte(deviceID + "\x00" + cwd + "\x00" + nativeID))
 	sum := mac.Sum(nil)

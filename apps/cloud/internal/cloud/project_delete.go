@@ -217,7 +217,7 @@ func (s *Server) deleteProject(ctx context.Context, user User, projectID string)
 			return result, errors.New("agent is offline")
 		}
 		for _, rootID := range roots {
-			if _, ok := validCanonicalSessionID(rootID); !ok {
+			if _, ok := validPiSessionID(rootID); !ok {
 				continue
 			}
 			rootSession := sessionResource{
@@ -235,7 +235,7 @@ func (s *Server) deleteProject(ctx context.Context, user User, projectID string)
 				return result, errSessionBusy
 			}
 			for _, id := range ids {
-				if _, valid := validCanonicalSessionID(id); valid {
+				if _, valid := validPiSessionID(id); valid {
 					confirmed[id] = struct{}{}
 				}
 			}

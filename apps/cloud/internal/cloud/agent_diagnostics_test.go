@@ -99,7 +99,7 @@ func TestAgentSensitiveToolDiagnosticUsesCanonicalSessionID(t *testing.T) {
 	}
 	writeAgentDiagnosticRaw(t, conn, body)
 	fields := waitForObservedMessage(t, logs, "agent sensitive diagnostic", 1)[0].ContextMap()
-	if fields["sessionID"] != PiSessionID(device.ID, "/work/project", "native_1", server.resources.hmacSecret) {
+	if fields["sessionID"] != "native_1" {
 		t.Fatalf("canonical session ID = %v", fields["sessionID"])
 	}
 	if fields["sensitive"] != true || fields["input"] != `{"command":"make test"}` || fields["output"] != "compiler output" || fields["errorDetail"] != "exit status 1" {

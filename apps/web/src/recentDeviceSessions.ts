@@ -71,20 +71,8 @@ function mergedSessionResources(
   for (const session of resources) {
     if (session.deviceId !== deviceId) continue;
     if (session.parentID || session.parentId || session.parent_id) continue;
-    const hasKnownEmptyParent = (["parentID", "parentId", "parent_id"] as const).some(
-      (key) => key in session && session[key] === "",
-    );
-    // Pi catalog sessions do not include parent metadata; they are root sessions
-    // unless the catalog explicitly marks them otherwise.
-    if (
-      session.parentState !== "root" &&
-      !hasKnownEmptyParent &&
-      !session.id.startsWith("pis_")
-    ) continue;
-    if (
-      session.parentState === "child" ||
-      (session.parentState === "unknown" && !session.id.startsWith("pis_"))
-    ) continue;
+    // Pi 是唯一后端：目录会话没有父会话，未标注状态的账户提示也按根会话处理。
+    if (session.parentState === "child") continue;
     const project = session.projectId
       ? projectResources.find(
           (item) => item.id === session.projectId && item.deviceId === deviceId,
@@ -96,7 +84,6 @@ function mergedSessionResources(
   for (const session of union) {
     if (session.deviceId !== deviceId) continue;
     const existing = byKey.get(`${deviceId}:${session.id}`);
-    if (!existing && !session.id.startsWith("pis_")) continue;
     const project = existing
       ? projectResources.find(
           (item) => item.id === existing.projectId && item.deviceId === deviceId,

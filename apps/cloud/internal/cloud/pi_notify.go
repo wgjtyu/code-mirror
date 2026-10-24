@@ -211,7 +211,7 @@ func (s *Server) handlePiNotifyCompleted(deviceID string, event protocol.PiNotif
 	if s.resources == nil {
 		return
 	}
-	canonicalID := PiSessionID(deviceID, event.Cwd, event.NativeSessionID, s.resources.hmacSecret)
+	sessionID := event.NativeSessionID
 	userID := ""
 	if event.ActorLeaseID != "" {
 		if owner, ownerDevice, ok := s.directLeases.userOf(event.ActorLeaseID); ok && ownerDevice == deviceID {
@@ -219,7 +219,7 @@ func (s *Server) handlePiNotifyCompleted(deviceID string, event protocol.PiNotif
 		}
 	}
 	if userID == "" {
-		userID = s.piPromptActors.lookup(deviceID, canonicalID)
+		userID = s.piPromptActors.lookup(deviceID, sessionID)
 	}
 	if userID == "" {
 		// 终端发起的运行没有发起者，不产生完成通知。
@@ -232,12 +232,15 @@ func (s *Server) handlePiNotifyCompleted(deviceID string, event protocol.PiNotif
 	// 在场只抑制推送，不抑制历史（ADR-0109）。Web 端通过直连事件自行提示，
 	// 这里仍写行，保证其他客户端与稍后打开的通知中心能看到记录。
 	present := s.pushSuppressed(userID, deviceID, event.LiveLeaseIDs)
-	meta, _ := s.piSessionByID(canonicalID)
+	meta, _ := s.piSessionByID(sessionID)
+	if meta != nil && meta.DeviceID != deviceID {
+		meta = nil
+	}
 	projectPath := ""
 	if meta != nil && meta.ProjectID != "" {
 		projectPath = "pi-project:" + meta.ProjectID
 	}
-	sourceKey := fmt.Sprintf("task:pi-notify:%s:%s:%s:%d", deviceID, canonicalID, event.Epoch, event.Sequence)
+	sourceKey := fmt.Sprintf("task:pi-notify:%s:%s:%s:%d", deviceID, sessionID, event.Epoch, event.Sequence)
 	options := createNotificationOptions{lastDeviceWebPush: true}
 	if present {
 		options = createNotificationOptions{suppressPush: true}
@@ -245,9 +248,9 @@ func (s *Server) handlePiNotifyCompleted(deviceID string, event protocol.PiNotif
 	_, created, _, err := s.notifications.create(userID, createNotificationRequest{
 		SourceKey: sourceKey,
 		Kind:      "success",
-		Title:     piNotifyCompletedTitle(meta, event.Cwd, canonicalID),
+		Title:     piNotifyCompletedTitle(meta, event.Cwd, sessionID),
 		Color:     "green",
-		Target:    &notificationTarget{DeviceID: deviceID, ProjectPath: projectPath, SessionID: canonicalID},
+		Target:    &notificationTarget{DeviceID: deviceID, ProjectPath: projectPath, SessionID: sessionID},
 	}, options)
 	if err != nil {
 		zap.L().Warn("pi notify completion failed", zap.String("userID", userID), zap.Error(err))
@@ -270,9 +273,9 @@ func (s *Server) handlePiNotifyApproval(deviceID string, event protocol.PiNotify
 	if s.resources == nil || s.pushDB == nil {
 		return
 	}
-	canonicalID := PiSessionID(deviceID, event.Cwd, event.NativeSessionID, s.resources.hmacSecret)
-	meta, err := s.piSessionByID(canonicalID)
-	if err != nil || meta == nil {
+	sessionID := event.NativeSessionID
+	meta, err := s.piSessionByID(sessionID)
+	if err != nil || meta == nil || meta.DeviceID != deviceID {
 		// 未知会话不做通知：与中继路径的访问校验失败即丢弃保持一致。
 		return
 	}
@@ -454,9 +457,9 @@ func (s *Server) userByID(userID string) (User, bool) {
 
 // piNotifyCompletedTitle 组装完成通知标题，与观察路径的格式一致
 // （项目名 · 会话名 + 完成后缀）。
-func piNotifyCompletedTitle(meta *piSessionRow, cwd, canonicalID string) string {
+func piNotifyCompletedTitle(meta *piSessionRow, cwd, sessionID string) string {
 	projectLabel := boundedTitleField(projectBasename(cwd), idleProjectLabelMaxBytes)
-	sessionLabel := boundedTitleField("Session "+shortSessionIDJS(canonicalID), idleSessionLabelMaxBytes)
+	sessionLabel := boundedTitleField("Session "+shortSessionIDJS(sessionID), idleSessionLabelMaxBytes)
 	if meta != nil && meta.Title != "" {
 		sessionLabel = boundedTitleField(meta.Title, idleSessionLabelMaxBytes)
 	}

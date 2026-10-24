@@ -9,7 +9,7 @@ const options = {
     projectId: "pip_1",
     directory: "pi-project:pip_1",
     deviceOnline: true,
-    selectedSessionId: "pis_1",
+    selectedSessionId: "native_1",
     revalidateSessions: vi.fn((_directory: string, _requestOptions?: { onBusy?: () => void }) => Promise.resolve()),
 };
 
@@ -38,7 +38,7 @@ describe("usePiProjectSessionActivity", () => {
         expect(options.revalidateSessions).toHaveBeenCalledTimes(1);
         expect(options.revalidateSessions).toHaveBeenCalledWith("pi-project:pip_1", expect.objectContaining({
             deviceId: "dev_1",
-            preserveSessionId: "pis_1",
+            preserveSessionId: "native_1",
             signal: expect.any(AbortSignal),
             throwOnError: true,
         }));
@@ -51,13 +51,13 @@ describe("usePiProjectSessionActivity", () => {
         renderHook(() => usePiProjectSessionActivity(options));
 
         act(() => publishPiSessionActivity({
-            userId: "user_1", deviceId: "dev_1", projectId: "pip_1", sessionId: "pis_1", status: "idle",
+            userId: "user_1", deviceId: "dev_1", projectId: "pip_1", sessionId: "native_1", status: "idle",
         }));
         await act(() => vi.advanceTimersByTimeAsync(0));
         expect(options.revalidateSessions).toHaveBeenCalledTimes(1);
 
         act(() => publishPiSessionActivity({
-            userId: "user_1", deviceId: "dev_1", projectId: "pip_1", sessionId: "pis_1", status: "busy",
+            userId: "user_1", deviceId: "dev_1", projectId: "pip_1", sessionId: "native_1", status: "busy",
         }));
         await act(async () => {
             resolve();

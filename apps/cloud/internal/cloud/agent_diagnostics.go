@@ -168,10 +168,11 @@ func (s *Server) logAgentDiagnostic(deviceID string, agentVersion, agentPlatform
 		fields = append(fields, zap.Int("stderrLines", *diagnostic.StderrLines))
 	}
 	if diagnostic.Event == protocol.AgentDiagnosticEventPiTool {
-		// 原生会话 ID 和本地路径只用于生成可检索的稳定会话 ID，不单独写入 Cloud 日志。
+		// Pi 会话 id 就是原生 SDK id（ADR-0131）；日志只记录该 id、工具和输入，
+		// 不单独写入 cwd。
 		fields = append(fields,
 			zap.Bool("sensitive", true),
-			zap.String("sessionID", PiSessionID(deviceID, *diagnostic.CWD, *diagnostic.NativeSessionID, s.resources.hmacSecret)),
+			zap.String("sessionID", *diagnostic.NativeSessionID),
 			zap.String("tool", *diagnostic.Tool),
 			zap.String("input", *diagnostic.Input),
 		)

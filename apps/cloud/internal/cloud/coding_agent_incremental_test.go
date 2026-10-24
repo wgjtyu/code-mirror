@@ -14,7 +14,7 @@ import (
 
 func TestDecodePiPublicRequestAcceptsChatHistoryAnchor(t *testing.T) {
 	const (
-		sessionID = "pis_y9zWZcih9zcw6pfqFK9jc7sqmsZ53aNI"
+		sessionID = "native_y9zWZcih9zcw6pfqFK9jc7sqmsZ53aNI"
 		anchor    = "pim_5dcNSsx-OJRyNpENsgNG30zfJ-aKGyFa"
 		path      = "/api/devices/dev_1/coding-agent"
 	)
@@ -50,7 +50,7 @@ func TestDecodePiPublicRequestAcceptsChatHistoryAnchor(t *testing.T) {
 
 func TestDecodePiPublicRequestRejectsChatHistoryAnchorViolations(t *testing.T) {
 	const (
-		sessionID = "pis_y9zWZcih9zcw6pfqFK9jc7sqmsZ53aNI"
+		sessionID = "native_y9zWZcih9zcw6pfqFK9jc7sqmsZ53aNI"
 		anchor    = "pim_5dcNSsx-OJRyNpENsgNG30zfJ-aKGyFa"
 		path      = "/api/devices/dev_1/coding-agent"
 	)
@@ -80,7 +80,7 @@ func TestAuthorizeAndResolveAcceptsChatHistoryAnchor(t *testing.T) {
 	)
 	projectID := server.resources.projectMetadataID(dev.ID, projectDir)
 	now := time.Now().UTC()
-	sessionID := PiSessionID(dev.ID, projectDir, nativeID, server.resources.hmacSecret)
+	sessionID := nativeID
 	row := &piSessionRow{
 		ID: sessionID, DeviceID: dev.ID, ProjectID: projectID,
 		OwnerUserID: server.devices.ownerUserID(dev.ID), NativeID: nativeID,
@@ -107,8 +107,8 @@ func TestBuildAgentCommandChatHistoryAnchor(t *testing.T) {
 		body string
 		want string
 	}{
-		"legacy": {body: `{"operation":"chat.history","sessionId":"pis_x"}`},
-		"anchor": {body: `{"operation":"chat.history","sessionId":"pis_x","afterMessageId":"pim_abc"}`, want: "pim_abc"},
+		"legacy": {body: `{"operation":"chat.history","sessionId":"native_x"}`},
+		"anchor": {body: `{"operation":"chat.history","sessionId":"native_x","afterMessageId":"pim_abc"}`, want: "pim_abc"},
 		"empty":  {body: ``},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -134,28 +134,28 @@ func TestBuildAgentCommandChatHistoryAnchor(t *testing.T) {
 }
 
 func TestPiEventBaselineFromRequest(t *testing.T) {
-	meta := &piSessionRow{ID: "pis_1", NativeID: "native_1", Cwd: "/work/proj"}
-	request := httptest.NewRequest(http.MethodGet, "/?sessionId=pis_1&baselineSessionId=pis_1&baselineMessageId=pim_abc", nil)
+	meta := &piSessionRow{ID: "native_1", NativeID: "native_1", Cwd: "/work/proj"}
+	request := httptest.NewRequest(http.MethodGet, "/?sessionId=native_1&baselineSessionId=native_1&baselineMessageId=pim_abc", nil)
 	baseline, err := piEventBaselineFromRequest(request, meta)
 	if err != nil || baseline.SessionID != "native_1" || baseline.Cwd != "/work/proj" || baseline.MessageID != "pim_abc" {
 		t.Fatalf("baseline = %+v err=%v", baseline, err)
 	}
-	request = httptest.NewRequest(http.MethodGet, "/?sessionId=pis_1&baselineSessionId=pis_2&baselineMessageId=pim_abc", nil)
+	request = httptest.NewRequest(http.MethodGet, "/?sessionId=native_1&baselineSessionId=native_2&baselineMessageId=pim_abc", nil)
 	if _, err := piEventBaselineFromRequest(request, meta); err == nil {
 		t.Fatal("mismatched baseline session accepted")
 	}
-	request = httptest.NewRequest(http.MethodGet, "/?sessionId=pis_1&baselineMessageId=bad%20id", nil)
+	request = httptest.NewRequest(http.MethodGet, "/?sessionId=native_1&baselineMessageId=bad%20id", nil)
 	if _, err := piEventBaselineFromRequest(request, meta); err == nil {
 		t.Fatal("invalid baseline message accepted")
 	}
 }
 
 func TestSinglePiEventSessionIDAllowsBaseline(t *testing.T) {
-	request := httptest.NewRequest(http.MethodGet, "/?sessionId=pis_1&baselineSessionId=pis_1&baselineMessageId=pim_abc", nil)
-	if sessionID, ok := singlePiEventSessionID(request); !ok || sessionID != "pis_1" {
+	request := httptest.NewRequest(http.MethodGet, "/?sessionId=native_1&baselineSessionId=native_1&baselineMessageId=pim_abc", nil)
+	if sessionID, ok := singlePiEventSessionID(request); !ok || sessionID != "native_1" {
 		t.Fatalf("baseline query rejected: %q %t", sessionID, ok)
 	}
-	request = httptest.NewRequest(http.MethodGet, "/?sessionId=pis_1&extra=1", nil)
+	request = httptest.NewRequest(http.MethodGet, "/?sessionId=native_1&extra=1", nil)
 	if _, ok := singlePiEventSessionID(request); ok {
 		t.Fatal("unexpected query key accepted")
 	}

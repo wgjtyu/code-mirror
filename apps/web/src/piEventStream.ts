@@ -10,15 +10,15 @@ import { useWebStore } from "./store";
 // onOpen 表示来源（重新）就绪、需要重置游标并刷新快照；onChat/onApproval
 // 携带与中继 SSE 相同的 {body: ...} 载荷。
 //
-// 直连事件的 sessionId 是原生值，必须先用路由表翻译成公开的 pis_ id，
-// 再交给调用方解析。
+// Pi 会话 id 就是原生 SDK id（ADR-0131），直连事件只需确认它属于当前订阅
+// 的会话，再交给调用方解析。
 
 export type PiSessionEventHandlers = {
   /** 来源就绪或切换完成：调用方必须重置游标并刷新快照。 */
   onOpen: () => void;
-  /** 形如 {"body": PiChatEvent} 的 JSON 字符串，sessionId 已翻译为公开 id。 */
+  /** 形如 {"body": PiChatEvent} 的 JSON 字符串。 */
   onChat: (data: string) => void;
-  /** 形如 {"body": PiApprovalEvent} 的 JSON 字符串，sessionId 已翻译为公开 id。 */
+  /** 形如 {"body": PiApprovalEvent} 的 JSON 字符串。 */
   onApproval: (data: string) => void;
   /** 事件流中断。调用方应进入重连状态；来源恢复后会再次触发 onOpen。 */
   onError: () => void;
@@ -29,22 +29,6 @@ type PiDirectFrame = {
   projectPath?: unknown;
   body?: unknown;
 };
-
-// canonicalPiSessionId 用设备 id、原生会话 id 和可选 cwd 反查公开会话 id。
-// 路由表命中多条时返回 null：宁可继续走中继，也不能把事件投给错误的会话。
-export function canonicalPiSessionId(deviceId: string, nativeId: string, cwd: string): string | null {
-  if (!deviceId || !nativeId) return null;
-  const table = useWebStore.getState().piRoutingBySessionKey;
-  let match: string | null = null;
-  for (const [key, entry] of Object.entries(table)) {
-    if (!key.startsWith(`${deviceId}:`)) continue;
-    if (entry.nativeId !== nativeId) continue;
-    if (cwd && entry.directory !== cwd) continue;
-    if (match) return null;
-    match = key.slice(deviceId.length + 1);
-  }
-  return match;
-}
 
 type PiDirectTranslated = { event: "pi" | "pi-approval"; data: string } | { reset: true };
 
@@ -70,49 +54,34 @@ function parsePiDirectFrame(raw: string): { event: "pi" | "pi-approval"; body: R
   };
 }
 
-// translatePiFrame 把已解析的帧重建为公开载荷。canonicalId 由调用方决定。
-function translatePiFrame(event: "pi" | "pi-approval", body: Record<string, unknown>, canonicalId: string): PiDirectTranslated {
+// translatePiFrame 把已解析的帧重建为中继形状：去掉 cwd，保留会话 id。
+function translatePiFrame(event: "pi" | "pi-approval", body: Record<string, unknown>, sessionId: string): PiDirectTranslated {
   if (event === "pi") {
     // 中继会把事件体里的 cwd 清空；直连保持同样的公开形状。
     const { cwd: _cwd, ...rest } = body;
-    return { event: "pi", data: JSON.stringify({ body: { ...rest, sessionId: canonicalId } }) };
+    return { event: "pi", data: JSON.stringify({ body: { ...rest, sessionId } }) };
   }
   // 审批事件的字段是精确集合：重建时不能带 cwd 等额外键。
   const approvals = Array.isArray(body.approvals)
     ? body.approvals.map((approval) => {
         if (!approval || typeof approval !== "object" || Array.isArray(approval)) return approval;
-        return { ...(approval as Record<string, unknown>), sessionId: canonicalId };
+        return { ...(approval as Record<string, unknown>), sessionId };
       })
     : body.approvals;
   return {
     event: "pi-approval",
     data: JSON.stringify({
-      body: { type: body.type, sessionId: canonicalId, epoch: body.epoch, sequence: body.sequence, approvals },
+      body: { type: body.type, sessionId, epoch: body.epoch, sequence: body.sequence, approvals },
     }),
   };
 }
 
-// translatePiDirectEvent 把一条直连原始帧翻译成与中继相同的载荷。
-// 返回 {reset} 表示 Pi runtime 重启；返回 null 表示该帧与当前会话无关。
-export function translatePiDirectEvent(deviceId: string, raw: string): PiDirectTranslated | null {
-  const frame = parsePiDirectFrame(raw);
-  if (!frame) return null;
-  if ("reset" in frame) return { reset: true };
-  const canonicalId = canonicalPiSessionId(deviceId, frame.nativeId, frame.cwd);
-  if (!canonicalId) return null;
-  return translatePiFrame(frame.event, frame.body, canonicalId);
-}
-
-// translatePiDirectEventForSession 是订阅范围的兜底翻译。直连帧的 projectPath 与
-// 路由表目录可能只是字符串不同（软链接、尾斜杠、外部轮询写入的 cwd），路由表也可
-// 能为同一原生会话保留多条记录；这两种情况都会让 canonicalPiSessionId 返回 null。
-// 订阅本身已经限定设备与会话，因此只要原生会话 id 命中订阅路由就投递，避免把本
-// 会话的正文静默丢弃。其他会话的帧仍然返回 null。
-export function translatePiDirectEventForSession(deviceId: string, sessionId: string, raw: string): PiDirectTranslated | null {
+// translatePiDirectEventForSession 把一条直连原始帧翻译成中继载荷。设备级直连
+// 订阅会收到所有会话的帧，因此只投递 sessionId 等于当前订阅的帧。
+export function translatePiDirectEventForSession(sessionId: string, raw: string): PiDirectTranslated | null {
   const frame = parsePiDirectFrame(raw);
   if (!frame || "reset" in frame) return null;
-  const routing = useWebStore.getState().piRoutingBySessionKey[`${deviceId}:${sessionId}`];
-  if (!routing || routing.nativeId !== frame.nativeId) return null;
+  if (frame.nativeId !== sessionId) return null;
   return translatePiFrame(frame.event, frame.body, sessionId);
 }
 
@@ -161,14 +130,12 @@ export function subscribePiSessionEvents(
     } catch {
       // 无法解析的帧也按丢弃记录。
     }
-    const routing = useWebStore.getState().piRoutingBySessionKey[`${deviceId}:${sessionId}`];
     void logFrontend("warn", "frontend pi direct frame dropped", {
       deviceId,
       sessionId,
       nativeId,
-      routingNativeId: routing?.nativeId || "",
-      nativeMatches: Boolean(routing && nativeId === routing.nativeId),
-      cwdMatches: Boolean(routing && cwd === routing.directory),
+      cwd,
+      sessionMatches: nativeId === sessionId,
     });
   };
 
@@ -202,7 +169,6 @@ export function subscribePiSessionEvents(
 
   const maybeTakeOver = () => {
     if (closed || !directOpen || source === "direct") return false;
-    if (!useWebStore.getState().piRoutingBySessionKey[`${deviceId}:${sessionId}`]) return false;
     source = "direct";
     closeRelay();
     logSource("direct", "took_over");
@@ -221,9 +187,8 @@ export function subscribePiSessionEvents(
       },
       onEvent: (data) => {
         if (closed) return;
-        // 先按路由表严格反查；反查失败时用订阅范围兜底，避免关闭中继后正文断流。
-        const translated = translatePiDirectEvent(deviceId, data)
-          ?? translatePiDirectEventForSession(deviceId, sessionId, data);
+        // 设备级直连流包含其他会话的帧；只投递当前订阅的会话。
+        const translated = translatePiDirectEventForSession(sessionId, data);
         if (!translated) {
           logDirectDrop(data);
           return;

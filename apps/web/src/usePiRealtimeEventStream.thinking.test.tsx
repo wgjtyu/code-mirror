@@ -23,7 +23,7 @@ import { usePiRealtimeEventStream } from "./usePiRealtimeEventStream";
 
 const user = "user-a";
 const device = "dev_1";
-const session = "pis_1";
+const session = "native_1";
 const epoch = "abcdefghijklmnop";
 const at = "2026-01-01T00:00:00Z";
 const deviceRecord = { id: device, name: "Pi", backendKind: "pi" as const, revoked: false, online: true, createdAt: "" };

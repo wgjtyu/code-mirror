@@ -18,7 +18,7 @@ describe("recent device sessions", () => {
     expect(recentSessionCandidates("dev_1", [session("boundary", { lastActivityTime: now - 30 * 24 * 60 * 60 * 1000 })], now, projects)).toHaveLength(1);
   });
 
-  it("recognizes all parent aliases and excludes explicit children or unknown parents", () => {
+  it("excludes parent aliases and explicit children but keeps unknown roots", () => {
     const result = recentSessionCandidates("dev_1", [
       session("parentID", { parentID: "root" }),
       session("parentId", { parentId: "root" }),
@@ -27,28 +27,28 @@ describe("recent device sessions", () => {
       session("unknown", { parentState: "unknown" }),
       session("legacy-root"),
     ], now, projects);
-    expect(result.map(({ id }) => id)).toEqual(["legacy-root"]);
+    expect(result.map(({ id }) => id)).toEqual(["legacy-root", "unknown"]);
   });
 
-  it("fails closed for sessions with no parent metadata", () => {
+  it("treats sessions with no parent metadata as root sessions", () => {
     const missingParent = { ...session("missing") };
     delete missingParent.parentState;
-    expect(recentSessionCandidates("dev_1", [missingParent], now, projects)).toEqual([]);
-    expect(recentSessionCandidates("dev_1", [{ ...missingParent, id: "pis_root" }], now, projects).map(({ id }) => id)).toEqual(["pis_root"]);
-    expect(recentSessionCandidates("dev_1", [{ ...missingParent, id: "pis_unknown", parentState: "unknown" }], now, projects).map(({ id }) => id)).toEqual(["pis_unknown"]);
+    expect(recentSessionCandidates("dev_1", [missingParent], now, projects).map(({ id }) => id)).toEqual(["missing"]);
+    expect(recentSessionCandidates("dev_1", [{ ...missingParent, id: "native_root" }], now, projects).map(({ id }) => id)).toEqual(["native_root"]);
+    expect(recentSessionCandidates("dev_1", [{ ...missingParent, id: "native_unknown", parentState: "unknown" }], now, projects).map(({ id }) => id)).toEqual(["native_unknown"]);
     expect(recentSessionCandidates("dev_1", [session("root", { parentID: "" })], now, projects).map(({ id }) => id)).toEqual(["root"]);
   });
 
   it("only enriches authorized sessions with runtime metadata", () => {
     const result = recentSessionCandidates("dev_1", [session("same", { preferenceState: "archived", title: "Cloud", projectId: "project" })], now, projects, [session("same", { title: "Runtime" }), session("new")]);
-    expect(result).toEqual([]);
+    expect(result.map(({ id }) => id)).toEqual(["new"]);
     const enriched = recentSessionCandidates("dev_1", [session("same", { title: "Cloud" })], now, projects, [session("same", { title: "Runtime", projectId: "other", preferenceState: "starred", parentState: "root" })]);
     expect(enriched[0]).toMatchObject({ id: "same", title: "Runtime", projectId: "project" });
   });
 
   it("includes Pi catalog sessions that are not in the global session resource list", () => {
-    const piSession = { ...session("pis_catalog"), parentState: "unknown" as const };
-    expect(recentSessionCandidates("dev_1", [], now, projects, [piSession]).map(({ id }) => id)).toEqual(["pis_catalog"]);
+    const piSession = { ...session("native_catalog"), parentState: "unknown" as const };
+    expect(recentSessionCandidates("dev_1", [], now, projects, [piSession]).map(({ id }) => id)).toEqual(["native_catalog"]);
   });
 
   it("keeps sessions scoped when aggregating multiple devices", () => {

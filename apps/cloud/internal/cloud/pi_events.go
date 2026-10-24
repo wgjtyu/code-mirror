@@ -16,9 +16,9 @@ import (
 const piEventScopeRefreshInterval = 30 * time.Second
 
 // handleDevicePiEvents exposes the Pi runtime's event stream only for one
-// canonical Cloud session. Agent events contain native session IDs; Cloud
-// filters on that ID and replaces it with the authorized pis_ ID before the
-// event leaves the server.
+// authorized Cloud session. Pi session IDs are the native SDK IDs
+// (ADR-0131), so Cloud only checks identity, cwd, and access before forwarding
+// the event.
 func (s *Server) handleDevicePiEvents(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
 	user, ok := s.currentUser(r)
@@ -211,7 +211,7 @@ func singlePiEventSessionID(r *http.Request) (string, bool) {
 		}
 	}
 	values := query["sessionId"]
-	if len(values) != 1 || !isPiSessionID(values[0]) {
+	if len(values) != 1 || !protocol.ValidPiSessionID(values[0]) {
 		return "", false
 	}
 	return values[0], true
@@ -234,8 +234,9 @@ func piEventBaselineFromRequest(r *http.Request, meta *piSessionRow) (piEventBas
 	return piEventBaseline{SessionID: meta.NativeID, Cwd: meta.Cwd, MessageID: messageID}, nil
 }
 
-// canonicalPiEvent 把 Agent 事件改写成公开会话 id。dropReason 为空表示成功；
-// 失败时返回稳定的原因码，只用于日志。
+// canonicalPiEvent 校验 Agent 事件属于该会话并清空 cwd；Pi 会话 id 已是原生
+// id（ADR-0131），不再做 id 改写。dropReason 为空表示成功；失败时返回稳定的
+// 原因码，只用于日志。
 func (s *Server) canonicalPiEvent(meta *piSessionRow, envelope protocol.Envelope) (protocol.PiChatEvent, bool, string) {
 	if meta == nil || envelope.Event != "pi" {
 		return protocol.PiChatEvent{}, false, "event_mismatch"
@@ -264,7 +265,7 @@ func (s *Server) canonicalPiEvent(meta *piSessionRow, envelope protocol.Envelope
 	} else if !s.uniquePiNativeSession(meta) {
 		return protocol.PiChatEvent{}, false, "ambiguous_native"
 	}
-	event.SessionID = meta.ID
+	// 会话 id 已是原生 id，不清洗或改写；只移除本地 cwd。
 	event.Cwd = ""
 	return event, true, ""
 }
@@ -310,11 +311,8 @@ func (s *Server) canonicalPiApprovalEvent(meta *piSessionRow, envelope protocol.
 	} else if !s.uniquePiNativeSession(meta) {
 		return protocol.PiApprovalEvent{}, false, "ambiguous_native"
 	}
-	event.SessionID = meta.ID
+	// 顶层与每条审批的 sessionId 都由 Validate 保证等于原生会话 id。
 	event.Cwd = ""
-	for i := range event.Approvals {
-		event.Approvals[i].SessionID = meta.ID
-	}
 	return event, true, ""
 }
 

@@ -9,7 +9,7 @@ const approval: PendingPiApproval = {
   id: "pia_1",
   deviceId: "dev_1",
   projectPath: "/workspace/app",
-  sessionId: "pis_1",
+  sessionId: "native_1",
   tool: "bash",
   command: "printf private-command",
   reviewerFeedback: "The command purpose is ambiguous; verify it before continuing.",
@@ -80,14 +80,14 @@ describe("NavbarInboxContent", () => {
           },
         ]}
         sessionProjectIndex={{}}
-        sessionTitles={{ "dev_1:pis_1": "Refactor login flow" }}
+        sessionTitles={{ "dev_1:native_1": "Refactor login flow" }}
         canRespondPiApproval={() => true}
       />,
     );
 
     expect(screen.getByText("Code Mirror")).toBeInTheDocument();
     expect(screen.getByText("Refactor login flow")).toBeInTheDocument();
-    expect(screen.queryByText("pis_1")).not.toBeInTheDocument();
+    expect(screen.queryByText("native_1")).not.toBeInTheDocument();
   });
 
   it("limits history to one page and loads more on request", async () => {
@@ -166,7 +166,7 @@ function manyHistoryItems(count: number): InboxHistoryItem[] {
   return Array.from({ length: count }, (_, index) => ({
     id: `pi-history:${index}`,
     kind: "pi-approval" as const,
-    item: { deviceId: "dev_1", sessionId: `pis_${index}`, tool: "bash" as const },
+    item: { deviceId: "dev_1", sessionId: `native_${index}`, tool: "bash" as const },
     response: "once" as const,
     respondedAt: 1_800_000_000_000 - index,
   }));

@@ -248,7 +248,7 @@ func (s *Server) deleteSession(ctx context.Context, user User, rootID string) (s
 	var validatedAgentIDs []string
 	var unknownAgentIDs []string
 	for _, id := range upstreamIDs {
-		if _, ok := validCanonicalSessionID(id); !ok {
+		if _, ok := validPiSessionID(id); !ok {
 			continue
 		}
 		if _, known := cloudKnownSet[id]; known {
@@ -263,13 +263,13 @@ func (s *Server) deleteSession(ctx context.Context, user User, rootID string) (s
 		}
 	}
 
-	sessionIDs := unionCanonicalIDs(nil, validatedAgentIDs, rootID)
+	sessionIDs := unionPiSessionIDs(nil, validatedAgentIDs, rootID)
 	if len(validatedAgentIDs) == 0 {
 		// Agent 未返回任何确认 ID（幂等 404 路径或旧版 Agent）时才回退到
 		// Cloud 侧递归树。否则以 Agent 确认集合为准：Cloud 的 parent_id
 		// 可能过期，直接取并集会误删仍存活会话的元数据，其 tombstone
 		// 还会永久阻止它被重新登记。
-		sessionIDs = unionCanonicalIDs(preliminary.recursiveIDs, nil, rootID)
+		sessionIDs = unionPiSessionIDs(preliminary.recursiveIDs, nil, rootID)
 	}
 
 	lockedSubscriptionIDs := []string{}
@@ -375,16 +375,16 @@ func stringSliceSubset(subset, superset []string) bool {
 	return true
 }
 
-// unionCanonicalIDs returns the deduplicated, canonical-ID-validated union of
+// unionPiSessionIDs returns the deduplicated, native-ID-validated union of
 // Cloud-known recursive IDs and Agent-confirmed IDs. Invalid IDs are dropped
 // so the dependent cleanup, tombstone writes, and result payload never contain
 // garbage. The rootID is always included so the tombstone write for the root
 // is never lost.
-func unionCanonicalIDs(cloudKnown []string, agentConfirmed []string, rootID string) []string {
+func unionPiSessionIDs(cloudKnown []string, agentConfirmed []string, rootID string) []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0, len(cloudKnown)+len(agentConfirmed))
 	for _, id := range cloudKnown {
-		if _, ok := validCanonicalSessionID(id); !ok {
+		if _, ok := validPiSessionID(id); !ok {
 			continue
 		}
 		if _, dup := seen[id]; dup {
@@ -394,7 +394,7 @@ func unionCanonicalIDs(cloudKnown []string, agentConfirmed []string, rootID stri
 		out = append(out, id)
 	}
 	for _, id := range agentConfirmed {
-		if _, ok := validCanonicalSessionID(id); !ok {
+		if _, ok := validPiSessionID(id); !ok {
 			continue
 		}
 		if _, dup := seen[id]; dup {
@@ -404,7 +404,7 @@ func unionCanonicalIDs(cloudKnown []string, agentConfirmed []string, rootID stri
 		out = append(out, id)
 	}
 	if rootID != "" {
-		if _, ok := validCanonicalSessionID(rootID); ok {
+		if _, ok := validPiSessionID(rootID); ok {
 			if _, dup := seen[rootID]; !dup {
 				out = append(out, rootID)
 				seen[rootID] = struct{}{}
@@ -414,15 +414,9 @@ func unionCanonicalIDs(cloudKnown []string, agentConfirmed []string, rootID stri
 	return out
 }
 
-// validCanonicalSessionID accepts the separately namespaced Pi session IDs.
-func validCanonicalSessionID(id string) (string, bool) {
-	if id == "" || len(id) > 256 || !isPiSessionID(id) {
-		return "", false
-	}
-	for _, r := range id {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' {
-			continue
-		}
+// validPiSessionID accepts native Pi SDK session IDs (ADR-0131).
+func validPiSessionID(id string) (string, bool) {
+	if !protocol.ValidPiSessionID(id) {
 		return "", false
 	}
 	return id, true
@@ -537,7 +531,7 @@ func parseConfirmedDeletedIDs(response protocol.Envelope) []string {
 	}
 	out := make([]string, 0, len(payload.DeletedSessionIDs))
 	for _, id := range payload.DeletedSessionIDs {
-		if _, ok := validCanonicalSessionID(id); ok {
+		if _, ok := validPiSessionID(id); ok {
 			out = append(out, id)
 		}
 	}

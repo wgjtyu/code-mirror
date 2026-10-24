@@ -241,18 +241,18 @@ describe("useSessionDeletion remove", () => {
   it("permanently deletes Pi sessions through the session resource API", async () => {
     const onDeleted = vi.fn();
     const addNotificationHistory = vi.fn();
-    mockedDeleteSessionResource.mockResolvedValue({ ok: true, deletedSessionIds: ["pis_target"] });
+    mockedDeleteSessionResource.mockResolvedValue({ ok: true, deletedSessionIds: ["native_target"] });
     const { result } = renderHook(() =>
       useSessionDeletion({ addNotificationHistory, onDeleted }),
     );
-    act(() => result.current.open(baseTarget({ id: "pis_target" })));
+    act(() => result.current.open(baseTarget({ id: "native_target" })));
     await act(async () => {
       await result.current.remove();
     });
-    expect(mockedDeleteSessionResource).toHaveBeenCalledWith("pis_target");
+    expect(mockedDeleteSessionResource).toHaveBeenCalledWith("native_target");
     expect(onDeleted).toHaveBeenCalledWith(expect.objectContaining({
       deviceId: "dev_1",
-      sessionIds: ["pis_target"],
+      sessionIds: ["native_target"],
     }));
   });
 

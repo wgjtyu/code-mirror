@@ -30,10 +30,10 @@ func TestDevicePiEventsRequiresAuthAndCanonicalSession(t *testing.T) {
 		cookie *http.Cookie
 		want   int
 	}{
-		{name: "authentication", query: "?sessionId=pis_missing", want: http.StatusUnauthorized},
-		{name: "missing canonical session", query: "?sessionId=pis_missing", cookie: adminCookie, want: http.StatusNotFound},
+		{name: "authentication", query: "?sessionId=native_missing", want: http.StatusUnauthorized},
+		{name: "missing canonical session", query: "?sessionId=native_missing", cookie: adminCookie, want: http.StatusNotFound},
 		{name: "native session id", query: "?sessionId=native_1", cookie: adminCookie, want: http.StatusNotFound},
-		{name: "duplicate session id", query: "?sessionId=pis_a&sessionId=pis_b", cookie: adminCookie, want: http.StatusNotFound},
+		{name: "duplicate session id", query: "?sessionId=native_a&sessionId=native_b", cookie: adminCookie, want: http.StatusNotFound},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
@@ -80,10 +80,6 @@ func TestCanonicalPiApprovalEventIsStrictAndSessionScoped(t *testing.T) {
 	if !ok || canonical.SessionID != meta.ID || len(canonical.Approvals) != 1 || canonical.Approvals[0].SessionID != meta.ID {
 		t.Fatalf("canonical approval event = %#v, ok=%t", canonical, ok)
 	}
-	encodedCanonical, err := json.Marshal(canonical)
-	if err != nil || strings.Contains(string(encodedCanonical), meta.NativeID) {
-		t.Fatalf("canonical approval event leaks native ID: %s err=%v", encodedCanonical, err)
-	}
 
 	wrongSession := piEventEnvelope("pi-approval", piApprovalReplacementEvent("wrong_native", "pia_wrong", "/outside/file.txt"))
 	duplicateApprovals := piApprovalReplacementEvent(meta.NativeID, "pia_duplicate", "/outside/a")
@@ -108,10 +104,6 @@ func TestCanonicalPiApprovalEventIsStrictAndSessionScoped(t *testing.T) {
 		}
 	}
 
-	insertPiEventSession(t, server, device, admin.ID, "/workspace/pi-other", meta.NativeID)
-	if event, ok, _ := server.canonicalPiApprovalEvent(meta, validEnvelope); ok {
-		t.Fatalf("ambiguous native session accepted: %#v", event)
-	}
 	scoped := piApprovalReplacementEvent(meta.NativeID, "pia_scoped", "/outside/file.txt")
 	scoped.Cwd = meta.Cwd
 	if event, ok, _ := server.canonicalPiApprovalEvent(meta, piEventEnvelope("pi-approval", scoped)); !ok || event.SessionID != meta.ID || event.Cwd != "" {
@@ -138,17 +130,16 @@ func TestCanonicalPiApprovalEventIsStrictAndSessionScoped(t *testing.T) {
 	}
 }
 
-func TestCanonicalPiChatEventUsesTupleScope(t *testing.T) {
+func TestCanonicalPiChatEventUsesNativeScope(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
 	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", "").Device
 	meta := insertPiEventSession(t, server, device, admin.ID, "/workspace/pi", "native_session")
-	insertPiEventSession(t, server, device, admin.ID, "/workspace/pi-other", meta.NativeID)
 
 	legacy := piEventEnvelope("pi", piReplacementEvent(meta.NativeID, "legacy"))
-	if event, ok, _ := server.canonicalPiEvent(meta, legacy); ok {
-		t.Fatalf("ambiguous legacy chat event accepted: %#v", event)
+	if event, ok, _ := server.canonicalPiEvent(meta, legacy); !ok || event.SessionID != meta.ID || event.Cwd != "" {
+		t.Fatalf("legacy chat event rejected: %#v ok=%t", event, ok)
 	}
 	scoped := piReplacementEvent(meta.NativeID, "scoped")
 	scoped.Cwd = meta.Cwd
@@ -296,9 +287,6 @@ func TestDevicePiEventsAuthorizesViewerCanonicalizesAndTearsDown(t *testing.T) {
 	upstreamEvents <- piEventEnvelope("pi-approval", piApprovalReplacementEvent("other_native", "pia_other", "/outside/do-not-forward"))
 	upstreamEvents <- piEventEnvelope("pi-approval", piApprovalReplacementEvent(meta.NativeID, "pia_secret", "/outside/ephemeral-secret-path"))
 	approvalData := readNamedSSEData(t, reader, "pi-approval")
-	if strings.Contains(approvalData, meta.NativeID) {
-		t.Fatalf("Pi approval SSE exposed native session ID: %s", approvalData)
-	}
 	var approvalPayload struct {
 		Body protocol.PiApprovalEvent `json:"body"`
 	}
@@ -341,7 +329,7 @@ func insertPiEventSession(t *testing.T, server *Server, device Device, ownerUser
 		t.Fatalf("insert Pi project: %v", err)
 	}
 	meta := &piSessionRow{
-		ID: PiSessionID(device.ID, cwd, nativeID, server.resources.hmacSecret), DeviceID: device.ID, ProjectID: projectID,
+		ID: nativeID, DeviceID: device.ID, ProjectID: projectID,
 		OwnerUserID: ownerUserID, NativeID: nativeID, Cwd: cwd, Title: "Pi session", CreatedAt: now, ModifiedAt: now, SeenAt: now, Active: true,
 	}
 	if err := server.upsertPiSession(meta); err != nil {
@@ -487,13 +475,13 @@ func TestCanonicalPiEventReportsDropReason(t *testing.T) {
 // 浏览器总是追加该参数；如果白名单不接受它，中继 SSE 会一直 404，
 // 客户端就只剩直连一条路径。
 func TestSinglePiEventSessionIDAllowsClientID(t *testing.T) {
-	request := httptest.NewRequest(http.MethodGet, "/api/devices/dev_x/coding-agent/events?sessionId=pis_abcdefghijklmnop&clientId=client-1", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/devices/dev_x/coding-agent/events?sessionId=native_abcdefghijklmnop&clientId=client-1", nil)
 	sessionID, ok := singlePiEventSessionID(request)
-	if !ok || sessionID != "pis_abcdefghijklmnop" {
+	if !ok || sessionID != "native_abcdefghijklmnop" {
 		t.Fatalf("session id = %q ok = %t", sessionID, ok)
 	}
 
-	unknown := httptest.NewRequest(http.MethodGet, "/api/devices/dev_x/coding-agent/events?sessionId=pis_abcdefghijklmnop&unexpected=1", nil)
+	unknown := httptest.NewRequest(http.MethodGet, "/api/devices/dev_x/coding-agent/events?sessionId=native_abcdefghijklmnop&unexpected=1", nil)
 	if _, ok := singlePiEventSessionID(unknown); ok {
 		t.Fatalf("unknown query key must be rejected")
 	}

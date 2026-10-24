@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { interactionEventsURL, isPiProjectWorkspaceKey, listPiApprovals, piProjectIdFromWorkspaceKey } from "./api";
+import { interactionEventsURL, isPiProjectWorkspaceKey, isValidPiSessionId, listPiApprovals, piProjectIdFromWorkspaceKey } from "./api";
 import { clientID } from "./clientIdentity";
 import { interactionCompositeKeyForItem, parseInteractionCompositeKey } from "./interactionIdentity";
 import { logPiApprovalDiagnostic } from "./piApprovalDiagnostics";
@@ -363,7 +363,7 @@ export function useAccountInteractionEvents({
             const epoch = frameString(frame, "epoch");
             const sequence = frame.sequence;
             const status = frame.status;
-            if (frame.backend !== "pi" || !target || !target.sessionId.startsWith("pis_") || !target.projectId
+            if (frame.backend !== "pi" || !target || !isValidPiSessionId(target.sessionId) || !target.projectId
                 || target.projectPath !== `pi-project:${target.projectId}`
                 || !/^[A-Za-z0-9_-]{16,128}$/.test(epoch) || !Number.isSafeInteger(sequence) || Number(sequence) <= 0
                 || (status !== "busy" && status !== "idle") || !scopes.some((scope) => scopeContains(scope, target))) return;

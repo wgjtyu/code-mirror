@@ -13,7 +13,7 @@ const approval: PendingPiApproval = {
   id: "pia_1",
   deviceId: "dev_1",
   projectPath: "pi-project:pip_1",
-  sessionId: "pis_1",
+  sessionId: "native_1",
   tool: "write",
   path: "/private/file.ts",
   reviewerFeedback: "The target is unrelated to the current request.",
@@ -32,18 +32,18 @@ describe("usePiApprovalResponses", () => {
   });
 
   function setup() {
-    return renderHook(() => usePiApprovalResponses({ selectedDeviceId: "dev_1", selectedSessionId: "pis_1", setError: vi.fn() }));
+    return renderHook(() => usePiApprovalResponses({ selectedDeviceId: "dev_1", selectedSessionId: "native_1", setError: vi.fn() }));
   }
 
   it("dispatches session decisions and removes successful or stale requests", async () => {
     vi.mocked(respondPiApproval).mockResolvedValueOnce(undefined);
     const { result } = setup();
     await act(() => result.current.respondToPiApproval(approval, "session"));
-    expect(respondPiApproval).toHaveBeenCalledWith("dev_1", "pis_1", "pia_1", "session");
+    expect(respondPiApproval).toHaveBeenCalledWith("dev_1", "native_1", "pia_1", "session");
     expect(useWebStore.getState().pendingPiApprovals).toEqual([]);
     expect(useWebStore.getState().inboxHistory[0]).toMatchObject({
       kind: "pi-approval",
-      item: { deviceId: "dev_1", sessionId: "pis_1", tool: "write" },
+      item: { deviceId: "dev_1", sessionId: "native_1", tool: "write" },
       response: "session",
     });
     expect(useWebStore.getState().inboxHistory[0]).not.toHaveProperty("item.path");
@@ -66,12 +66,12 @@ describe("usePiApprovalResponses", () => {
     const { result } = setup();
 
     await act(() => result.current.respondToPiApproval(approval, "reject"));
-    expect(listPiApprovals).toHaveBeenCalledWith("dev_1", "pis_1", { signal: undefined });
+    expect(listPiApprovals).toHaveBeenCalledWith("dev_1", "native_1", { signal: undefined });
     expect(useWebStore.getState().pendingPiApprovals).toEqual([]);
 
     useWebStore.setState({ pendingPiApprovals: [approval] });
     await act(() => result.current.clearSessionApprovals());
-    expect(clearPiApprovals).toHaveBeenCalledWith("dev_1", "pis_1");
+    expect(clearPiApprovals).toHaveBeenCalledWith("dev_1", "native_1");
     expect(useWebStore.getState().pendingPiApprovals).toEqual([approval]);
   });
 });

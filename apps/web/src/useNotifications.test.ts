@@ -53,13 +53,13 @@ describe("useNotifications native presentation", () => {
       await result.current.presentNotification({
         title: "Session is idle",
         message: "",
-        sourceKey: "task:pi-notify:dev_1:pis_1:epoch:7",
+        sourceKey: "task:pi-notify:dev_1:native_1:epoch:7",
         directDelivery: true,
       });
     });
 
     expect(shown).toHaveLength(1);
-    expect(shown[0].options.tag).toBe("task:pi-notify:dev_1:pis_1:epoch:7");
+    expect(shown[0].options.tag).toBe("task:pi-notify:dev_1:native_1:epoch:7");
     expect(shown[0].options.renotify).toBe(false);
   });
 
@@ -70,7 +70,7 @@ describe("useNotifications native presentation", () => {
       await result.current.presentNotification({
         title: "Pi needs approval",
         message: "",
-        sourceKey: "pi:dev_1:proj:pis_1:pi-approval:pia_1",
+        sourceKey: "pi:dev_1:proj:native_1:pi-approval:pia_1",
       });
     });
 
@@ -84,11 +84,11 @@ describe("useNotifications native presentation", () => {
       await result.current.presentNotification({
         title: "Pi needs approval",
         message: "",
-        sourceKey: "pi:dev_1:proj:pis_1:pi-approval:pia_1",
+        sourceKey: "pi:dev_1:proj:native_1:pi-approval:pia_1",
       });
     });
 
     expect(shown).toHaveLength(1);
-    expect(shown[0].options.tag).toBe("pi:dev_1:proj:pis_1:pi-approval:pia_1");
+    expect(shown[0].options.tag).toBe("pi:dev_1:proj:native_1:pi-approval:pia_1");
   });
 });

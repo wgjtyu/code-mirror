@@ -132,41 +132,41 @@ func TestCodingAgentRequestDecodeViolations(t *testing.T) {
 		{"session.list with nativeId", `{"operation":"session.list","projectId":"p1","nativeId":"n"}`, http.StatusBadRequest},
 		{"session.create with nativeId", `{"operation":"session.create","projectId":"p1","nativeId":"n"}`, http.StatusBadRequest},
 		{"session.create with cwd", `{"operation":"session.create","projectId":"p1","cwd":"/x"}`, http.StatusBadRequest},
-		{"session.get with cwd", `{"operation":"session.get","sessionId":"pis_abc","cwd":"/x"}`, http.StatusBadRequest},
-		{"session.close with title", `{"operation":"session.close","sessionId":"pis_abc","title":"t"}`, http.StatusBadRequest},
+		{"session.get with cwd", `{"operation":"session.get","sessionId":"native_abc","cwd":"/x"}`, http.StatusBadRequest},
+		{"session.close with title", `{"operation":"session.close","sessionId":"native_abc","title":"t"}`, http.StatusBadRequest},
 		{"chat.compact missing sessionId", `{"operation":"chat.compact"}`, http.StatusBadRequest},
 		{"chat.compact null sessionId", `{"operation":"chat.compact","sessionId":null}`, http.StatusBadRequest},
-		{"chat.compact with prompt", `{"operation":"chat.compact","sessionId":"pis_abc","prompt":"no"}`, http.StatusBadRequest},
-		{"chat.compact native sessionId", `{"operation":"chat.compact","sessionId":"native_1"}`, http.StatusForbidden},
+		{"chat.compact with prompt", `{"operation":"chat.compact","sessionId":"native_abc","prompt":"no"}`, http.StatusBadRequest},
+		{"chat.compact unknown sessionId", `{"operation":"chat.compact","sessionId":"native_1"}`, http.StatusNotFound},
 		{"model.list missing sessionId", `{"operation":"model.list"}`, http.StatusBadRequest},
-		{"model.list with providerId", `{"operation":"model.list","sessionId":"pis_abc","providerId":"local"}`, http.StatusBadRequest},
-		{"model.set missing providerId", `{"operation":"model.set","sessionId":"pis_abc","modelId":"model-1"}`, http.StatusBadRequest},
-		{"model.set missing modelId", `{"operation":"model.set","sessionId":"pis_abc","providerId":"local"}`, http.StatusBadRequest},
-		{"model.set with cwd", `{"operation":"model.set","sessionId":"pis_abc","providerId":"local","modelId":"model-1","cwd":"/x"}`, http.StatusBadRequest},
-		{"model.set empty providerId", `{"operation":"model.set","sessionId":"pis_abc","providerId":"","modelId":"model-1"}`, http.StatusBadRequest},
-		{"model.set invalid providerId", `{"operation":"model.set","sessionId":"pis_abc","providerId":"local provider","modelId":"model-1"}`, http.StatusBadRequest},
-		{"model.set invalid modelId", `{"operation":"model.set","sessionId":"pis_abc","providerId":"local","modelId":" model-one"}`, http.StatusBadRequest},
-		{"model.set invalid thinkingLevel", `{"operation":"model.set","sessionId":"pis_abc","providerId":"local","modelId":"model-one","thinkingLevel":"ultra"}`, http.StatusBadRequest},
-		{"model.set null thinkingLevel", `{"operation":"model.set","sessionId":"pis_abc","providerId":"local","modelId":"model-one","thinkingLevel":null}`, http.StatusBadRequest},
+		{"model.list with providerId", `{"operation":"model.list","sessionId":"native_abc","providerId":"local"}`, http.StatusBadRequest},
+		{"model.set missing providerId", `{"operation":"model.set","sessionId":"native_abc","modelId":"model-1"}`, http.StatusBadRequest},
+		{"model.set missing modelId", `{"operation":"model.set","sessionId":"native_abc","providerId":"local"}`, http.StatusBadRequest},
+		{"model.set with cwd", `{"operation":"model.set","sessionId":"native_abc","providerId":"local","modelId":"model-1","cwd":"/x"}`, http.StatusBadRequest},
+		{"model.set empty providerId", `{"operation":"model.set","sessionId":"native_abc","providerId":"","modelId":"model-1"}`, http.StatusBadRequest},
+		{"model.set invalid providerId", `{"operation":"model.set","sessionId":"native_abc","providerId":"local provider","modelId":"model-1"}`, http.StatusBadRequest},
+		{"model.set invalid modelId", `{"operation":"model.set","sessionId":"native_abc","providerId":"local","modelId":" model-one"}`, http.StatusBadRequest},
+		{"model.set invalid thinkingLevel", `{"operation":"model.set","sessionId":"native_abc","providerId":"local","modelId":"model-one","thinkingLevel":"ultra"}`, http.StatusBadRequest},
+		{"model.set null thinkingLevel", `{"operation":"model.set","sessionId":"native_abc","providerId":"local","modelId":"model-one","thinkingLevel":null}`, http.StatusBadRequest},
 		{"approval.list missing sessionId", `{"operation":"approval.list"}`, http.StatusBadRequest},
 		{"approval.list null sessionId", `{"operation":"approval.list","sessionId":null}`, http.StatusBadRequest},
-		{"approval.list native sessionId", `{"operation":"approval.list","sessionId":"native_1"}`, http.StatusBadRequest},
-		{"approval.list with cwd", `{"operation":"approval.list","sessionId":"pis_abc","cwd":"/x"}`, http.StatusBadRequest},
-		{"approval.respond missing approvalId", `{"operation":"approval.respond","sessionId":"pis_abc","decision":"once"}`, http.StatusBadRequest},
-		{"approval.respond missing decision", `{"operation":"approval.respond","sessionId":"pis_abc","approvalId":"pia_1"}`, http.StatusBadRequest},
-		{"approval.respond null approvalId", `{"operation":"approval.respond","sessionId":"pis_abc","approvalId":null,"decision":"once"}`, http.StatusBadRequest},
-		{"approval.respond null decision", `{"operation":"approval.respond","sessionId":"pis_abc","approvalId":"pia_1","decision":null}`, http.StatusBadRequest},
-		{"approval.respond invalid approvalId", `{"operation":"approval.respond","sessionId":"pis_abc","approvalId":"native_1","decision":"once"}`, http.StatusBadRequest},
-		{"approval.respond invalid decision", `{"operation":"approval.respond","sessionId":"pis_abc","approvalId":"pia_1","decision":"always"}`, http.StatusBadRequest},
-		{"approval.respond with command", `{"operation":"approval.respond","sessionId":"pis_abc","approvalId":"pia_1","decision":"once","command":"rm -rf /"}`, http.StatusBadRequest},
-		{"approval.respond duplicate decision", `{"operation":"approval.respond","sessionId":"pis_abc","approvalId":"pia_1","decision":"once","decision":"reject"}`, http.StatusBadRequest},
+		{"approval.list unknown sessionId", `{"operation":"approval.list","sessionId":"native_1"}`, http.StatusNotFound},
+		{"approval.list with cwd", `{"operation":"approval.list","sessionId":"native_abc","cwd":"/x"}`, http.StatusBadRequest},
+		{"approval.respond missing approvalId", `{"operation":"approval.respond","sessionId":"native_abc","decision":"once"}`, http.StatusBadRequest},
+		{"approval.respond missing decision", `{"operation":"approval.respond","sessionId":"native_abc","approvalId":"pia_1"}`, http.StatusBadRequest},
+		{"approval.respond null approvalId", `{"operation":"approval.respond","sessionId":"native_abc","approvalId":null,"decision":"once"}`, http.StatusBadRequest},
+		{"approval.respond null decision", `{"operation":"approval.respond","sessionId":"native_abc","approvalId":"pia_1","decision":null}`, http.StatusBadRequest},
+		{"approval.respond invalid approvalId", `{"operation":"approval.respond","sessionId":"native_abc","approvalId":"native_1","decision":"once"}`, http.StatusBadRequest},
+		{"approval.respond invalid decision", `{"operation":"approval.respond","sessionId":"native_abc","approvalId":"pia_1","decision":"always"}`, http.StatusBadRequest},
+		{"approval.respond with command", `{"operation":"approval.respond","sessionId":"native_abc","approvalId":"pia_1","decision":"once","command":"rm -rf /"}`, http.StatusBadRequest},
+		{"approval.respond duplicate decision", `{"operation":"approval.respond","sessionId":"native_abc","approvalId":"pia_1","decision":"once","decision":"reject"}`, http.StatusBadRequest},
 		{"approval.clear missing sessionId", `{"operation":"approval.clear"}`, http.StatusBadRequest},
-		{"approval.clear native sessionId", `{"operation":"approval.clear","sessionId":"native_1"}`, http.StatusBadRequest},
-		{"approval.clear with approvalId", `{"operation":"approval.clear","sessionId":"pis_abc","approvalId":"pia_1"}`, http.StatusBadRequest},
-		{"approval.history missing offset", `{"operation":"approval.history","sessionId":"pis_abc","limit":10}`, http.StatusBadRequest},
-		{"approval.history missing limit", `{"operation":"approval.history","sessionId":"pis_abc","offset":0}`, http.StatusBadRequest},
-		{"approval.history negative offset", `{"operation":"approval.history","sessionId":"pis_abc","offset":-1,"limit":10}`, http.StatusBadRequest},
-		{"approval.history oversized limit", `{"operation":"approval.history","sessionId":"pis_abc","offset":0,"limit":101}`, http.StatusBadRequest},
+		{"approval.clear unknown sessionId", `{"operation":"approval.clear","sessionId":"native_1"}`, http.StatusNotFound},
+		{"approval.clear with approvalId", `{"operation":"approval.clear","sessionId":"native_abc","approvalId":"pia_1"}`, http.StatusBadRequest},
+		{"approval.history missing offset", `{"operation":"approval.history","sessionId":"native_abc","limit":10}`, http.StatusBadRequest},
+		{"approval.history missing limit", `{"operation":"approval.history","sessionId":"native_abc","offset":0}`, http.StatusBadRequest},
+		{"approval.history negative offset", `{"operation":"approval.history","sessionId":"native_abc","offset":-1,"limit":10}`, http.StatusBadRequest},
+		{"approval.history oversized limit", `{"operation":"approval.history","sessionId":"native_abc","offset":0,"limit":101}`, http.StatusBadRequest},
 		{"trailing json", `{"operation":"project.list"}{}`, http.StatusBadRequest},
 		{"trailing garbage", `{"operation":"project.list"}garbage`, http.StatusBadRequest},
 		{"duplicate keys", `{"operation":"project.list","operation":"session.list"}`, http.StatusBadRequest},
@@ -176,15 +176,14 @@ func TestCodingAgentRequestDecodeViolations(t *testing.T) {
 		{"session.list missing projectId", `{"operation":"session.list"}`, http.StatusBadRequest},
 		{"session.create missing projectId", `{"operation":"session.create","title":"t"}`, http.StatusBadRequest},
 		{"session.get missing sessionId", `{"operation":"session.get"}`, http.StatusBadRequest},
-		// sessionId is provided (passes JSON key validation) but has a bad prefix,
-		// so it fails at authorization time (403).
-		{"session.get bad prefix", `{"operation":"session.get","sessionId":"ses_1"}`, http.StatusForbidden},
+		// sessionId passes JSON key validation; an unknown native id is a 404.
+		{"session.get unknown sessionId", `{"operation":"session.get","sessionId":"ses_1"}`, http.StatusNotFound},
 		{"null projectId", `{"operation":"session.list","projectId":null}`, http.StatusBadRequest},
 		{"null sessionId", `{"operation":"session.get","sessionId":null}`, http.StatusBadRequest},
 		{"null title", `{"operation":"session.create","projectId":"p1","title":null}`, http.StatusBadRequest},
 		{"case alias Operation", `{"Operation":"project.list"}`, http.StatusBadRequest},
 		{"case alias ProjectId", `{"operation":"session.list","ProjectId":"p1"}`, http.StatusBadRequest},
-		{"case alias SessionId", `{"operation":"session.get","SessionId":"pis_abc"}`, http.StatusBadRequest},
+		{"case alias SessionId", `{"operation":"session.get","SessionId":"native_abc"}`, http.StatusBadRequest},
 		{"operation plus case alias", `{"operation":"project.list","Operation":"session.list"}`, http.StatusBadRequest},
 		{"noncanonical operation whitespace", `{"operation":" project.list"}`, http.StatusBadRequest},
 	}
@@ -204,12 +203,12 @@ func TestDecodePiApprovalRequestsAcceptsCanonicalDecisions(t *testing.T) {
 		operation string
 		body      string
 	}{
-		{protocol.PiOpApprovalList, `{"operation":"approval.list","sessionId":"pis_session"}`},
-		{protocol.PiOpApprovalClear, `{"operation":"approval.clear","sessionId":"pis_session"}`},
-		{protocol.PiOpApprovalHistory, `{"operation":"approval.history","sessionId":"pis_session","offset":0,"limit":10}`},
-		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"pis_session","approvalId":"pia_1","decision":"once"}`},
-		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"pis_session","approvalId":"pia_1","decision":"session"}`},
-		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"pis_session","approvalId":"pia_1","decision":"reject"}`},
+		{protocol.PiOpApprovalList, `{"operation":"approval.list","sessionId":"native_session"}`},
+		{protocol.PiOpApprovalClear, `{"operation":"approval.clear","sessionId":"native_session"}`},
+		{protocol.PiOpApprovalHistory, `{"operation":"approval.history","sessionId":"native_session","offset":0,"limit":10}`},
+		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"native_session","approvalId":"pia_1","decision":"once"}`},
+		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"native_session","approvalId":"pia_1","decision":"session"}`},
+		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"native_session","approvalId":"pia_1","decision":"reject"}`},
 	}
 	for _, test := range cases {
 		request := httptest.NewRequest(http.MethodPost, "/coding-agent", strings.NewReader(test.body))
@@ -221,7 +220,7 @@ func TestDecodePiApprovalRequestsAcceptsCanonicalDecisions(t *testing.T) {
 }
 
 func TestDecodePiChatCompactRequest(t *testing.T) {
-	request := httptest.NewRequest(http.MethodPost, "/coding-agent", strings.NewReader(`{"operation":"chat.compact","sessionId":"pis_session"}`))
+	request := httptest.NewRequest(http.MethodPost, "/coding-agent", strings.NewReader(`{"operation":"chat.compact","sessionId":"native_session"}`))
 	operation, _, err := decodePiPublicRequest(request)
 	if err != nil || operation != protocol.PiOpChatCompact {
 		t.Fatalf("decode chat.compact: operation=%q err=%v", operation, err)
@@ -406,35 +405,9 @@ func TestRPCRouteAllowsExactDiagnosticsNoTunnel(t *testing.T) {
 	}
 }
 
-func TestPiSessionIDDeterministic(t *testing.T) {
-	id1 := PiSessionID("dev_1", "/work/proj", "native_abc", "secret")
-	id2 := PiSessionID("dev_1", "/work/proj", "native_abc", "secret")
-	id3 := PiSessionID("dev_1", "/work/proj", "native_xyz", "secret")
-	if id1 != id2 {
-		t.Fatal("PiSessionID not deterministic")
-	}
-	if id1 == id3 {
-		t.Fatal("PiSessionID should differ for different native IDs")
-	}
-	if !strings.HasPrefix(id1, "pis_") {
-		t.Fatalf("PiSessionID = %q, want prefix pis_", id1)
-	}
-	if strings.Contains(id1, "dev_1") || strings.Contains(id1, "/work/proj") || strings.Contains(id1, "native_abc") {
-		t.Fatalf("PiSessionID leaks raw components: %q", id1)
-	}
-}
-
-func TestPiSessionIDUniqueAcrossDevice(t *testing.T) {
-	id1 := PiSessionID("dev_1", "/work", "native_x", "secret")
-	id2 := PiSessionID("dev_2", "/work", "native_x", "secret")
-	if id1 == id2 {
-		t.Fatal("same native ID on different devices should yield different canonical IDs")
-	}
-}
-
 func TestRegisterAndResolvePiSession(t *testing.T) {
 	server := newTestServerWithDB(t)
-	sessionID := PiSessionID("dev_1", "/work/proj", "native_abc", "test-secret")
+	sessionID := "native_abc"
 	now := time.Now().UTC()
 	row := &piSessionRow{
 		ID: sessionID, DeviceID: "dev_1", ProjectID: "proj_x", OwnerUserID: "usr_owner",
@@ -459,18 +432,18 @@ func TestRegisterAndResolvePiSession(t *testing.T) {
 func TestUpsertRejectsEmptyProjectID(t *testing.T) {
 	server := newTestServerWithDB(t)
 	now := time.Now().UTC()
-	row := &piSessionRow{ID: "pis_emptyproj", DeviceID: "dev_1", ProjectID: "", OwnerUserID: "usr_owner", NativeID: "native_xyz", Cwd: "/work/proj", CreatedAt: now, ModifiedAt: now, SeenAt: now}
+	row := &piSessionRow{ID: "native_xyz", DeviceID: "dev_1", ProjectID: "", OwnerUserID: "usr_owner", NativeID: "native_xyz", Cwd: "/work/proj", CreatedAt: now, ModifiedAt: now, SeenAt: now}
 	if err := server.upsertPiSession(row); err == nil {
 		t.Fatal("expected upsert to fail for empty projectId")
 	}
 }
 
-func TestUpsertRejectsInvalidPiSessionPrefix(t *testing.T) {
+func TestUpsertRejectsMismatchedNativeID(t *testing.T) {
 	server := newTestServerWithDB(t)
 	now := time.Now().UTC()
-	row := &piSessionRow{ID: "badprefix", DeviceID: "dev_1", ProjectID: "proj_x", OwnerUserID: "usr_owner", NativeID: "n", Cwd: "/w", CreatedAt: now, ModifiedAt: now, SeenAt: now}
-	if err := server.upsertPiSession(row); err != nil {
-		t.Fatalf("upsert should succeed at DB level (prefix check is in canonicalization): %v", err)
+	row := &piSessionRow{ID: "different_id", DeviceID: "dev_1", ProjectID: "proj_x", OwnerUserID: "usr_owner", NativeID: "native_x", Cwd: "/w", CreatedAt: now, ModifiedAt: now, SeenAt: now}
+	if err := server.upsertPiSession(row); err == nil {
+		t.Fatal("expected upsert to fail when id and native id differ")
 	}
 }
 
@@ -541,7 +514,7 @@ func TestPiSessionGrantAcceptance(t *testing.T) {
 		projectID, dev.ID, admin.ID, "/work/proj", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
-	sessionID := PiSessionID(dev.ID, "/work/proj", "native_grant_test", "test-secret")
+	sessionID := "native_grant_test"
 	now := time.Now().UTC()
 	row := &piSessionRow{ID: sessionID, DeviceID: dev.ID, ProjectID: projectID, OwnerUserID: admin.ID, NativeID: "native_grant_test", Cwd: "/work/proj", Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now}
 	if err := server.upsertPiSession(row); err != nil {
@@ -693,7 +666,7 @@ func TestUpsertPiSessionScopeConflict(t *testing.T) {
 	server := newTestServerWithDB(t)
 	now := time.Now().UTC()
 	row := &piSessionRow{
-		ID: "pis_conflict", DeviceID: "dev_1", ProjectID: "proj_x", OwnerUserID: "usr_owner",
+		ID: "native_1", DeviceID: "dev_1", ProjectID: "proj_x", OwnerUserID: "usr_owner",
 		NativeID: "native_1", Cwd: "/work/proj", Title: "orig", CreatedAt: now, ModifiedAt: now, SeenAt: now,
 	}
 	if err := server.upsertPiSession(row); err != nil {
@@ -723,7 +696,7 @@ func TestUpsertPiSessionReplacesProvisionalCreatedAt(t *testing.T) {
 	server := newTestServerWithDB(t)
 	provisional := time.Now().UTC().Add(-time.Hour)
 	row := &piSessionRow{
-		ID: "pis_created", DeviceID: "dev_1", ProjectID: "proj_x", OwnerUserID: "usr_owner",
+		ID: "native_created", DeviceID: "dev_1", ProjectID: "proj_x", OwnerUserID: "usr_owner",
 		NativeID: "native_created", Cwd: "/work/proj", CreatedAt: provisional, ModifiedAt: provisional, SeenAt: provisional,
 	}
 	if err := server.upsertPiSession(row); err != nil {
@@ -749,7 +722,7 @@ func TestUpsertPiSessionNilDBReturnsError(t *testing.T) {
 	server := newTestServerWithDB(t)
 	server.resources = nil
 	now := time.Now().UTC()
-	row := &piSessionRow{ID: "pis_x", DeviceID: "dev_1", ProjectID: "proj_x", OwnerUserID: "usr_owner", NativeID: "n", Cwd: "/w", CreatedAt: now, ModifiedAt: now, SeenAt: now}
+	row := &piSessionRow{ID: "native_x", DeviceID: "dev_1", ProjectID: "proj_x", OwnerUserID: "usr_owner", NativeID: "native_x", Cwd: "/w", CreatedAt: now, ModifiedAt: now, SeenAt: now}
 	if err := server.upsertPiSession(row); err == nil {
 		t.Fatal("expected error when resource store is nil")
 	}
@@ -871,21 +844,21 @@ func (a *nullArrayFakeAgent) serve(ws *websocket.Conn) {
 	_ = wsjson.Write(context.Background(), ws, resp)
 }
 
-func TestPiApprovalAgentResponsesAreStrictAndCanonical(t *testing.T) {
+func TestPiApprovalAgentResponsesAreStrictAndRewritten(t *testing.T) {
 	nativeID := "native_approval"
-	canonicalID := "pis_canonical"
+	rewrittenID := "native_rewritten"
 	feedback := "The target is outside the workspace and needs a person to verify its purpose."
 	validList := `{"approvals":[{"id":"pia_read","sessionId":"native_approval","tool":"read","path":"/outside/secret.txt","reviewerFeedback":"` + feedback + `","createdAt":"2026-01-01T00:00:00Z"}],"cursor":{"epoch":"abcdefghijklmnop","sequence":1}}`
 	recorder := httptest.NewRecorder()
-	if err := respondPiApprovalList(recorder, json.RawMessage(validList), nativeID, canonicalID); err != nil {
+	if err := respondPiApprovalList(recorder, json.RawMessage(validList), nativeID, rewrittenID); err != nil {
 		t.Fatalf("respond approval.list: %v", err)
 	}
-	if recorder.Code != http.StatusOK || strings.Contains(recorder.Body.String(), nativeID) {
+	if recorder.Code != http.StatusOK {
 		t.Fatalf("approval.list status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
 	var list protocol.PiApprovalListResult
-	if err := json.NewDecoder(recorder.Body).Decode(&list); err != nil || len(list.Approvals) != 1 || list.Approvals[0].SessionID != canonicalID || list.Approvals[0].ReviewerFeedback != feedback || list.Cursor.Sequence != 1 {
-		t.Fatalf("canonical approval.list = %+v, err=%v", list, err)
+	if err := json.NewDecoder(recorder.Body).Decode(&list); err != nil || len(list.Approvals) != 1 || list.Approvals[0].SessionID != rewrittenID || list.Approvals[0].ReviewerFeedback != feedback || list.Cursor.Sequence != 1 {
+		t.Fatalf("rewritten approval.list = %+v, err=%v", list, err)
 	}
 
 	invalidLists := []string{
@@ -899,7 +872,7 @@ func TestPiApprovalAgentResponsesAreStrictAndCanonical(t *testing.T) {
 	}
 	for i, body := range invalidLists {
 		recorder := httptest.NewRecorder()
-		if err := respondPiApprovalList(recorder, json.RawMessage(body), nativeID, canonicalID); err != nil {
+		if err := respondPiApprovalList(recorder, json.RawMessage(body), nativeID, rewrittenID); err != nil {
 			t.Fatalf("invalid approval.list %d: %v", i, err)
 		}
 		if recorder.Code != http.StatusBadGateway {
@@ -1436,7 +1409,7 @@ func TestAdminDemotionRacingSessionClose(t *testing.T) {
 	}
 
 	// Seed a Pi session for the victim so session.close has a valid target.
-	sessionID := PiSessionID(piDev.ID, "/work/proj", "native_demote_race", server.resources.hmacSecret)
+	sessionID := "native_demote_race"
 	now := time.Now().UTC()
 	row := &piSessionRow{ID: sessionID, DeviceID: piDev.ID, ProjectID: projectID, OwnerUserID: victim.ID, NativeID: "native_demote_race", Cwd: "/work/proj", Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now}
 	if err := server.upsertPiSession(row); err != nil {
@@ -1540,7 +1513,7 @@ func TestCodingAgentShareRevokeBeforeDeviceLock(t *testing.T) {
 	}
 
 	// Seed a session the member will operate on.
-	sessionID := PiSessionID(dev.ID, "/work/proj", "native_revoke_race", server.resources.hmacSecret)
+	sessionID := "native_revoke_race"
 	now := time.Now().UTC()
 	row := &piSessionRow{ID: sessionID, DeviceID: dev.ID, ProjectID: projectID, OwnerUserID: admin.ID, NativeID: "native_revoke_race", Cwd: "/work/proj", Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now}
 	if err := server.upsertPiSession(row); err != nil {

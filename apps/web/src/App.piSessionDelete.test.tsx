@@ -23,7 +23,7 @@ const piProjectResource = {
   updatedAt: "",
   backendKind: "pi",
 };
-const piSessionId = "pis_1";
+const piSessionId = "native_1";
 const piSessionResource = {
   id: piSessionId,
   deviceId: "dev_1",

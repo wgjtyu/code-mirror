@@ -37,11 +37,30 @@ const (
 	PiOpDiagnosticsHealth       = "diagnostics.health"
 )
 
-const PiSessionIDPrefix = "pis_"
-
 const MaxPiTitleBytes = 256
 
 const MaxPiNativeIDBytes = 256
+
+// ValidPiSessionID reports whether id is a native Pi SDK session id. Pi
+// session ids are also the public Cloud session ids (ADR-0131), so every wire
+// boundary uses the SDK's own rule: at most MaxPiNativeIDBytes bytes, only
+// ASCII letters, digits, '.', '-', and '_', and alphanumeric at both ends.
+func ValidPiSessionID(id string) bool {
+	if id == "" || len(id) > MaxPiNativeIDBytes {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		b := id[i]
+		alnum := (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+		if !alnum && b != '.' && b != '-' && b != '_' {
+			return false
+		}
+		if (i == 0 || i == len(id)-1) && !alnum {
+			return false
+		}
+	}
+	return true
+}
 
 // Pi prompts are deliberately text-only. Credentials, attachments, and
 // arbitrary SDK options are not part of this wire contract. Read-only tool

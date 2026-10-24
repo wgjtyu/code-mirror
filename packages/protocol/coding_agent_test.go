@@ -733,7 +733,7 @@ func TestPiApprovalValidate(t *testing.T) {
 	for _, approval := range []PiApproval{
 		validPiApproval(),
 		{ID: "pia_no_expiry", SessionID: "native_1", Tool: PiApprovalToolRead, Path: "/outside/file.go", CreatedAt: testNow},
-		{ID: "pia_write", SessionID: "pis_canonical", Tool: PiApprovalToolWrite, Path: `C:\outside\file.go`, CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
+		{ID: "pia_write", SessionID: "native_canonical", Tool: PiApprovalToolWrite, Path: `C:\outside\file.go`, CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
 		{ID: "pia_edit", SessionID: "native.1", Tool: PiApprovalToolEdit, Path: `\\server\share\file.go`, CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
 		{ID: "pia_bash", SessionID: "native_1", Tool: PiApprovalToolBash, Command: "printf 'one\\ntwo'\nprintf done", CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
 		{ID: PiApprovalIDPrefix + strings.Repeat("a", MaxPiApprovalIDBytes-len(PiApprovalIDPrefix)), SessionID: "native_1", Tool: PiApprovalToolRead, Path: "/" + strings.Repeat("p", MaxPiApprovalPathBytes-1), CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
@@ -840,7 +840,7 @@ func TestPiApprovalListAndResultsValidate(t *testing.T) {
 	if err := valid.Validate("native_1"); err != nil {
 		t.Fatalf("valid list rejected: %v", err)
 	}
-	if err := (PiApprovalListResult{Approvals: []PiApproval{}, Cursor: cursor}).Validate("pis_canonical"); err != nil {
+	if err := (PiApprovalListResult{Approvals: []PiApproval{}, Cursor: cursor}).Validate("native_canonical"); err != nil {
 		t.Fatalf("valid empty list rejected: %v", err)
 	}
 
@@ -925,7 +925,7 @@ func TestPiApprovalEventValidateAndStrictJSON(t *testing.T) {
 		t.Fatalf("valid replacement rejected: %v", err)
 	}
 	resync := PiApprovalEvent{
-		Type: PiApprovalEventResync, SessionID: "pis_canonical",
+		Type: PiApprovalEventResync, SessionID: "native_canonical",
 		Epoch: "abcdefghijklmnop", Sequence: 2, Approvals: []PiApproval{},
 	}
 	if err := resync.Validate(); err != nil {
@@ -1162,5 +1162,20 @@ func TestPiSessionHistoricalActivityRoundTrip(t *testing.T) {
 	}
 	if roundTrip.CreatedAt != "2026-09-07T03:00:22.899Z" || roundTrip.ModifiedAt != "2026-09-07T02:36:50.194Z" {
 		t.Fatalf("historical timestamps changed: created=%s modified=%s", roundTrip.CreatedAt, roundTrip.ModifiedAt)
+	}
+}
+
+func TestValidPiSessionID(t *testing.T) {
+	valid := []string{"a", "0192f0a1-0000-7000-8000-000000000001", "a.b_c-d", strings.Repeat("a", MaxPiNativeIDBytes)}
+	for _, id := range valid {
+		if !ValidPiSessionID(id) {
+			t.Errorf("ValidPiSessionID(%q) = false, want true", id)
+		}
+	}
+	invalid := []string{"", ".a", "a.", "-a", "a-", "_a", "a_", "a b", "a/b", "a\\b", "a\x00b", strings.Repeat("a", MaxPiNativeIDBytes+1)}
+	for _, id := range invalid {
+		if ValidPiSessionID(id) {
+			t.Errorf("ValidPiSessionID(%q) = true, want false", id)
+		}
 	}
 }

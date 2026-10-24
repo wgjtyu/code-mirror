@@ -56,11 +56,13 @@ when available, one hybrid device:
 5. Temporarily interrupt and restore the Agent connection. Confirm the Pi event
    stream reconnects and repairs from history rather than replaying stale data.
 6. In browser network diagnostics, confirm the active Pi session has one
-   `/coding-agent/events?sessionId=pis_...` stream and does not expose a native
-   Pi session ID or workspace path.
+   `/coding-agent/events?sessionId=<native-pi-session-id>` stream. The public
+   session ID is the native Pi SDK ID (ADR-0131); the stream must not expose a
+   workspace path.
 7. Review Cloud and Agent logs for subscription, reset, invalid-response, or
    tunnel timeout errors. Logs and Cloud storage must not contain prompt text,
-   message text, credentials, native Pi session IDs, or workspace paths.
+   message text, credentials, workspace paths, or raw tool data. Session IDs
+   are public native IDs and may appear in logs.
 8. List the session's models as a viewer and confirm the response contains only
    bounded model metadata. Confirm a viewer cannot change the model, then change
    it as an operator and verify the selected pair survives closing and reopening
@@ -77,8 +79,7 @@ when available, one hybrid device:
     confirm the Inbox still discovers it without exposing the path or command in
     a notification. Reject it and confirm the originating tool returns an error.
 12. Confirm Cloud logs and browser-persisted storage contain no approval path,
-    command, file content, shell output, native Pi session ID, or raw workspace
-    filesystem identity.
+    command, file content, shell output, or raw workspace filesystem identity.
 13. While a Pi answer is streaming, confirm partial text appears before completion.
     Leave the chat and verify its Recent preview, activity time and order update
     without reopening it. Repeat from the device list, device Recent and Projects,
@@ -150,8 +151,8 @@ runtime, or change a coding-agent response.
 The Agent setting `允许上传敏感日志` is off by default. When an operator enables
 it, subsequent Pi tool calls also produce bounded `agent sensitive diagnostic`
 records containing the tool input, output, stable error code, and raw error
-detail. Cloud associates each record with the canonical `pis_...` session ID;
-it does not log the native session ID or cwd as separate fields. Tool data may
+detail. Cloud associates each record with the Pi session ID, which is the native
+SDK ID (ADR-0131); it does not log cwd as a separate field. Tool data may
 contain business content, paths, tokens, or other credentials, so enable the
 setting only for a troubleshooting window and turn it off afterward. Enabling
 the setting is not retroactive and does not upload the local `detail.log` file.

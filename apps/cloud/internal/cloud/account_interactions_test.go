@@ -114,7 +114,7 @@ func TestPiInteractionScopeAndIndexCanonicalization(t *testing.T) {
 		t.Fatalf("canonical ref = %#v", canonical.Refs[0])
 	}
 	encoded, _ := json.Marshal(canonical)
-	for _, secret := range []string{projectSession.Cwd, privateSession.Cwd, projectSession.NativeID, privateSession.NativeID} {
+	for _, secret := range []string{projectSession.Cwd, privateSession.Cwd} {
 		if strings.Contains(string(encoded), secret) {
 			t.Fatalf("canonical index leaked %q: %s", secret, encoded)
 		}
@@ -128,7 +128,7 @@ func TestPiInteractionScopeAndIndexCanonicalization(t *testing.T) {
 		t.Fatalf("canonical status index = %#v unknown=%t ok=%t", canonicalStatus, unknown, ok)
 	}
 	statusJSON, _ := json.Marshal(canonicalStatus)
-	for _, secret := range []string{projectSession.Cwd, privateSession.Cwd, projectSession.NativeID, privateSession.NativeID} {
+	for _, secret := range []string{projectSession.Cwd, privateSession.Cwd} {
 		if strings.Contains(string(statusJSON), secret) {
 			t.Fatalf("canonical status index leaked %q: %s", secret, statusJSON)
 		}
@@ -137,7 +137,7 @@ func TestPiInteractionScopeAndIndexCanonicalization(t *testing.T) {
 	if !server.writeAccountInteractionEnvelope(statusRecorder, sessionViewer, accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}, statusEnvelope) {
 		t.Fatal("authorized Pi status index was not written")
 	}
-	if body := statusRecorder.Body.String(); !strings.Contains(body, "event: pi_session_status") || !strings.Contains(body, `"sessionId":"`+privateSession.ID+`"`) || strings.Contains(body, privateSession.Cwd) || strings.Contains(body, privateSession.NativeID) {
+	if body := statusRecorder.Body.String(); !strings.Contains(body, "event: pi_session_status") || !strings.Contains(body, `"sessionId":"`+privateSession.ID+`"`) || strings.Contains(body, privateSession.Cwd) {
 		t.Fatalf("unsafe Pi status SSE: %s", body)
 	}
 
@@ -148,14 +148,14 @@ func TestPiInteractionScopeAndIndexCanonicalization(t *testing.T) {
 		t.Fatalf("canonical approval = %#v ok=%t", canonicalApproval, ok)
 	}
 	approvalJSON, _ := json.Marshal(canonicalApproval)
-	if strings.Contains(string(approvalJSON), privateSession.NativeID) || strings.Contains(string(approvalJSON), privateSession.Cwd) {
-		t.Fatalf("canonical approval leaked native metadata: %s", approvalJSON)
+	if strings.Contains(string(approvalJSON), privateSession.Cwd) {
+		t.Fatalf("canonical approval leaked local metadata: %s", approvalJSON)
 	}
 	recorder := httptest.NewRecorder()
 	if !server.writeAccountInteractionEnvelope(recorder, sessionViewer, accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}, approval) {
 		t.Fatal("authorized Pi fallback event was not written")
 	}
-	if strings.Contains(recorder.Body.String(), privateSession.NativeID) || !strings.Contains(recorder.Body.String(), `"sessionId":"`+privateSession.ID+`"`) {
+	if !strings.Contains(recorder.Body.String(), `"sessionId":"`+privateSession.ID+`"`) {
 		t.Fatalf("unsafe Pi fallback SSE: %s", recorder.Body.String())
 	}
 	oversized := protocol.Envelope{Event: "pi-approval", Body: []byte(strings.Repeat("x", protocol.MaxPiApprovalSnapshotBytes+1))}
@@ -207,15 +207,15 @@ func TestPiApprovalIndexUnknownSessionMaterializesForFullDevice(t *testing.T) {
 		t.Fatal("full-device unknown replacement was not emitted")
 	}
 	body := recorder.Body.String()
-	if !strings.Contains(body, "event: pi_approval_index") || strings.Contains(body, "event: source_resync") || strings.Contains(body, `"refs":[]`) || strings.Contains(body, "/unknown/secret") || strings.Contains(body, "unknown_native") {
+	if !strings.Contains(body, "event: pi_approval_index") || strings.Contains(body, "event: source_resync") || strings.Contains(body, `"refs":[]`) || strings.Contains(body, "/unknown/secret") {
 		t.Fatalf("unsafe full-device replacement payload: %s", body)
 	}
-	canonicalID := PiSessionID(device.ID, "/unknown/secret", "unknown_native", server.resources.hmacSecret)
-	if !strings.Contains(body, `"sessionId":"`+canonicalID+`"`) {
+	sessionID := "unknown_native"
+	if !strings.Contains(body, `"sessionId":"`+sessionID+`"`) {
 		t.Fatalf("materialized session missing from replacement: %s", body)
 	}
 	var materialized int
-	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM pi_sessions WHERE id = ? AND device_id = ? AND cwd = ? AND native_id = ?`, canonicalID, device.ID, "/unknown/secret", "unknown_native").Scan(&materialized); err != nil || materialized != 1 {
+	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM pi_sessions WHERE id = ? AND device_id = ? AND cwd = ? AND native_id = ?`, sessionID, device.ID, "/unknown/secret", "unknown_native").Scan(&materialized); err != nil || materialized != 1 {
 		t.Fatalf("materialized session count = %d, err = %v", materialized, err)
 	}
 	recorder = httptest.NewRecorder()
@@ -245,10 +245,10 @@ func TestPiApprovalIndexUnknownSessionMaterializesForAuthorizedProject(t *testin
 		t.Fatal("authorized project replacement was not emitted")
 	}
 	body := recorder.Body.String()
-	authorizedID := PiSessionID(device.ID, known.Cwd, "new_native", server.resources.hmacSecret)
-	privateID := PiSessionID(device.ID, "/private/project", "private_native", server.resources.hmacSecret)
-	if !strings.Contains(body, authorizedID) || strings.Contains(body, privateID) || strings.Contains(body, "new_native") || strings.Contains(body, known.Cwd) {
-		t.Fatalf("project-scoped replacement was not canonical and isolated: %s", body)
+	authorizedID := "new_native"
+	privateID := "private_native"
+	if !strings.Contains(body, authorizedID) || strings.Contains(body, privateID) || strings.Contains(body, known.Cwd) {
+		t.Fatalf("project-scoped replacement was not isolated: %s", body)
 	}
 	var privateCount int
 	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM pi_sessions WHERE id = ?`, privateID).Scan(&privateCount); err != nil || privateCount != 0 {
@@ -265,9 +265,9 @@ func TestPiInteractionScopeRejectsCrossDeviceProjectRelationship(t *testing.T) {
 	firstMeta := insertPiEventSession(t, server, first, admin.ID, "/first", "native_first")
 	cwd := "/cross-device-secret"
 	nativeID := "native_cross"
-	canonicalID := PiSessionID(second.ID, cwd, nativeID, server.resources.hmacSecret)
+	sessionID := nativeID
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := server.resources.db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, active, created_at, modified_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`, canonicalID, second.ID, firstMeta.ProjectID, admin.ID, nativeID, cwd, now, now, now); err != nil {
+	if _, err := server.resources.db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, active, created_at, modified_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`, sessionID, second.ID, firstMeta.ProjectID, admin.ID, nativeID, cwd, now, now, now); err != nil {
 		t.Fatal(err)
 	}
 	scope, err := server.piInteractionScope(admin, second.ID)
@@ -327,10 +327,10 @@ func TestAccountPiSessionActivityScopeAndPayload(t *testing.T) {
 	sessionViewer := createUser(t, server, cookie, `{"username":"activity-session","password":"password123","role":"member"}`)
 	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
 	meta := insertPiEventSession(t, server, device, owner.ID, "/secret/project", "native_secret")
-	other := insertPiEventSession(t, server, device, owner.ID, "/secret/other", meta.NativeID)
+	other := insertPiEventSession(t, server, device, owner.ID, "/secret/other", "native_other")
 	sibling := *meta
 	sibling.NativeID = "native_sibling"
-	sibling.ID = PiSessionID(device.ID, sibling.Cwd, sibling.NativeID, server.resources.hmacSecret)
+	sibling.ID = sibling.NativeID
 	if err := server.upsertPiSession(&sibling); err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +438,7 @@ func TestAccountPiSessionActivityUnknownTupleDiscovery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			event := piReplacementEvent(tc.native, "discovery body must not persist")
 			event.Cwd = tc.cwd
-			id := PiSessionID(device.ID, tc.cwd, tc.native, server.resources.hmacSecret)
+			id := tc.native
 			_, beforeErr := server.piSessionByID(id)
 			recorder := httptest.NewRecorder()
 			if got := server.writeAccountInteractionEnvelope(recorder, tc.user, source, piEventEnvelope("pi", event)); got != tc.want {
@@ -480,13 +480,6 @@ func TestAccountPiSessionActivityLegacyAndCwd(t *testing.T) {
 		t.Fatal("unique legacy tuple rejected")
 	}
 	assertPiSessionActivityPayload(t, recorder, meta, event)
-	insertPiEventSession(t, server, device, owner.ID, "/legacy/two", meta.NativeID)
-	for _, user := range []User{viewer, owner} {
-		recorder = httptest.NewRecorder()
-		if server.writeAccountInteractionEnvelope(recorder, user, source, legacy) || recorder.Body.Len() != 0 {
-			t.Fatal("legacy native ID ambiguous outside user scope was accepted")
-		}
-	}
 	envelopeScoped := legacy
 	envelopeScoped.ProjectPath = meta.Cwd
 	recorder = httptest.NewRecorder()
@@ -635,10 +628,10 @@ func assertPiSessionActivityPayload(t *testing.T, recorder *httptest.ResponseRec
 		ProjectPath: "pi-project:" + meta.ProjectID, SessionID: meta.ID,
 		Epoch: event.Epoch, Sequence: event.Sequence, Status: event.Status,
 	}
-	if got != want || !strings.HasPrefix(got.SessionID, "pis_") {
+	if got != want {
 		t.Fatalf("activity = %#v, want %#v", got, want)
 	}
-	for _, secret := range []string{meta.Cwd, meta.NativeID, `"body"`, `"messages"`, `"text"`, `"tools"`, `"input"`, `"output"`, `"cwd"`, "secret assistant text", "secret tool output", "secret/tool-input", "forged-device", "forged-project"} {
+	for _, secret := range []string{meta.Cwd, `"body"`, `"messages"`, `"text"`, `"tools"`, `"input"`, `"output"`, `"cwd"`, "secret assistant text", "secret tool output", "secret/tool-input", "forged-device", "forged-project"} {
 		if strings.Contains(recorder.Body.String(), secret) {
 			t.Fatalf("account activity leaked %q: %s", secret, recorder.Body.String())
 		}

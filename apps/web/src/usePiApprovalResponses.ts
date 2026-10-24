@@ -70,7 +70,7 @@ export function usePiApprovalResponses({
   }
 
   async function clearSessionApprovals(deviceId = selectedDeviceId, sessionId = selectedSessionId): Promise<boolean> {
-    if (!deviceId || !sessionId.startsWith("pis_")) return false;
+    if (!deviceId || !isValidPiSessionId(sessionId)) return false;
     setError("");
     try {
       await clearPiApprovals(deviceId, sessionId);

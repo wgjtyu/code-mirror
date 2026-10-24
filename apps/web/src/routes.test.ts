@@ -396,8 +396,8 @@ describe("inbox interaction route codec", () => {
 
   it("round-trips the distinct Pi approval inbox route", () => {
     expect(inboxInteractionPath("dev_1", "pi-approval", "pia_1")).toBe("/inbox/dev_1/pi-approval/pia_1");
-    expect(inboxInteractionPath("dev_1", "pi-approval", "pia_1", "pi-project:pip_1", "pis_1")).toBe(
-      "/inbox/dev_1/pi-approval/pia_1?projectPath=pi-project%3Apip_1&sessionId=pis_1",
+    expect(inboxInteractionPath("dev_1", "pi-approval", "pia_1", "pi-project:pip_1", "native_1")).toBe(
+      "/inbox/dev_1/pi-approval/pia_1?projectPath=pi-project%3Apip_1&sessionId=native_1",
     );
     expect(parseRoute("/inbox/dev_1/pi-approval/pia_1")).toEqual({
       name: "inboxInteraction",

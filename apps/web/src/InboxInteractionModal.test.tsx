@@ -9,7 +9,7 @@ import { listPiApprovalHistory } from "./api";
 
 const piApprovalHistoryItem = vi.hoisted(() => ({
   id: "pia_1",
-  sessionId: "pis_1",
+  sessionId: "native_1",
   tool: "bash" as const,
   path: "/workspace/app/script.sh",
   command: "npm run deploy",
@@ -33,7 +33,7 @@ const approval: PendingPiApproval = {
   id: "pia_1",
   deviceId: "dev_1",
   projectPath: "/workspace/app",
-  sessionId: "pis_1",
+  sessionId: "native_1",
   tool: "write",
   path: "/workspace/app/file.ts",
   createdAt: "2026-08-21T09:00:00Z",
@@ -42,7 +42,7 @@ const interaction: InboxInteraction = { kind: "pi-approval", item: approval };
 const historyEntry: InboxHistoryItem = {
   id: "pi-history:pia_1",
   kind: "pi-approval",
-  item: { deviceId: "dev_1", sessionId: "pis_1", tool: "bash" },
+  item: { deviceId: "dev_1", sessionId: "native_1", tool: "bash" },
   response: "session",
   respondedAt: Date.parse("2026-01-01T00:00:02.000Z"),
 };

@@ -138,7 +138,7 @@ func TestPiRuntimeSessionCreateRejectsNativeID(t *testing.T) {
 func TestPiRuntimeSessionGetRequiresCwdAndNativeID(t *testing.T) {
 	rt := newTestRuntime(t, Config{PiBridgePath: "/nonexistent", WorkspaceRoots: []string{"/work"}})
 	rt.setStateLocked(PiStateReady, PiErrNone)
-	resp, err := rt.Handle(context.Background(), protocol.Envelope{ID: "ca-7", Type: protocol.MessageTypeRequest, Method: http.MethodPost, Path: "/cm/coding-agent", CloudOrigin: true, Body: json.RawMessage(`{"operation":"session.get","sessionId":"pis_abc"}`)})
+	resp, err := rt.Handle(context.Background(), protocol.Envelope{ID: "ca-7", Type: protocol.MessageTypeRequest, Method: http.MethodPost, Path: "/cm/coding-agent", CloudOrigin: true, Body: json.RawMessage(`{"operation":"session.get","sessionId":"native_abc"}`)})
 	if err != nil {
 		t.Fatalf("handle: %v", err)
 	}

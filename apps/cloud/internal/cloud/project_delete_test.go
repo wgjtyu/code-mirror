@@ -35,7 +35,7 @@ func TestProjectDeletionCascadesPiSessionsAndAssociatedResources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	networkID := PiSessionID(device.ID, "/workspace/app", "native_root", server.resources.hmacSecret)
+	networkID := "native_root"
 	projectID, sessionID := seedPiProjectAndSession(t, server, owner.ID, device.ID, "/workspace/app", networkID, "native_root")
 	shared := createUser(t, server, adminCookie, `{"username":"shared","password":"password123","role":"member"}`)
 	projectGrant := shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, shared.ID, resourceRoleViewer)
@@ -102,7 +102,7 @@ func TestProjectDeletionRequiresOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	projectID, _ := seedPiProjectAndSession(t, server, owner.ID, device.ID, "/workspace/app", PiSessionID(device.ID, "/workspace/app", "native", server.resources.hmacSecret), "native")
+	projectID, _ := seedPiProjectAndSession(t, server, owner.ID, device.ID, "/workspace/app", "native", "native")
 	shareDeviceForTest(t, server, adminCookie, device.ID, operator.ID, resourceRoleOperator)
 
 	recorder := httptest.NewRecorder()
@@ -122,7 +122,7 @@ func TestProjectDeletionBusySessionLeavesCloudStateIntact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sessionID := PiSessionID(device.ID, "/workspace/app", "native_busy", server.resources.hmacSecret)
+	sessionID := "native_busy"
 	projectID, _ := seedPiProjectAndSession(t, server, owner.ID, device.ID, "/workspace/app", sessionID, "native_busy")
 	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
 		if req.Method == http.MethodPost && req.Path == "/cm/coding-agent" {

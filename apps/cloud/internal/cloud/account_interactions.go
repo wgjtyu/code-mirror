@@ -611,7 +611,7 @@ WHERE ps.device_id = ?`, deviceID)
 		return scope, err
 	}
 	for _, meta := range metas {
-		if meta.ID != PiSessionID(meta.DeviceID, meta.Cwd, meta.NativeID, s.resources.hmacSecret) || !s.canAccessPiSession(user, meta, resourceRoleViewer) {
+		if !s.canAccessPiSession(user, meta, resourceRoleViewer) {
 			continue
 		}
 		key := piInteractionExactKey{Cwd: meta.Cwd, NativeID: meta.NativeID}
@@ -831,7 +831,7 @@ func (s *Server) materializePiIndexSessions(deviceID string, refs []piInteractio
 		}
 		now := time.Now().UTC()
 		_ = s.upsertPiSession(&piSessionRow{
-			ID: PiSessionID(deviceID, ref.Cwd, ref.NativeID, s.resources.hmacSecret), DeviceID: deviceID,
+			ID: ref.NativeID, DeviceID: deviceID,
 			ProjectID: project.ID, OwnerUserID: ownerUserID, NativeID: ref.NativeID, Cwd: ref.Cwd,
 			Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now,
 		})
