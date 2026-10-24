@@ -130,12 +130,15 @@ export function subscribePiSessionEvents(
     } catch {
       // 无法解析的帧也按丢弃记录。
     }
+    // 设备级直连流包含其他会话的帧。它们被过滤是正常行为，只有本会话的帧
+    // 翻译失败才值得告警。
+    if (nativeId !== sessionId) return;
     void logFrontend("warn", "frontend pi direct frame dropped", {
       deviceId,
       sessionId,
       nativeId,
       cwd,
-      sessionMatches: nativeId === sessionId,
+      sessionMatches: true,
     });
   };
 

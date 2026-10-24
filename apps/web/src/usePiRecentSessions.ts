@@ -149,13 +149,18 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
                     } });
                 }
                 const state = useWebStore.getState();
+                // 只预取当前视口内的卡片。没有可见会话时只刷新元数据，
+                // 不再为整页看不见的最近会话拉取正文。
+                const visibleKeys = new Set(state.visibleSessionKeys);
                 const recent = deviceIds.flatMap((deviceId) => recentSessionCandidates(deviceId,
                     latest.current.sessionResources, Date.now(), projects(), [], state.messagesBySessionKey, state.observedSessionActivityByKey))
                     .sort((a, b) => b.activityTime - a.activityTime)
-                    .filter((session) => authorizedSession(session.deviceId, session.id)).slice(0, PREVIEW_LIMIT);
+                    .filter((session) => authorizedSession(session.deviceId, session.id))
+                    .filter((session) => visibleKeys.has(sessionKey(session.deviceId, session.id)))
+                    .slice(0, PREVIEW_LIMIT);
                 const targets = new Map(recent.map((session) => [sessionKey(session.deviceId, session.id), { deviceId: session.deviceId, sessionId: session.id }]));
                 for (const [key, target] of dirtySessions) {
-                    if (authorizedSession(target.deviceId, target.sessionId)) targets.set(key, target);
+                    if (authorizedSession(target.deviceId, target.sessionId) && visibleKeys.has(key)) targets.set(key, target);
                 }
                 for (const [key, { deviceId, sessionId }] of targets) {
                     jobs.push({ key: keyFor("history", deviceId, sessionId), ttl: HISTORY_TTL,
@@ -288,6 +293,9 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
         };
     }, [options.auth, options.userId, deviceIdsKey]);
 
+    // 视口变化后重新调度：新进入视口的会话需要立即预取。
+    const visibleSessionKeysSignature = useWebStore((state) => state.visibleSessionKeys.join("\u0000"));
     useEffect(() => { wake.current(); }, [options.projectResources, options.sessionResources,
-        options.projectsAuthoritativelyFetched, options.sessionsAuthoritativelyFetched]);
+        options.projectsAuthoritativelyFetched, options.sessionsAuthoritativelyFetched,
+        visibleSessionKeysSignature]);
 }

@@ -130,6 +130,9 @@ type WebState = {
   // Pi 会话的直连路由表：`${deviceId}:${sessionId}` -> 原生 id、真实工作目录和
   // Cloud 项目 id。中继响应（session.list/get/create）是唯一写入源（ADR-0097）。
   piRoutingBySessionKey: Record<string, { nativeId: string; directory: string; projectId: string }>;
+  // 会话列表当前视口内可见的会话 key（`${deviceId}:${sessionId}`）。最近会话的
+  // 正文预取只针对这些会话，避免为整页看不见的卡片拉取历史。
+  visibleSessionKeys: string[];
   selectedSessionIdByProjectKey: Record<string, string>;
   hasOlderSessionsByProjectKey: Record<string, boolean>;
   sessionProjectIndex: Record<string, SessionProjectInfo>;
@@ -192,6 +195,7 @@ type WebState = {
   setActiveProjectPath: (value: string) => void;
   setSessions: (value: Updater<Session[]>) => void;
   rememberPiRouting: (deviceId: string, sessions: Array<{ id: string; nativeId?: string; directory?: string; projectId?: string }>) => void;
+  setVisibleSessionKeys: (keys: string[]) => void;
   setProjectSessionCache: (
     projectKey: string,
     sessions: Session[],
@@ -374,6 +378,7 @@ export const useWebStore = create<WebState>()(
       sessions: [],
       sessionsByProjectKey: {},
       piRoutingBySessionKey: {},
+      visibleSessionKeys: [],
       selectedSessionIdByProjectKey: {},
       hasOlderSessionsByProjectKey: {},
       sessionProjectIndex: {},
@@ -442,6 +447,14 @@ export const useWebStore = create<WebState>()(
             }
           }
           return { piRoutingBySessionKey: next };
+        }),
+      setVisibleSessionKeys: (keys) =>
+        set((state) => {
+          const next = Array.from(new Set(safeArray(keys).filter((key) => typeof key === "string" && key)));
+          if (next.length === state.visibleSessionKeys.length && next.every((key, index) => key === state.visibleSessionKeys[index])) {
+            return state;
+          }
+          return { visibleSessionKeys: next };
         }),
       setProjectSessionCache: (
         projectKey,
@@ -1395,6 +1408,7 @@ export const useWebStore = create<WebState>()(
           sessionRuntimeStatusByProjectKey: {},
           piFallbackRuntimeStatusByProjectKey: {},
           piRoutingBySessionKey: {},
+          visibleSessionKeys: [],
           piAccountStatusDeviceIds: [],
           mainSessionIDsByProjectKey: {},
           selectedSessionId: "",

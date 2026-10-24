@@ -1,6 +1,6 @@
 import { Badge, Box, Group, Paper, ScrollArea, Text, Title } from "@mantine/core";
 import { Link, useLocation } from "react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   MessageBundle,
   ProjectResource,
@@ -36,6 +36,8 @@ type RecentDeviceSessionsPanelProps = {
   sessionResources: SessionResource[];
   projectResources: ProjectResource[];
   eventState: RecentDeviceSessionsEventState;
+  // 上报视口内可见的会话 key，供最近会话的正文预取使用。
+  onVisibleSessionKeysChange?: (keys: string[]) => void;
 };
 
 export function RecentDeviceSessionsPanel({
@@ -45,7 +47,9 @@ export function RecentDeviceSessionsPanel({
   sessionResources,
   projectResources,
   eventState,
+  onVisibleSessionKeysChange,
 }: RecentDeviceSessionsPanelProps) {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
     const location = useLocation();
   const runtime = useWebStore((state) => state.messagesBySessionKey);
   const observedActivity = useWebStore(
@@ -114,6 +118,34 @@ export function RecentDeviceSessionsPanel({
       canceled = true;
     };
   }, [deviceId, cacheKeys.join("\0"), Object.keys(runtime).join("\0")]);
+  const candidateKeys = candidates.map((session) => `${session.deviceId || deviceId}:${session.id}`);
+  const candidateKeysSignature = candidateKeys.join("\u0000");
+  useEffect(() => {
+    if (!onVisibleSessionKeysChange) return;
+    const viewport = viewportRef.current;
+    if (!viewport || !("IntersectionObserver" in window)) {
+      onVisibleSessionKeysChange(candidateKeys);
+      return;
+    }
+    const visibleKeys = new Set<string>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const key = (entry.target as HTMLElement).dataset.sessionKey || "";
+          if (!key) continue;
+          if (entry.isIntersecting) visibleKeys.add(key);
+          else visibleKeys.delete(key);
+        }
+        onVisibleSessionKeysChange([...visibleKeys]);
+      },
+      { root: viewport, rootMargin: "80px 0px", threshold: 0 },
+    );
+    const elements = Array.from(viewport.querySelectorAll<HTMLElement>("[data-session-key]"));
+    for (const element of elements) observer.observe(element);
+    return () => observer.disconnect();
+  }, [candidateKeysSignature, onVisibleSessionKeysChange]);
+  // 离开列表页后清空可见集合，避免预取继续使用旧视口。
+  useEffect(() => () => onVisibleSessionKeysChange?.([]), [onVisibleSessionKeysChange]);
   const projects = new Map(
     projectResources.map((project) => [project.id, project]),
   );
@@ -128,7 +160,7 @@ export function RecentDeviceSessionsPanel({
           </Text>
         </>
       )}
-      <ScrollArea className="recent-sessions-scroll">
+      <ScrollArea className="recent-sessions-scroll" viewportRef={viewportRef}>
         <Box className="recent-sessions-list">
           {candidates.length === 0 ? (
             <Text c="dimmed" py="xl">
@@ -202,6 +234,7 @@ export function RecentDeviceSessionsPanel({
                   withBorder
                   p="sm"
                   key={key}
+                  data-session-key={key}
                   className="recent-session-card"
                   aria-label={`Open ${session.title?.trim() || session.id}`}
                 >

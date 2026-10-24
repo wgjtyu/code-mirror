@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { ProjectResource, Session, SessionResource } from "./api";
+import { useWebStore } from "./store";
 
 type UseAppRuntimeRefsOptions = {
   activeDirectory: string;
@@ -21,6 +22,8 @@ export function useAppRuntimeRefs({ activeDirectory, selectedDeviceId, selectedS
 
   const handleVisibleSessionKeysChange = useCallback((keys: string[]) => {
     visibleSessionKeysRef.current = new Set(keys);
+    // 最近会话的正文预取只覆盖视口内的卡片。
+    useWebStore.getState().setVisibleSessionKeys(keys);
   }, []);
 
   useEffect(() => {
