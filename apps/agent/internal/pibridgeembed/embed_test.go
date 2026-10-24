@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -19,14 +20,15 @@ func TestEmbeddedBridgeUsesSecondBasedShellTimeouts(t *testing.T) {
 		t.Fatal(err)
 	}
 	main := files[bridgeMain]
-	for _, required := range [][]byte{
-		[]byte("const MILLISECONDS_PER_SECOND = 1000;"),
-		[]byte("timeout: DEFAULT_BASH_TIMEOUT_SECONDS * MILLISECONDS_PER_SECOND"),
-		[]byte("const timeoutMilliseconds = value.timeout * MILLISECONDS_PER_SECOND;"),
-		[]byte("input.timeout = timeoutMilliseconds;"),
-		[]byte("'tool_timed_out'"),
+	// esbuild prints 1000 as 1e3, so accept either spelling of the constant.
+	for _, required := range []*regexp.Regexp{
+		regexp.MustCompile(`MILLISECONDS_PER_SECOND = (?:1000|1e3);`),
+		regexp.MustCompile(`timeout: DEFAULT_BASH_TIMEOUT_SECONDS \* MILLISECONDS_PER_SECOND`),
+		regexp.MustCompile(`const timeoutMilliseconds = value\.timeout \* MILLISECONDS_PER_SECOND;`),
+		regexp.MustCompile(`input\.timeout = timeoutMilliseconds;`),
+		regexp.MustCompile(`["']tool_timed_out["']`),
 	} {
-		if !bytes.Contains(main, required) {
+		if !required.Match(main) {
 			t.Fatalf("embedded Pi bridge is stale: missing %q", required)
 		}
 	}
