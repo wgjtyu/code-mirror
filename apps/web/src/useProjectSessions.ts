@@ -2025,19 +2025,58 @@ export function useProjectSessions({
       setBusyAction("loadMessages");
       setError("");
     }
+    // 实时快照返回空会让事件流进入退避重试。记录具体原因，避免只能看到
+    // 反复出现的 chat.history 请求。
+    const logRealtimeSnapshotEmpty = (reason: string, extra: Record<string, unknown> = {}) => {
+      if (!options.realtimeSnapshot) return;
+      const state = useWebStore.getState();
+      void logFrontend("info", "frontend pi snapshot empty", {
+        deviceID: requestDeviceId,
+        sessionID: sessionId,
+        reason,
+        requestDirectory,
+        selectedDeviceID: state.selectedDeviceId,
+        selectedSessionID: state.selectedSessionId,
+        activeProjectPath: state.activeProjectPath,
+        ...extra,
+      });
+    };
     try {
       if (isValidPiSessionId(sessionId)) {
         // 有本地锚点时只拉增量；没有缓存或锚点失效时 bridge 返回尾部窗口。
         // 先完成请求代际校验，再提交，避免过期响应改写缓存。
         const loaded = await fetchPiChatHistoryDelta(piUserId, requestDeviceId, sessionId, { signal, request: piRequest });
-        if (!loaded) return;
-        if (!isCurrentMessageRequest(generation, requestDeviceId, requestDirectory, sessionId, signal)) return;
-        if (!piRequest || !isPiChatScopeCurrent(piRequest)) return;
+        if (!loaded) {
+          logRealtimeSnapshotEmpty("loader_missing");
+          return;
+        }
+        if (!isCurrentMessageRequest(generation, requestDeviceId, requestDirectory, sessionId, signal)) {
+          logRealtimeSnapshotEmpty("request_superseded", {
+            generation,
+            currentGeneration: messageRequestIdRef.current,
+            selectedSessionMatches: useWebStore.getState().selectedSessionId === sessionId,
+            activeProjectPathMatches: useWebStore.getState().activeProjectPath === requestDirectory,
+            aborted: Boolean(signal?.aborted),
+          });
+          return;
+        }
+        if (!piRequest || !isPiChatScopeCurrent(piRequest)) {
+          logRealtimeSnapshotEmpty("scope_lost");
+          return;
+        }
         const history = loaded.history;
         const committed = commitPiChatHistoryResult(piUserId, requestDeviceId, sessionId, loaded, { select: true });
         const cursor = getPiChatCursor(piUserId, requestDeviceId, sessionId);
         if (!committed) {
             if (cursor) setSessionStatus(cursor.status);
+            if (!cursor || cursor.epoch !== history.cursor.epoch) {
+              logRealtimeSnapshotEmpty("commit_rejected", {
+                hasCursor: Boolean(cursor),
+                cursorEpochMatches: Boolean(cursor && cursor.epoch === history.cursor.epoch),
+                historySequence: history.cursor.sequence,
+                cursorSequence: cursor ? cursor.sequence : null,
+              });
+            }
             return options.realtimeSnapshot && cursor?.epoch === history.cursor.epoch ? cursor : undefined;
         }
         setOlderMessagesAvailable(sessionId, false);
@@ -2051,6 +2090,7 @@ export function useProjectSessions({
     } catch (err) {
       if (isAbortError(err) || signal?.aborted) return;
       if (generation !== messageRequestIdRef.current) return;
+      logRealtimeSnapshotEmpty("fetch_failed", { message: errorMessage(err) });
       void logFrontend("warn", "frontend session messages load failed", {
         deviceID: requestDeviceId,
         error: errorMessage(err),
