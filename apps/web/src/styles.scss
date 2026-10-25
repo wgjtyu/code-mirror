@@ -782,8 +782,7 @@ body {
   background: var(--cm-amber-50);
 }
 
-.session-card.archived,
-.mobile-session-card.archived {
+.session-card.archived {
   opacity: 0.82;
 }
 
@@ -1287,11 +1286,6 @@ body {
 }
 
 @media (max-width: 48em), (max-height: 500px) and (pointer: coarse) {
-  .mobile-session-card .session-star-action,
-  .mobile-session-card .session-overflow-action {
-    min-width: 44px;
-    min-height: 44px;
-  }
   .model-picker-modal-mobile {
     border-radius: 0 !important;
     border-left: 0 !important;
@@ -3766,8 +3760,7 @@ button.tool-card-summary:hover {
     overflow: hidden;
   }
 
-  .mobile-project-card,
-  .mobile-session-card {
+  .mobile-project-card {
     position: relative;
     width: 100%;
     min-height: 84px;
@@ -3787,18 +3780,12 @@ button.tool-card-summary:hover {
       box-shadow 160ms ease;
   }
 
-  .mobile-session-card {
-    cursor: default;
-  }
-
-  .mobile-project-card > *,
-  .mobile-session-card > * {
+  .mobile-project-card > * {
     position: relative;
     z-index: 1;
   }
 
-  .mobile-project-card.active,
-  .mobile-session-card.active {
+  .mobile-project-card.active {
     border-color: rgb(var(--cm-rgb-blue) / 0.42);
     background: linear-gradient(135deg, rgb(var(--cm-rgb-blue-tint) / 0.96), var(--cm-surface-solid));
     box-shadow:
@@ -3806,23 +3793,7 @@ button.tool-card-summary:hover {
       0 10px 24px rgb(var(--cm-rgb-blue) / 0.08);
   }
 
-  .mobile-session-main-button {
-    display: block;
-    flex: 1 1 0;
-    max-width: 100%;
-    min-width: 0;
-    padding: 0;
-    overflow: hidden;
-    border: 0;
-    color: inherit;
-    font: inherit;
-    text-align: left;
-    background: transparent;
-    cursor: pointer;
-  }
-
-  .mobile-project-card.role-owner,
-  .mobile-session-card.role-owner {
+  .mobile-project-card.role-owner {
     background: linear-gradient(
       135deg,
       rgb(var(--cm-rgb-green-soft) / 0.72),
@@ -3830,8 +3801,7 @@ button.tool-card-summary:hover {
     );
   }
 
-  .mobile-project-card.role-operator,
-  .mobile-session-card.role-operator {
+  .mobile-project-card.role-operator {
     background: linear-gradient(
       135deg,
       rgb(var(--cm-rgb-blue-tint) / 0.82),
@@ -3839,8 +3809,7 @@ button.tool-card-summary:hover {
     );
   }
 
-  .mobile-project-card.role-viewer,
-  .mobile-session-card.role-viewer {
+  .mobile-project-card.role-viewer {
     background: linear-gradient(
       135deg,
       rgb(var(--cm-rgb-slate-50) / 0.88),
@@ -3850,10 +3819,7 @@ button.tool-card-summary:hover {
 
   .mobile-project-card.role-owner.active,
   .mobile-project-card.role-operator.active,
-  .mobile-project-card.role-viewer.active,
-  .mobile-session-card.role-owner.active,
-  .mobile-session-card.role-operator.active,
-  .mobile-session-card.role-viewer.active {
+  .mobile-project-card.role-viewer.active {
     border-color: rgb(var(--cm-rgb-blue) / 0.42);
     background: linear-gradient(135deg, rgb(var(--cm-rgb-blue-tint) / 0.96), var(--cm-surface-solid));
     box-shadow:
@@ -3861,63 +3827,22 @@ button.tool-card-summary:hover {
       0 10px 24px rgb(var(--cm-rgb-blue) / 0.08);
   }
 
-  .mobile-session-card-row {
-    align-items: flex-start;
-    min-width: 0;
-  }
-
-  .mobile-project-main,
-  .mobile-session-main {
+  .mobile-project-main {
     flex: 1 1 auto;
     min-width: 0;
   }
 
-  .mobile-session-main {
-    overflow: hidden;
-  }
-
-  .mobile-project-title-group,
-  .mobile-session-title-group {
+  .mobile-project-title-group {
     min-width: 0;
     flex-wrap: nowrap;
   }
 
-  .mobile-project-name,
-  .mobile-session-title {
+  .mobile-project-name {
     flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .mobile-session-title {
-    display: block;
-  }
-
-  .mobile-session-starred {
-    display: inline-flex;
-    flex: 0 0 auto;
-    align-items: center;
-    color: var(--cm-amber);
-  }
-
-  .mobile-session-meta-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    margin-top: 2px;
-  }
-
-  .mobile-session-meta-row .mobile-session-id {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-
-  .mobile-session-meta-row .session-activity,
-  .mobile-session-meta-row .session-status-badge {
-    flex: 0 0 auto;
   }
 
   .mobile-project-path {
@@ -3925,24 +3850,12 @@ button.tool-card-summary:hover {
     overflow-wrap: anywhere;
   }
 
-  .mobile-session-id {
-    display: block;
-    max-width: 100%;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 11px;
-  }
-
-  .mobile-project-side-actions,
-  .mobile-session-side-actions {
+  .mobile-project-side-actions {
     flex: 0 0 auto;
     align-self: flex-start;
   }
 
-  .mobile-project-role-watermark,
-  .mobile-session-role-watermark {
+  .mobile-project-role-watermark {
     position: absolute;
     right: 8px;
     top: 50%;
@@ -3958,13 +3871,11 @@ button.tool-card-summary:hover {
     user-select: none;
   }
 
-  .mobile-project-card.role-operator .mobile-project-role-watermark,
-  .mobile-session-card.role-operator .mobile-session-role-watermark {
+  .mobile-project-card.role-operator .mobile-project-role-watermark {
     color: rgb(var(--cm-rgb-blue) / 0.045);
   }
 
-  .mobile-project-card.role-viewer .mobile-project-role-watermark,
-  .mobile-session-card.role-viewer .mobile-session-role-watermark {
+  .mobile-project-card.role-viewer .mobile-project-role-watermark {
     color: rgb(var(--cm-rgb-muted-2) / 0.045);
   }
 
@@ -4293,30 +4204,6 @@ button.tool-card-summary:hover {
     font-size: 16px;
   }
 
-  .select-card {
-    min-height: 56px;
-  }
-
-  .session-card-main-button {
-    padding: 12px;
-  }
-
-  .session-card-side-actions {
-    padding: 12px 12px 12px 0;
-  }
-
-  .session-card > .mantine-Group-root:first-of-type {
-    align-items: flex-start;
-  }
-
-  .session-card-title {
-    display: -webkit-box;
-    overflow: hidden;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    white-space: normal;
-  }
-
   .device-panel {
     padding-block: 14px !important;
   }
@@ -4332,6 +4219,13 @@ button.tool-card-summary:hover {
     min-width: 44px !important;
     width: 44px !important;
     height: 44px !important;
+  }
+
+  /* 手机端会话卡片与桌面端保持同一尺寸，不继承上面的 44px 触控尺寸。 */
+  .mobile-session-panel .session-card .resource-share-button {
+    width: var(--ai-size) !important;
+    min-width: 0 !important;
+    height: var(--ai-size) !important;
   }
 
   .navbar-inbox-button,

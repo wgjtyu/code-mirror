@@ -5,32 +5,21 @@ import {
   Box,
   Button,
   Card,
-  Code,
   Group,
   Loader,
   Progress,
   ScrollArea,
   Stack,
-  Text,
   Title,
   Tooltip,
 } from "@mantine/core";
-import { IconPlus, IconStarFilled } from "@tabler/icons-react";
+import { IconPlus } from "@tabler/icons-react";
 import { Device, ResourceAccessRole, Session, logFrontend } from "./api";
 import { PendingPiApproval } from "./store";
 import { pendingCountForDeviceSession } from "./pending";
 import { getSessionCardStatus } from "./sessionCardStatus";
-import { SessionStatusBadge } from "./SessionStatusBadge";
+import { SessionCard } from "./SessionCard";
 import { SessionStatusType } from "./sessionStatus";
-import { canOperate, canShare } from "./accessRoles";
-import {
-  SessionActivity,
-  SessionPreferenceActions,
-} from "./SessionPreferenceActions";
-
-function canDeleteSession(role: ResourceAccessRole | undefined) {
-  return role === "owner" || role === "operator";
-}
 
 type MobileSessionListProps = {
   activeDirectory: string;
@@ -358,116 +347,27 @@ export function MobileSessionList({
               });
               const recentlyIdle =
                 !status && Boolean(idleSessionIds?.has(session.id));
-              const accessRole = sessionAccessRoles[session.id];
-              const className = [
-                "mobile-session-card",
-                session.id === selectedSessionId ? "active" : "",
-                accessRole ? `role-${accessRole}` : "",
-              ]
-                .filter(Boolean)
-                .join(" ");
               return (
-                <div
+                <SessionCard
                   key={session.id}
-                  data-session-key={sessionKey(session)}
-                  className={className}
-                >
-                  {accessRole && (
-                    <span
-                      className="mobile-session-role-watermark"
-                      aria-hidden="true"
-                    >
-                      {accessRole}
-                    </span>
-                  )}
-                  <Group
-                    justify="space-between"
-                    gap={8}
-                    wrap="nowrap"
-                    className="mobile-session-card-row"
-                  >
-                    <button
-                      type="button"
-                      className="mobile-session-main-button"
-                      onClick={() => onLoadMessages(session)}
-                    >
-                      <Box className="mobile-session-main" miw={0}>
-                        <Group
-                          gap={6}
-                          wrap="nowrap"
-                          className="mobile-session-title-group"
-                        >
-                          <Text
-                            className="mobile-session-title"
-                            fw={800}
-                            size="sm"
-                          >
-                            {session.title || "Untitled session"}
-                          </Text>
-                          {session.preferenceState === "starred" && (
-                            <span
-                              className="mobile-session-starred"
-                              aria-label="Starred"
-                              title="Starred"
-                            >
-                              <IconStarFilled size={12} />
-                            </span>
-                          )}
-                          {recentlyIdle && (
-                            <span
-                              className="idle-notice-dot"
-                              aria-label="Recently idle"
-                              title="Recently idle"
-                            />
-                          )}
-                        </Group>
-                        <Box className="mobile-session-meta-row">
-                          <Code className="mobile-session-id">
-                            {session.id}
-                          </Code>
-                          <SessionActivity session={session} />
-                          {status && <SessionStatusBadge status={status} />}
-                        </Box>
-                      </Box>
-                    </button>
-                    <Group
-                      gap={6}
-                      wrap="nowrap"
-                      className="mobile-session-side-actions"
-                    >
-                      <SessionPreferenceActions
-                        mobile
-                        compact
-                        session={session}
-                        disabled={preferencePendingSessionIds.has(session.id)}
-                        onPreferenceChange={onPreferenceChange}
-                        onDeleteSession={
-                          onDeleteSession && canDeleteSession(accessRole)
-                            ? onDeleteSession
-                            : undefined
-                        }
-                        deletePending={deletePendingSessionIds.has(session.id)}
-                        deleteDisabled={
-                          sessionRuntimeStatuses[session.id] === "busy" ||
-                          sessionRuntimeStatuses[session.id] === "retry"
-                        }
-                        onShareSession={
-                          canShare(accessRole) ? onShareSession : undefined
-                        }
-                        onRegenerateSessionTitle={
-                          onRegenerateSessionTitle &&
-                          canOperate(accessRole) &&
-                          session.id
-                            ? onRegenerateSessionTitle
-                            : undefined
-                        }
-                        regeneratePending={regeneratingSessionIds.has(
-                          session.id,
-                        )}
-                      />
-                    </Group>
-                  </Group>
-                </div>
+                  session={session}
+                  selected={session.id === selectedSessionId}
+                  accessRole={sessionAccessRoles[session.id]}
+                  status={status}
+                  recentlyIdle={recentlyIdle}
+                  preferencePending={preferencePendingSessionIds.has(session.id)}
+                  deletePending={deletePendingSessionIds.has(session.id)}
+                  deleteDisabled={
+                    sessionRuntimeStatuses[session.id] === "busy" ||
+                    sessionRuntimeStatuses[session.id] === "retry"
+                  }
+                  regenerating={regeneratingSessionIds.has(session.id)}
+                  onLoadMessages={onLoadMessages}
+                  onPreferenceChange={onPreferenceChange}
+                  onShareSession={onShareSession}
+                  onRegenerateSessionTitle={onRegenerateSessionTitle}
+                  onDeleteSession={onDeleteSession}
+                />
               );
             })}
           {onToggleArchived && (
@@ -485,55 +385,18 @@ export function MobileSessionList({
           {archivedExpanded && (
             <Stack id="mobile-archived-session-list" gap="sm">
               {archivedSessions.map((session) => (
-                <div
+                <SessionCard
                   key={session.id}
-                  data-session-key={sessionKey(session)}
-                  className={`mobile-session-card archived ${session.id === selectedSessionId ? "active" : ""}`}
-                >
-                  <Group
-                    justify="space-between"
-                    gap={8}
-                    wrap="nowrap"
-                    className="mobile-session-card-row"
-                  >
-                    <button
-                      type="button"
-                      className="mobile-session-main-button"
-                      onClick={() => onLoadMessages(session)}
-                    >
-                      <Group
-                        gap={6}
-                        wrap="nowrap"
-                        className="mobile-session-title-group"
-                      >
-                        <Text className="mobile-session-title" fw={800} size="sm">
-                          {session.title || "Untitled session"}
-                        </Text>
-                      </Group>
-                      <Box className="mobile-session-meta-row">
-                        <Code className="mobile-session-id">
-                          {session.id}
-                        </Code>
-                        <SessionActivity session={session} />
-                      </Box>
-                    </button>
-                    <SessionPreferenceActions
-                      mobile
-                      compact
-                      session={session}
-                      disabled={preferencePendingSessionIds.has(session.id)}
-                      onPreferenceChange={onPreferenceChange}
-                      onDeleteSession={
-                        onDeleteSession &&
-                        canDeleteSession(sessionAccessRoles[session.id])
-                          ? onDeleteSession
-                          : undefined
-                      }
-                      deletePending={deletePendingSessionIds.has(session.id)}
-                      deleteDisabled={false}
-                    />
-                  </Group>
-                </div>
+                  session={session}
+                  archived
+                  selected={session.id === selectedSessionId}
+                  accessRole={sessionAccessRoles[session.id]}
+                  preferencePending={preferencePendingSessionIds.has(session.id)}
+                  deletePending={deletePendingSessionIds.has(session.id)}
+                  onLoadMessages={onLoadMessages}
+                  onPreferenceChange={onPreferenceChange}
+                  onDeleteSession={onDeleteSession}
+                />
               ))}
               {archivedLoading && <Loader size="xs" />}
               {hasOlderArchivedSessions &&

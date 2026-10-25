@@ -4,38 +4,21 @@ import {
   Badge,
   Button,
   Card,
-  Code,
   Group,
   Loader,
   Progress,
   ScrollArea,
   Stack,
-  Text,
   Title,
   Tooltip,
 } from "@mantine/core";
-import { useClipboard } from "@mantine/hooks";
-import {
-  IconArrowLeft,
-  IconPlus,
-  IconRefresh,
-  IconShare3,
-} from "@tabler/icons-react";
+import { IconArrowLeft, IconPlus } from "@tabler/icons-react";
 import { Device, ResourceAccessRole, Session, logFrontend } from "./api";
 import { PendingPiApproval } from "./store";
 import { pendingCountForDeviceSession } from "./pending";
 import { getSessionCardStatus } from "./sessionCardStatus";
-import { SessionStatusBadge } from "./SessionStatusBadge";
+import { SessionCard } from "./SessionCard";
 import { SessionStatusType } from "./sessionStatus";
-import { canOperate, canShare } from "./accessRoles";
-import {
-  SessionActivity,
-  SessionPreferenceActions,
-} from "./SessionPreferenceActions";
-
-function canDeleteSession(role: ResourceAccessRole | undefined) {
-  return role === "owner" || role === "operator";
-}
 
 export function SessionList({
   activeDirectory,
@@ -379,128 +362,27 @@ export function SessionList({
               });
               const recentlyIdle =
                 !status && Boolean(idleSessionIds?.has(session.id));
-              const accessRole = sessionAccessRoles[session.id];
-              const className = [
-                "select-card",
-                "session-card",
-                session.id === selectedSessionId ? "active" : "",
-                accessRole ? `role-${accessRole}` : "",
-              ]
-                .filter(Boolean)
-                .join(" ");
-              const hasPreferenceActions = Boolean(
-                onPreferenceChange ||
-                  (onDeleteSession && canDeleteSession(accessRole)),
-              );
-              const showShareAction = canShare(accessRole);
-              const showRegenerateAction = Boolean(
-                onRegenerateSessionTitle && canOperate(accessRole) && session.id,
-              );
               return (
-                <Card
+                <SessionCard
                   key={session.id}
-                  data-session-key={sessionKey(session)}
-                  className={className}
-                  withBorder
-                >
-                  {accessRole && (
-                    <span className="session-role-watermark" aria-hidden="true">
-                      {accessRole}
-                    </span>
-                  )}
-                  <Group justify="space-between" gap="xs" wrap="nowrap">
-                    <button
-                      type="button"
-                      className="session-card-main-button"
-                      onClick={() => onLoadMessages(session)}
-                    >
-                      <Group
-                        gap={6}
-                        wrap="nowrap"
-                        className="session-card-title-group"
-                      >
-                        <Text className="session-card-title" fw={700}>
-                          {session.title || "Untitled session"}
-                        </Text>
-                        <SessionActivity session={session} />
-                        {recentlyIdle && (
-                          <span
-                            className="idle-notice-dot"
-                            aria-label="Recently idle"
-                            title="Recently idle"
-                          />
-                        )}
-                      </Group>
-                      <SessionIdChip sessionId={session.id} />
-                    </button>
-                    <div className="session-card-side-actions">
-                      {(status || hasPreferenceActions) && (
-                        <div className="session-card-side-row">
-                          {status && <SessionStatusBadge status={status} />}
-                          <SessionPreferenceActions
-                            session={session}
-                            disabled={preferencePendingSessionIds.has(session.id)}
-                            onPreferenceChange={onPreferenceChange}
-                            onDeleteSession={
-                              onDeleteSession && canDeleteSession(accessRole)
-                                ? onDeleteSession
-                                : undefined
-                            }
-                            deletePending={deletePendingSessionIds.has(session.id)}
-                            deleteDisabled={
-                              sessionRuntimeStatuses[session.id] === "busy" ||
-                              sessionRuntimeStatuses[session.id] === "retry"
-                            }
-                          />
-                        </div>
-                      )}
-                      {(showShareAction || showRegenerateAction) && (
-                        <div className="session-card-side-row">
-                          {showShareAction && (
-                            <Tooltip
-                              label="Share session"
-                              openDelay={300}
-                              withArrow
-                            >
-                              <ActionIcon
-                                size="sm"
-                                variant="subtle"
-                                className="resource-share-button"
-                                aria-label={`Share session ${session.title || session.id}`}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  onShareSession(session);
-                                }}
-                              >
-                                <IconShare3 size={16} stroke={2} />
-                              </ActionIcon>
-                            </Tooltip>
-                          )}
-                          {showRegenerateAction && onRegenerateSessionTitle && (
-                            <Tooltip
-                              label="Regenerate session name"
-                              openDelay={300}
-                              withArrow
-                            >
-                              <ActionIcon
-                                size="sm"
-                                variant="subtle"
-                                aria-label={`Regenerate session name for ${session.id}`}
-                                loading={regeneratingSessionIds.has(session.id)}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  onRegenerateSessionTitle(session);
-                                }}
-                              >
-                                <IconRefresh size={16} stroke={2} />
-                              </ActionIcon>
-                            </Tooltip>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </Group>
-                </Card>
+                  session={session}
+                  selected={session.id === selectedSessionId}
+                  accessRole={sessionAccessRoles[session.id]}
+                  status={status}
+                  recentlyIdle={recentlyIdle}
+                  preferencePending={preferencePendingSessionIds.has(session.id)}
+                  deletePending={deletePendingSessionIds.has(session.id)}
+                  deleteDisabled={
+                    sessionRuntimeStatuses[session.id] === "busy" ||
+                    sessionRuntimeStatuses[session.id] === "retry"
+                  }
+                  regenerating={regeneratingSessionIds.has(session.id)}
+                  onLoadMessages={onLoadMessages}
+                  onPreferenceChange={onPreferenceChange}
+                  onShareSession={onShareSession}
+                  onRegenerateSessionTitle={onRegenerateSessionTitle}
+                  onDeleteSession={onDeleteSession}
+                />
               );
             })}
           {onToggleArchived && (
@@ -518,49 +400,18 @@ export function SessionList({
           {archivedExpanded && (
             <Stack id="archived-session-list" gap="sm">
               {archivedSessions.map((session) => (
-                <Card
+                <SessionCard
                   key={session.id}
-                  data-session-key={sessionKey(session)}
-                  className={`select-card session-card archived ${session.id === selectedSessionId ? "active" : ""}`}
-                  withBorder
-                >
-                  <Group justify="space-between" wrap="nowrap">
-                    <button
-                      type="button"
-                      className="session-card-main-button"
-                      onClick={() => onLoadMessages(session)}
-                    >
-                      <Group
-                        gap={6}
-                        wrap="nowrap"
-                        className="session-card-title-group"
-                      >
-                        <Text className="session-card-title" fw={700}>
-                          {session.title || "Untitled session"}
-                        </Text>
-                        <SessionActivity session={session} />
-                      </Group>
-                      <SessionIdChip sessionId={session.id} />
-                    </button>
-                    <div className="session-card-side-actions">
-                      <div className="session-card-side-row">
-                        <SessionPreferenceActions
-                          session={session}
-                          disabled={preferencePendingSessionIds.has(session.id)}
-                          onPreferenceChange={onPreferenceChange}
-                          onDeleteSession={
-                            onDeleteSession &&
-                            canDeleteSession(sessionAccessRoles[session.id])
-                              ? onDeleteSession
-                              : undefined
-                          }
-                          deletePending={deletePendingSessionIds.has(session.id)}
-                          deleteDisabled={false}
-                        />
-                      </div>
-                    </div>
-                  </Group>
-                </Card>
+                  session={session}
+                  archived
+                  selected={session.id === selectedSessionId}
+                  accessRole={sessionAccessRoles[session.id]}
+                  preferencePending={preferencePendingSessionIds.has(session.id)}
+                  deletePending={deletePendingSessionIds.has(session.id)}
+                  onLoadMessages={onLoadMessages}
+                  onPreferenceChange={onPreferenceChange}
+                  onDeleteSession={onDeleteSession}
+                />
               ))}
               {archivedLoading && <Loader size="xs" />}
               {hasOlderArchivedSessions &&
@@ -594,40 +445,6 @@ export function SessionList({
         </Stack>
       </ScrollArea>
     </Card>
-  );
-}
-
-function SessionIdChip({ sessionId }: { sessionId: string }) {
-  const clipboard = useClipboard({ timeout: 1600 });
-  const copied = clipboard.copied;
-  const failed = Boolean(clipboard.error);
-  return (
-    <Tooltip
-      events={{ hover: true, focus: true, touch: true }}
-      label={
-        failed
-          ? "Copy failed, retry"
-          : copied
-            ? "Copied to clipboard"
-            : "Click to copy session ID"
-      }
-      openDelay={300}
-      withArrow
-    >
-      <Code
-        aria-label={`Copy session ID ${sessionId}`}
-        className="session-card-id"
-        data-copied={copied ? "true" : undefined}
-        data-copy-failed={failed ? "true" : undefined}
-        onClick={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          clipboard.copy(sessionId);
-        }}
-      >
-        {copied ? "Copied" : sessionId}
-      </Code>
-    </Tooltip>
   );
 }
 

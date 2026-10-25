@@ -2,9 +2,7 @@ import { ActionIcon, Menu, Text, Tooltip } from "@mantine/core";
 import {
   IconArchive,
   IconDots,
-  IconRefresh,
   IconRestore,
-  IconShare3,
   IconStar,
   IconStarFilled,
   IconTrash,
@@ -32,21 +30,14 @@ export function SessionPreferenceActions({
   session,
   disabled,
   mobile,
-  compact = false,
   onPreferenceChange,
   onDeleteSession,
   deleteDisabled,
   deletePending,
-  onShareSession,
-  onRegenerateSessionTitle,
-  regeneratePending = false,
 }: {
   session: Session;
   disabled?: boolean;
   mobile?: boolean;
-  // 移动端卡片空间紧张：把星标、分享、重命名一起收进溢出菜单，
-  // 右侧只保留一个操作入口，给标题留出足够宽度。
-  compact?: boolean;
   onPreferenceChange?: (
     session: Session,
     state: "normal" | "starred" | "archived",
@@ -54,18 +45,9 @@ export function SessionPreferenceActions({
   onDeleteSession?: (session: Session) => void;
   deleteDisabled?: boolean;
   deletePending?: boolean;
-  onShareSession?: (session: Session) => void;
-  onRegenerateSessionTitle?: (session: Session) => void;
-  regeneratePending?: boolean;
 }) {
-  const showStarButton = Boolean(onPreferenceChange) && !compact;
-  const showMenu = Boolean(
-    onPreferenceChange ||
-      onDeleteSession ||
-      onShareSession ||
-      onRegenerateSessionTitle,
-  );
-  if (!showStarButton && !showMenu) return null;
+  const showActions = onPreferenceChange || onDeleteSession;
+  if (!showActions) return null;
   const starred = session.preferenceState === "starred";
   const archived = session.preferenceState === "archived";
   const name = session.title || session.id;
@@ -77,13 +59,10 @@ export function SessionPreferenceActions({
     : deleteDisabled
       ? "Stop the session before deleting"
       : "Delete";
-  const regenerateLabel = regeneratePending
-    ? "Regenerating name…"
-    : "Regenerate name";
   const size = mobile ? "lg" : "sm";
   return (
     <>
-      {showStarButton && onPreferenceChange && (
+      {onPreferenceChange && (
         <Tooltip
           label={starLabel}
           openDelay={300}
@@ -106,7 +85,7 @@ export function SessionPreferenceActions({
           </ActionIcon>
         </Tooltip>
       )}
-      {showMenu && (
+      {(onPreferenceChange || onDeleteSession) && (
         <Menu shadow="md" width={180} position="bottom-end">
           <Menu.Target>
             <ActionIcon
@@ -122,19 +101,6 @@ export function SessionPreferenceActions({
             </ActionIcon>
           </Menu.Target>
           <Menu.Dropdown onClick={(event) => event.stopPropagation()}>
-            {compact && onPreferenceChange && (
-              <Menu.Item
-                aria-label={starLabel}
-                leftSection={
-                  starred ? <IconStarFilled size={15} /> : <IconStar size={15} />
-                }
-                onClick={() =>
-                  onPreferenceChange(session, starred ? "normal" : "starred")
-                }
-              >
-                {starred ? "Unstar" : "Star"}
-              </Menu.Item>
-            )}
             {onPreferenceChange && (
               <Menu.Item
                 aria-label={`${archiveLabel} session ${name}`}
@@ -146,25 +112,6 @@ export function SessionPreferenceActions({
                 }
               >
                 {archiveLabel}
-              </Menu.Item>
-            )}
-            {onShareSession && (
-              <Menu.Item
-                aria-label={`Share session ${name}`}
-                leftSection={<IconShare3 size={15} />}
-                onClick={() => onShareSession(session)}
-              >
-                Share
-              </Menu.Item>
-            )}
-            {onRegenerateSessionTitle && (
-              <Menu.Item
-                aria-label={`Regenerate session name for ${session.id}`}
-                leftSection={<IconRefresh size={15} />}
-                disabled={regeneratePending}
-                onClick={() => onRegenerateSessionTitle(session)}
-              >
-                {regenerateLabel}
               </Menu.Item>
             )}
             {onDeleteSession && (

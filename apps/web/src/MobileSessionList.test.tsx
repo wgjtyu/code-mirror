@@ -43,6 +43,10 @@ function renderList(props: Partial<Parameters<typeof MobileSessionList>[0]> = {}
   );
 }
 
+function firstSessionCard() {
+  return screen.getByText("First session").closest(".session-card") as HTMLElement;
+}
+
 async function openSessionMenu(name: string) {
   await userEvent.click(
     screen.getByRole("button", { name: `Session menu for ${name}` }),
@@ -66,14 +70,18 @@ describe("MobileSessionList", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps session IDs on one line", () => {
+  it("uses the desktop session card markup", () => {
     renderList();
 
-    expect(screen.getByText("ses_1")).toHaveClass("mobile-session-id");
-    expect(screen.getByText("ses_1")).not.toHaveClass("wrap-code");
+    const card = firstSessionCard();
+    expect(card).toHaveClass("select-card");
+    expect(card).toHaveClass("session-card");
+    expect(
+      within(card).getByLabelText("Copy session ID ses_1"),
+    ).toHaveClass("session-card-id");
   });
 
-  it("collapses card actions into one menu", async () => {
+  it("renders the desktop card actions", async () => {
     const onLoadMessages = vi.fn();
     const onPreferenceChange = vi.fn();
     const onDeleteSession = vi.fn();
@@ -88,69 +96,73 @@ describe("MobileSessionList", () => {
       sessionAccessRoles: { ses_1: "owner" },
     });
 
-    // 星标、分享、重命名都不再占用卡片右侧的独立按钮。
+    const card = firstSessionCard();
     expect(
-      screen.queryByRole("button", { name: "Star session First session" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Share session First session" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", {
+      within(card).getByRole("button", { name: "Star session First session" }),
+    ).toBeInTheDocument();
+
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Share session First session" }),
+    );
+    await userEvent.click(
+      within(card).getByRole("button", {
         name: "Regenerate session name for ses_1",
       }),
-    ).not.toBeInTheDocument();
-
-    const items = await openSessionMenu("First session");
-    expect(items.map((item) => item.textContent)).toEqual([
-      "Star",
-      "Archive",
-      "Share",
-      "Regenerate name",
-      "Delete",
-    ]);
-
-    const shareItem = items.find((item) => item.textContent === "Share");
-    expect(shareItem).toHaveAttribute(
-      "aria-label",
-      "Share session First session",
     );
-    await userEvent.click(shareItem!);
     expect(onShareSession).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "ses_1" }),
+    );
+    expect(onRegenerateSessionTitle).toHaveBeenCalledWith(
       expect.objectContaining({ id: "ses_1" }),
     );
     expect(onLoadMessages).not.toHaveBeenCalled();
   });
 
-  it("puts star and archive actions in the menu for starred sessions", async () => {
+  it("keeps archive and delete in the session menu", async () => {
     const onPreferenceChange = vi.fn();
+    const onDeleteSession = vi.fn();
     renderList({
+      onDeleteSession,
       onPreferenceChange,
       sessionAccessRoles: { ses_1: "owner" },
-      sessions: [
-        {
-          ...sessions[0],
-          preferenceState: "starred" as const,
-        },
-        sessions[1],
-      ],
     });
 
-    const firstCard = screen.getByText("First session").closest(
-      ".mobile-session-card",
-    ) as HTMLElement;
-    expect(within(firstCard).getByLabelText("Starred")).toBeInTheDocument();
-
     const items = await openSessionMenu("First session");
-    const unstar = items.find((item) => item.textContent === "Unstar");
-    expect(unstar).toHaveAttribute(
+    expect(items.map((item) => item.textContent)).toEqual([
+      "Archive",
+      "Delete",
+    ]);
+
+    const archiveItem = items.find((item) => item.textContent === "Archive");
+    expect(archiveItem).toHaveAttribute(
       "aria-label",
-      "Unstar session First session",
+      "Archive session First session",
     );
-    await userEvent.click(unstar!);
+    await userEvent.click(archiveItem!);
     expect(onPreferenceChange).toHaveBeenCalledWith(
       expect.objectContaining({ id: "ses_1" }),
-      "normal",
+      "archived",
     );
+  });
+
+  it("uses the same archived card style", () => {
+    renderList({
+      archivedExpanded: true,
+      archivedSessions: [
+        {
+          ...sessions[0],
+          title: "Archived session",
+          preferenceState: "archived" as const,
+        },
+      ],
+      onPreferenceChange: vi.fn(),
+      sessionAccessRoles: { ses_1: "owner" },
+    });
+
+    const card = screen
+      .getByText("Archived session")
+      .closest(".session-card") as HTMLElement;
+    expect(card).toHaveClass("archived");
+    expect(card).toHaveClass("select-card");
   });
 });
