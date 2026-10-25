@@ -31,6 +31,13 @@ type Schedule = { due: number; notBefore: number; version: number; failures: num
 const METADATA_TTL = 30_000;
 const HISTORY_TTL = 60_000;
 const PREVIEW_LIMIT = 20;
+// 元数据任务之间的最小间隔。必须足够小，才能让全部项目在一个 30 秒周期内
+// 跑完；否则任务队列会永久饱和，页面会一直看到请求。
+const METADATA_PACE = 250;
+// 正文读取较贵，保留原来的 2 秒间隔。
+const HISTORY_PACE = 2_000;
+// 目录扫描完成后短暂等待，再把结果汇总为一次资源列表刷新。
+const RESOURCE_SETTLE = 750;
 
 // This scheduler owns no session bodies or selection state. All writes go through
 // the shared cache, after the resource lists have confirmed authorization.
@@ -61,7 +68,11 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
         let reauthorize = false;
         const schedules = new Map<string, Schedule>();
         const dirtySessions = new Map<string, { deviceId: string; sessionId: string }>();
+        // 目录扫描只负责让 Cloud 更新元数据；资源列表在整批扫描结束后统一读取一次。
+        let projectResourcesDirty = false;
+        let sessionResourcesDirty = false;
         const keyFor = (kind: string, deviceId = "", id = "") => JSON.stringify([kind, deviceId, id]);
+        const resourcesKey = keyFor("resources");
         const scheduleFor = (key: string) => {
             let entry = schedules.get(key);
             if (!entry) {
@@ -102,6 +113,15 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
             entry.version++;
             entry.due = Math.min(entry.due || Infinity, Date.now() + delay);
         };
+        const markResourcesDirty = (kind: "projects" | "sessions") => {
+            if (kind === "projects") projectResourcesDirty = true;
+            else sessionResourcesDirty = true;
+            const entry = scheduleFor(resourcesKey);
+            entry.version++;
+            // 尾部合并：每来一个目录任务就顺延，确保最后只刷新一次。
+            entry.due = Date.now() + RESOURCE_SETTLE;
+            schedule(RESOURCE_SETTLE);
+        };
         const interrupt = () => {
             generation++;
             controller?.abort();
@@ -113,7 +133,7 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
         const run = async () => {
             if (!active()) return;
             if (inFlight.current) { schedule(1000); return; }
-            type Job = { key: string; ttl: number; authorized?: () => boolean; run: (signal: AbortSignal, current: () => boolean) => Promise<void> };
+            type Job = { key: string; kind: "metadata" | "history"; ttl: number; authorized?: () => boolean; run: (signal: AbortSignal, current: () => boolean) => Promise<void> };
             const jobs: Job[] = [];
             const resourcesReady = latest.current.projectsAuthoritativelyFetched && latest.current.sessionsAuthoritativelyFetched;
             if (reauthorize || !resourcesReady) {
@@ -121,21 +141,25 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
                 // Bootstrap and swallowed resource errors must not become a retry loop.
                 const entry = scheduleFor(key);
                 if (!reauthorize && entry.due === 0) entry.due = Date.now() + 5000;
-                jobs.push({ key, ttl: 5000, run: async (signal, current) => {
+                jobs.push({ key, kind: "metadata", ttl: 5000, run: async (signal, current) => {
                     await latest.current.refreshProjectResources({ signal, throwOnError: true });
                     if (!current()) return;
                     await latest.current.refreshSessionResources({ signal });
-                    if (current()) reauthorize = false;
+                    if (current()) {
+                        reauthorize = false;
+                        projectResourcesDirty = false;
+                        sessionResourcesDirty = false;
+                    }
                 } });
             } else {
                 for (const deviceId of deviceIds.filter(authorizedDevice)) {
-                    jobs.push({ key: keyFor("devices", deviceId), ttl: METADATA_TTL, run: async (signal, current) => {
+                    jobs.push({ key: keyFor("devices", deviceId), kind: "metadata", ttl: METADATA_TTL, run: async (signal, current) => {
                         await listPiProjects(deviceId, { signal });
-                        if (current() && authorizedDevice(deviceId)) await latest.current.refreshProjectResources({ signal, throwOnError: true });
+                        if (current() && authorizedDevice(deviceId)) markResourcesDirty("projects");
                     } });
                 }
                 for (const project of projects()) {
-                    jobs.push({ key: keyFor("projects", project.deviceId, project.id), ttl: METADATA_TTL,
+                    jobs.push({ key: keyFor("projects", project.deviceId, project.id), kind: "metadata", ttl: METADATA_TTL,
                         authorized: () => projects().some((item) => item.id === project.id && item.deviceId === project.deviceId), run: async (signal, current) => {
                         try {
                             await listProjectSessionCatalog(project.id, project.deviceId, "active", undefined, { signal });
@@ -144,10 +168,33 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
                             if (!(error instanceof IncompleteCatalogError)) throw error;
                         }
                         if (current() && projects().some((item) => item.id === project.id && item.deviceId === project.deviceId)) {
-                            await latest.current.refreshSessionResources({ signal });
+                            markResourcesDirty("sessions");
                         }
                     } });
                 }
+                if (projectResourcesDirty || sessionResourcesDirty) {
+                    jobs.push({ key: resourcesKey, kind: "metadata", ttl: METADATA_TTL, run: async (signal, current) => {
+                        const needProjects = projectResourcesDirty;
+                        const needSessions = sessionResourcesDirty;
+                        try {
+                            if (needProjects) await latest.current.refreshProjectResources({ signal, throwOnError: true });
+                            if (current() && needSessions) await latest.current.refreshSessionResources({ signal });
+                        } catch (error) {
+                            // 失败时保留脏标记，由资源任务的重试继续刷新。
+                            if (needProjects) projectResourcesDirty = true;
+                            if (needSessions) sessionResourcesDirty = true;
+                            throw error;
+                        }
+                        if (current()) {
+                            if (needProjects) projectResourcesDirty = false;
+                            if (needSessions) sessionResourcesDirty = false;
+                        }
+                    } });
+                }
+                // 资源列表刷新是目录扫描的收尾步骤。它未完成时先不安排正文读取，
+                // 否则大量可见卡片会把收尾请求一直压到队列后面。正文任务仍然保留
+                // 调度记录，收尾完成后不会因为记录被清空而立即重拉。
+                const historyJobs: Job[] = [];
                 const state = useWebStore.getState();
                 // 只预取当前视口内的卡片。没有可见会话时只刷新元数据，
                 // 不再为整页看不见的最近会话拉取正文。
@@ -163,7 +210,7 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
                     if (authorizedSession(target.deviceId, target.sessionId) && visibleKeys.has(key)) targets.set(key, target);
                 }
                 for (const [key, { deviceId, sessionId }] of targets) {
-                    jobs.push({ key: keyFor("history", deviceId, sessionId), ttl: HISTORY_TTL,
+                    historyJobs.push({ key: keyFor("history", deviceId, sessionId), kind: "history", ttl: HISTORY_TTL,
                         authorized: () => authorizedSession(deviceId, sessionId), run: async (signal, current) => {
                         const dirty = dirtySessions.get(key);
                         const loaded = await fetchPiChatHistoryDelta(userId, deviceId, sessionId, { signal });
@@ -174,11 +221,12 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
                         if (dirtySessions.get(key) === dirty) dirtySessions.delete(key);
                     } });
                 }
-                const liveKeys = new Set(jobs.map((job) => job.key));
+                const liveKeys = new Set([...jobs, ...historyJobs].map((job) => job.key));
                 for (const target of dirtySessions.values()) liveKeys.add(keyFor("history", target.deviceId, target.sessionId));
                 for (const key of schedules.keys()) {
                     if (key !== keyFor("authorization") && !liveKeys.has(key)) schedules.delete(key);
                 }
+                if (!projectResourcesDirty && !sessionResourcesDirty) jobs.push(...historyJobs);
             }
             jobs.sort((a, b) => {
                 const left = scheduleFor(a.key), right = scheduleFor(b.key);
@@ -202,7 +250,7 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
                 if (generation !== startedGeneration || disposed) return;
                 if (requestController.signal.aborted) throw new Error("Recent request timed out");
                 entry.failures = 0;
-                entry.notBefore = Date.now() + 2000;
+                entry.notBefore = Date.now() + (job.kind === "history" ? HISTORY_PACE : METADATA_PACE);
                 // Hints arriving during a read belong to the next read, not this one.
                 if (entry.version === version) entry.due = Date.now() + job.ttl;
             } catch {

@@ -144,9 +144,11 @@ The account stream carries only canonical identity, cursor and status in
 
 Visible Recent views serialize authorized reads, revalidate catalog metadata
 every 30 seconds and check the 20 most recent previews every 60 seconds as a
-missed-event fallback. Content hints coalesce targeted reads; hidden/offline views
-and revoked scopes cancel pending work. These changes preserve `pi-bridge.v9`.
-See [ADR-0067](ADR/0067.pi-live-content-and-recent-revalidation.md).
+missed-event fallback. Each metadata batch coalesces its resource-list reads into
+one trailing refresh; content hints coalesce targeted reads, and hidden/offline
+views and revoked scopes cancel pending work. These changes preserve
+`pi-bridge.v9`. See [ADR-0067](ADR/0067.pi-live-content-and-recent-revalidation.md)
+and [ADR-0135](ADR/0135.pi-recent-poll-cycle-coalescing.md).
 
 Pi chat reads only literal API keys or OAuth records from the local Pi
 `auth.json`. Command-backed credentials are rejected and never executed. Model
