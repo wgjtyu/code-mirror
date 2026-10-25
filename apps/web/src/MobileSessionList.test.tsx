@@ -13,8 +13,18 @@ class MockIntersectionObserver {
 }
 
 const sessions = [
-  { id: "ses_1", title: "First session", updatedAt: "2026-06-22T00:00:00Z" },
-  { id: "ses_2", title: "Second session", updatedAt: "2026-06-21T00:00:00Z" },
+  {
+    id: "ses_1",
+    title: "First session",
+    updatedAt: "2026-06-22T00:00:00Z",
+    lastActivityTime: Date.parse("2026-06-22T10:00:00Z"),
+  },
+  {
+    id: "ses_2",
+    title: "Second session",
+    updatedAt: "2026-06-21T00:00:00Z",
+    lastActivityTime: Date.parse("2026-06-21T09:00:00Z"),
+  },
 ];
 
 const baseProps = {
@@ -70,15 +80,22 @@ describe("MobileSessionList", () => {
     vi.restoreAllMocks();
   });
 
-  it("uses the desktop session card markup", () => {
+  it("puts the title on top and actions with time in the footer", () => {
     renderList();
 
     const card = firstSessionCard();
     expect(card).toHaveClass("select-card");
     expect(card).toHaveClass("session-card");
+    expect(within(card).queryByText("ses_1")).not.toBeInTheDocument();
+
+    const header = card.querySelector(".session-card-header") as HTMLElement;
+    expect(within(header).getByText("First session")).toBeInTheDocument();
+
+    const footer = card.querySelector(".session-card-footer") as HTMLElement;
+    expect(within(footer).getByLabelText(/Last activity/)).toBeInTheDocument();
     expect(
-      within(card).getByLabelText("Copy session ID ses_1"),
-    ).toHaveClass("session-card-id");
+      within(footer).getByRole("button", { name: "Copy session ID ses_1" }),
+    ).toBeInTheDocument();
   });
 
   it("renders the desktop card actions", async () => {
@@ -97,15 +114,20 @@ describe("MobileSessionList", () => {
     });
 
     const card = firstSessionCard();
+    const footer = card.querySelector(".session-card-footer") as HTMLElement;
     expect(
-      within(card).getByRole("button", { name: "Star session First session" }),
+      within(footer).getByRole("button", {
+        name: "Star session First session",
+      }),
     ).toBeInTheDocument();
 
     await userEvent.click(
-      within(card).getByRole("button", { name: "Share session First session" }),
+      within(footer).getByRole("button", {
+        name: "Share session First session",
+      }),
     );
     await userEvent.click(
-      within(card).getByRole("button", {
+      within(footer).getByRole("button", {
         name: "Regenerate session name for ses_1",
       }),
     );

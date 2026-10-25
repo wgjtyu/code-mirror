@@ -807,14 +807,26 @@ body {
   background: var(--cm-surface-muted);
 }
 
-.session-card-main-button {
+.session-card-body {
   display: flex;
-  flex: 1 1 auto;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
   min-width: 0;
-  min-height: 100%;
   padding: 14px;
+}
+
+.session-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.session-card-main-button {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -826,43 +838,31 @@ body {
   -webkit-appearance: none;
 }
 
-.session-card-side-actions {
-  flex: 0 0 auto;
-  align-self: center;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: flex-end;
-  gap: 6px;
-  padding: 12px 14px 12px 0;
+.session-card-title-group {
+  flex: 1 1 auto;
 }
 
-.session-card-side-row {
+.session-card-footer {
   display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.session-card-actions {
+  display: flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
+  margin-left: auto;
 }
 
-.session-card-id {
-  display: block;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: copy;
-}
-
-.session-card-id[data-copied="true"] {
-  border: 1px solid rgb(var(--cm-rgb-green-500) / 0.46) !important;
-  background: rgb(var(--cm-rgb-green-tint) / 0.8) !important;
+.session-copy-id-action[data-copied="true"] {
   color: var(--cm-green-strong) !important;
 }
 
-.session-card-id[data-copy-failed="true"] {
-  border: 1px solid rgb(var(--cm-rgb-red-500) / 0.46) !important;
-  background: rgb(var(--cm-rgb-red-soft) / 0.8) !important;
+.session-copy-id-action[data-copy-failed="true"] {
   color: var(--cm-red-strong) !important;
 }
 
@@ -877,13 +877,6 @@ body {
   box-shadow:
     0 0 0 3px rgb(var(--cm-rgb-green) / 0.18),
     0 0 10px rgb(var(--cm-rgb-green) / 0.38);
-}
-
-.session-card > .mantine-Group-root:first-of-type {
-  min-width: 0;
-  gap: 0;
-  flex-wrap: nowrap;
-  align-items: stretch;
 }
 
 .session-card.role-owner {
