@@ -752,7 +752,8 @@ body {
   overflow: hidden;
 }
 
-.session-card > *:not(.session-role-watermark) {
+.session-card
+  > *:not(.session-role-watermark):not(.session-card-open-overlay) {
   position: relative;
   z-index: 1;
 }
@@ -813,6 +814,27 @@ body {
   gap: 10px;
   min-width: 0;
   padding: 14px;
+  pointer-events: none;
+}
+
+.session-card > .session-card-open-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.session-card-open-overlay:focus-visible {
+  outline: 2px solid var(--cm-blue);
+  outline-offset: -2px;
 }
 
 .session-card-header {
@@ -820,22 +842,6 @@ body {
   align-items: center;
   gap: 8px;
   min-width: 0;
-}
-
-.session-card-main-button {
-  display: block;
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  appearance: none;
-  -webkit-appearance: none;
 }
 
 .session-card-title-group {
@@ -856,6 +862,11 @@ body {
   justify-content: flex-end;
   gap: 6px;
   margin-left: auto;
+  pointer-events: none;
+}
+
+.session-card-actions > * {
+  pointer-events: auto;
 }
 
 .session-copy-id-action[data-copied="true"] {

@@ -77,26 +77,26 @@ export function SessionCard({
           {accessRole}
         </span>
       )}
+      <button
+        type="button"
+        className="session-card-open-overlay"
+        aria-label={`Open session ${session.title || session.id}`}
+        onClick={() => onLoadMessages(session)}
+      />
       <div className="session-card-body">
         <div className="session-card-header">
-          <button
-            type="button"
-            className="session-card-main-button"
-            onClick={() => onLoadMessages(session)}
-          >
-            <Group gap={6} wrap="nowrap" className="session-card-title-group">
-              <Text className="session-card-title" fw={700}>
-                {session.title || "Untitled session"}
-              </Text>
-              {recentlyIdle && (
-                <span
-                  className="idle-notice-dot"
-                  aria-label="Recently idle"
-                  title="Recently idle"
-                />
-              )}
-            </Group>
-          </button>
+          <Group gap={6} wrap="nowrap" className="session-card-title-group">
+            <Text className="session-card-title" fw={700}>
+              {session.title || "Untitled session"}
+            </Text>
+            {recentlyIdle && (
+              <span
+                className="idle-notice-dot"
+                aria-label="Recently idle"
+                title="Recently idle"
+              />
+            )}
+          </Group>
           {status && <SessionStatusBadge status={status} />}
         </div>
         <div className="session-card-footer">

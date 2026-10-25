@@ -98,6 +98,18 @@ describe("MobileSessionList", () => {
     ).toBeInTheDocument();
   });
 
+  it("opens the session from the card overlay", async () => {
+    const onLoadMessages = vi.fn();
+    renderList({ onLoadMessages });
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Open session First session" }),
+    );
+    expect(onLoadMessages).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "ses_1" }),
+    );
+  });
+
   it("renders the desktop card actions", async () => {
     const onLoadMessages = vi.fn();
     const onPreferenceChange = vi.fn();
@@ -123,6 +135,11 @@ describe("MobileSessionList", () => {
 
     await userEvent.click(
       within(footer).getByRole("button", {
+        name: "Star session First session",
+      }),
+    );
+    await userEvent.click(
+      within(footer).getByRole("button", {
         name: "Share session First session",
       }),
     );
@@ -130,6 +147,10 @@ describe("MobileSessionList", () => {
       within(footer).getByRole("button", {
         name: "Regenerate session name for ses_1",
       }),
+    );
+    expect(onPreferenceChange).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "ses_1" }),
+      "starred",
     );
     expect(onShareSession).toHaveBeenCalledWith(
       expect.objectContaining({ id: "ses_1" }),
