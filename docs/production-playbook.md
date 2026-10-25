@@ -62,6 +62,25 @@ If direct transport cannot be established, Code Mirror keeps using the existing
 Cloud tunnel. The deployment does not provide TURN, so symmetric NAT and other
 blocked peer-to-peer cases have no relay fallback.
 
+### Measure direct transport success
+
+Cloud records every direct attempt. Generate a report from the Cloud log:
+
+```bash
+scripts/direct-stun-report.sh /var/lib/code-mirror/logs/detail.log
+```
+
+Pass the Agent log as the second argument to pair offers with data channel
+establishment:
+
+```bash
+scripts/direct-stun-report.sh /var/lib/code-mirror/logs/detail.log /path/to/agent.log
+```
+
+The report shows the success rate, the failure stage, stage latency, the selected
+candidate types, close reasons, and the Agent establishment time. ADR-0136
+documents the log field contract.
+
 By default `code_mirror_runtime_dir` is `/run/code-mirror`, `code_mirror_cloud_socket` is derived from it as `/run/code-mirror/cloud.sock`, and Caddy proxies to it with `reverse_proxy unix//run/code-mirror/cloud.sock`. A custom runtime directory must be a single safe path component directly below `/run`, with the socket directly inside it. Override `code_mirror_cloud_socket` with an empty value if you need the older TCP listener.
 
 Unix socket mode installs the `acl` package independently of the overridable base-package list. On every Cloud start, a privileged `ExecStartPre` installs the access and default ACLs before Cloud can create the socket, so the new socket inherits Caddy's `rw-` entry. Systemd then reapplies its `RuntimeDirectoryMode=0700` baseline while launching Cloud, which can reset the directory access ACL mask, and an identical `ExecStartPost` restores that mask. The named `caddy` user has traverse-only (`--x`) directory access; Caddy cannot list, create, or delete directory entries. The data directory remains mode `0700`, Cloud uses `UMask=0007`, and explicit ACL entries provide the narrow exception to the runtime directory's `0700` systemd baseline while keeping its owning-group entry at `---`.

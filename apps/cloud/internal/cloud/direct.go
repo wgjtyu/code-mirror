@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
 )
 
 const (
@@ -330,44 +331,56 @@ func (s *Server) handleDirectConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	offerStarted := time.Now()
+	deviceID := r.PathValue("id")
+	// fail 统一记录一次失败的直连报价。Cloud 以前对 offer 完全不打日志，
+	// 失败只出现在浏览器侧，无法统计成功率（ADR-0136）。
+	fail := func(status int, code, message string) {
+		zap.L().Warn("direct offer failed",
+			zap.String("deviceID", deviceID),
+			zap.String("code", code),
+			zap.Int("status", status),
+			zap.Duration("elapsed", time.Since(offerStarted)),
+		)
+		writeError(w, status, code, message)
+	}
 	user, sessionExpiry, ok := s.directSession(r)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		fail(http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	deviceID := r.PathValue("id")
 	if !s.canAccessDevice(user, deviceID, resourceRoleViewer) {
-		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		fail(http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
 	stunURLs, err := s.directSettings.stunURLs()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "direct_unavailable", "direct mode is unavailable")
+		fail(http.StatusInternalServerError, "direct_unavailable", "direct mode is unavailable")
 		return
 	}
 	if len(stunURLs) == 0 {
-		writeError(w, http.StatusNotFound, "direct_disabled", "direct mode is disabled")
+		fail(http.StatusNotFound, "direct_disabled", "direct mode is disabled")
 		return
 	}
 	var browserRequest browserDirectOfferRequest
 	if err := readJSON(r, &browserRequest); err != nil || !validDirectSDP(browserRequest.OfferSDP) {
-		writeError(w, http.StatusBadRequest, "invalid_direct_offer", "invalid direct offer")
+		fail(http.StatusBadRequest, "invalid_direct_offer", "invalid direct offer")
 		return
 	}
 	tunnel := s.tunnels.get(deviceID)
 	if tunnel == nil {
-		writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
+		fail(http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
 		return
 	}
 	leaseToken, err := randomToken()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "direct_unavailable", "direct mode is unavailable")
+		fail(http.StatusInternalServerError, "direct_unavailable", "direct mode is unavailable")
 		return
 	}
 	now := time.Now().UTC()
 	expiresAt, validLifetime := directLeaseExpiry(now, sessionExpiry)
 	if !validLifetime {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		fail(http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
 	// Device-level operator access makes the lease writable. A viewer-only user
@@ -380,7 +393,7 @@ func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 	}
 	lease := &directLease{leaseID: "lease_" + leaseToken, userID: user.ID, deviceID: deviceID, clientID: clientID, readOnly: readOnly, tunnel: tunnel, expiresAt: expiresAt}
 	if err := s.directLeases.reserve(lease, s.expireDirectLease); err != nil {
-		writeError(w, http.StatusTooManyRequests, "direct_saturated", "direct lease limit reached")
+		fail(http.StatusTooManyRequests, "direct_saturated", "direct lease limit reached")
 		return
 	}
 	request := protocol.DirectOfferRequest{
@@ -401,25 +414,25 @@ func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.discardDirectLease(lease)
 		status, code := tunnelHTTPError(err)
-		writeError(w, status, code, "direct offer failed")
+		fail(status, code, "direct offer failed")
 		return
 	}
 	answer, valid := validDirectAnswer(response, lease)
 	if !valid {
 		s.discardDirectLease(lease)
-		writeError(w, http.StatusBadGateway, "invalid_direct_answer", "invalid direct answer")
+		fail(http.StatusBadGateway, "invalid_direct_answer", "invalid direct answer")
 		return
 	}
 	currentUser, sessionExpiry, valid := s.directSession(r)
 	if !valid || currentUser.ID != user.ID {
 		s.discardDirectLease(lease)
-		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		fail(http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
 	finalExpiry, validLifetime := directLeaseExpiry(time.Now().UTC(), sessionExpiry)
 	if !validLifetime {
 		s.discardDirectLease(lease)
-		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		fail(http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
 	if answer.ExpiresAt.Before(finalExpiry) {
@@ -427,25 +440,34 @@ func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 	}
 	if !finalExpiry.After(time.Now().UTC()) {
 		s.discardDirectLease(lease)
-		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		fail(http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
 	if !s.canAccessDevice(currentUser, deviceID, resourceRoleViewer) {
 		s.discardDirectLease(lease)
-		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		fail(http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
 	if s.tunnels.get(deviceID) != tunnel {
 		s.discardDirectLease(lease)
-		writeError(w, http.StatusServiceUnavailable, "tunnel_lost", "device agent is offline")
+		fail(http.StatusServiceUnavailable, "tunnel_lost", "device agent is offline")
 		return
 	}
 	if !s.directLeases.activate(lease.leaseID, finalExpiry, s.expireDirectLease) {
 		s.closeDirectLease(lease, protocol.DirectCloseRequest{LeaseID: lease.leaseID})
-		writeError(w, http.StatusServiceUnavailable, "tunnel_lost", "device agent is offline")
+		fail(http.StatusServiceUnavailable, "tunnel_lost", "device agent is offline")
 		return
 	}
 	answer.ExpiresAt = finalExpiry
+	// elapsed 覆盖 Cloud 到 Agent 抓 offer、Agent 收集候选并回答的完整信令
+	// 往返，是诊断建立慢的关键数值（ADR-0136）。
+	zap.L().Info("direct offer completed",
+		zap.String("deviceID", deviceID),
+		zap.String("leaseID", lease.leaseID),
+		zap.Bool("readOnly", readOnly),
+		zap.Int("stunServers", len(stunURLs)),
+		zap.Duration("elapsed", time.Since(offerStarted)),
+	)
 	writeJSON(w, http.StatusOK, answer)
 }
 

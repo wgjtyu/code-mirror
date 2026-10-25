@@ -79,7 +79,11 @@ type directPeer struct {
 	inFlight       int
 	// lastActivity 是最近一次收到任何帧的时间（UnixNano）。通知上报器用它
 	// 判定租约是否活跃（ADR-0099）。
-	lastActivity   int64
+	lastActivity int64
+	// createdAt 是接收 offer 的时间，openedAt 是数据通道打开的时间。两者用于
+	// 记录建立耗时与关闭时长，openedAt 为零表示通道从未打开（ADR-0136）。
+	createdAt      time.Time
+	openedAt       time.Time
 	fast           chan struct{}
 	heavy          chan struct{}
 	closed         bool
@@ -142,6 +146,7 @@ func (m *DirectManager) Handle(ctx context.Context, request protocol.Envelope) (
 }
 
 func (m *DirectManager) handleOffer(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	offerStarted := time.Now()
 	if !request.CloudOrigin {
 		return directError(http.StatusForbidden, "trusted Cloud origin required"), nil
 	}
@@ -175,15 +180,18 @@ func (m *DirectManager) handleOffer(ctx context.Context, request protocol.Envelo
 		return directError(http.StatusBadRequest, "invalid direct offer"), nil
 	}
 	peerCtx, cancel := context.WithCancel(context.Background())
-	peer := &directPeer{manager: m, leaseID: offer.LeaseID, expires: offer.Scope.ExpiresAt, readOnly: offer.Scope.ReadOnly, pc: pc, ctx: peerCtx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]protocol.RouteTarget), eventCancels: make(map[protocol.RouteTarget]context.CancelFunc), eventQueue: make(chan queuedDirectEvent, directEventQueue), fast: make(chan struct{}, 8), heavy: make(chan struct{}, 1)}
+	peer := &directPeer{manager: m, leaseID: offer.LeaseID, expires: offer.Scope.ExpiresAt, readOnly: offer.Scope.ReadOnly, createdAt: time.Now(), pc: pc, ctx: peerCtx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]protocol.RouteTarget), eventCancels: make(map[protocol.RouteTarget]context.CancelFunc), eventQueue: make(chan queuedDirectEvent, directEventQueue), fast: make(chan struct{}, 8), heavy: make(chan struct{}, 1)}
 	pc.OnDataChannel(peer.attachDataChannel)
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
-			go peer.close()
+		switch state {
+		case webrtc.PeerConnectionStateFailed:
+			go peer.close("pc_failed")
+		case webrtc.PeerConnectionStateClosed:
+			go peer.close("pc_closed")
 		}
 	})
 	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer.OfferSDP}); err != nil {
-		peer.close()
+		peer.close("invalid_offer")
 		return directError(http.StatusBadRequest, "invalid direct offer"), nil
 	}
 	answer, err := pc.CreateAnswer(nil)
@@ -191,18 +199,18 @@ func (m *DirectManager) handleOffer(ctx context.Context, request protocol.Envelo
 		err = pc.SetLocalDescription(answer)
 	}
 	if err != nil {
-		peer.close()
+		peer.close("answer_failed")
 		return directError(http.StatusBadRequest, "invalid direct offer"), nil
 	}
 	select {
 	case <-webrtc.GatheringCompletePromise(pc):
 	case <-ctx.Done():
-		peer.close()
+		peer.close("gathering_canceled")
 		return protocol.Envelope{}, ctx.Err()
 	}
 	local := pc.LocalDescription()
 	if ctx.Err() != nil || local == nil || len(local.SDP) > maxDirectSDP || time.Now().Compare(peer.expires) >= 0 {
-		peer.close()
+		peer.close("gathering_incomplete")
 		if ctx.Err() != nil {
 			return protocol.Envelope{}, ctx.Err()
 		}
@@ -211,7 +219,7 @@ func (m *DirectManager) handleOffer(ctx context.Context, request protocol.Envelo
 	m.mu.Lock()
 	if ctx.Err() != nil || m.peers[offer.LeaseID] != nil || len(m.peers) >= maxPeers {
 		m.mu.Unlock()
-		peer.close()
+		peer.close("lease_conflict")
 		if ctx.Err() != nil {
 			return protocol.Envelope{}, ctx.Err()
 		}
@@ -220,11 +228,19 @@ func (m *DirectManager) handleOffer(ctx context.Context, request protocol.Envelo
 	m.peers[offer.LeaseID] = peer
 	m.mu.Unlock()
 	peer.mu.Lock()
-	peer.timer = time.AfterFunc(time.Until(peer.expires), peer.close)
-	peer.establishTimer = time.AfterFunc(directEstablishWait, peer.close)
+	peer.timer = time.AfterFunc(time.Until(peer.expires), func() { peer.close("lease_expired") })
+	peer.establishTimer = time.AfterFunc(directEstablishWait, func() { peer.close("establish_timeout") })
 	peer.mu.Unlock()
 	go peer.sendEvents()
-	m.logger().Info("direct lease accepted", zap.String("deviceID", m.DeviceID), zap.Bool("readOnly", offer.Scope.ReadOnly))
+	// 这条日志与 attachDataChannel 里的 "direct channel open" 配对，absence 即
+	// 表示 ICE/DTLS 没有建立（ADR-0136）。
+	m.logger().Info("direct lease accepted",
+		zap.String("deviceID", m.DeviceID),
+		zap.String("leaseID", offer.LeaseID),
+		zap.Bool("readOnly", offer.Scope.ReadOnly),
+		zap.Int("stunServers", len(offer.STUNURLs)),
+		zap.Duration("offerHandling", time.Since(offerStarted)),
+	)
 	body, _ := json.Marshal(protocol.DirectOfferResponse{LeaseID: offer.LeaseID, AnswerSDP: local.SDP, ExpiresAt: offer.Scope.ExpiresAt})
 	return protocol.Envelope{OK: true, Status: http.StatusOK, Body: body}, nil
 }
@@ -263,7 +279,7 @@ func (m *DirectManager) handleClose(request protocol.Envelope) (protocol.Envelop
 	peer := m.peers[closeRequest.LeaseID]
 	m.mu.Unlock()
 	if peer != nil {
-		peer.close()
+		peer.close("close_request")
 	}
 	return protocol.Envelope{OK: true, Status: http.StatusOK}, nil
 }
@@ -276,7 +292,7 @@ func (m *DirectManager) CloseAll() {
 	}
 	m.mu.Unlock()
 	for _, peer := range peers {
-		peer.close()
+		peer.close("shutdown")
 	}
 }
 
@@ -299,7 +315,7 @@ func (p *directPeer) attachDataChannel(dc *webrtc.DataChannel) {
 	p.mu.Unlock()
 	if invalid {
 		_ = dc.Close()
-		go p.close()
+		go p.close("invalid_data_channel")
 		return
 	}
 	dc.OnOpen(func() {
@@ -307,12 +323,20 @@ func (p *directPeer) attachDataChannel(dc *webrtc.DataChannel) {
 		if p.establishTimer != nil {
 			p.establishTimer.Stop()
 		}
+		p.openedAt = time.Now()
+		openedAt := p.openedAt
 		p.mu.Unlock()
-		p.manager.logger().Info("direct channel open", zap.String("deviceID", p.manager.DeviceID))
+		// 建立耗时是“从 offer 到数据通道可用”的端到端时间，包含 ICE、DTLS 和
+		// SCTP。它与 direct lease accepted 配对使用（ADR-0136）。
+		p.manager.logger().Info("direct channel open",
+			zap.String("deviceID", p.manager.DeviceID),
+			zap.String("leaseID", p.leaseID),
+			zap.Duration("establish", openedAt.Sub(p.createdAt)),
+		)
 		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlReady})
 	})
-	dc.OnClose(func() { go p.close() })
-	dc.OnError(func(error) { go p.close() })
+	dc.OnClose(func() { go p.close("channel_closed") })
+	dc.OnError(func(error) { go p.close("channel_error") })
 	dc.OnMessage(func(message webrtc.DataChannelMessage) {
 		if !message.IsString || len(message.Data) == 0 || len(message.Data) > maxDirectControlBody {
 			_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, Error: "invalid direct control message"})
@@ -329,7 +353,7 @@ func (p *directPeer) attachDataChannel(dc *webrtc.DataChannel) {
 
 func (p *directPeer) handleControl(control protocol.DirectControlMessage) {
 	if time.Now().Compare(p.expires) >= 0 {
-		p.close()
+		p.close("lease_expired")
 		return
 	}
 	p.mu.Lock()
@@ -600,7 +624,7 @@ func (p *directPeer) enqueueEvent(target protocol.RouteTarget, event protocol.En
 		if p.eventQueueSize+queued.size > directEventQueueSize {
 			p.mu.Unlock()
 			p.manager.logger().Warn("direct event queue full", zap.String("deviceID", p.manager.DeviceID), zap.Int("eventQueueSize", p.eventQueueSize))
-			go p.close()
+			go p.close("event_queue_overflow")
 			return errors.New("direct event queue is full")
 		}
 		p.eventQueueSize += queued.size
@@ -617,7 +641,7 @@ func (p *directPeer) enqueueEvent(target protocol.RouteTarget, event protocol.En
 			p.eventQueueSize -= queued.size
 			p.mu.Unlock()
 			p.manager.logger().Warn("direct event queue full", zap.String("deviceID", p.manager.DeviceID), zap.Int("eventQueueSize", p.eventQueueSize))
-			go p.close()
+			go p.close("event_queue_overflow")
 			return errors.New("direct event queue is full")
 		}
 	}
@@ -663,7 +687,7 @@ func (m *DirectManager) nextEventID() uint64 {
 func (p *directPeer) sendControl(control protocol.DirectControlMessage) error {
 	data, err := json.Marshal(control)
 	if err != nil {
-		p.close()
+		p.close("send_failed")
 		return err
 	}
 	p.sendMu.Lock()
@@ -675,7 +699,7 @@ func (p *directPeer) sendControl(control protocol.DirectControlMessage) error {
 		err = dc.SendText(string(data))
 	}
 	if err != nil {
-		go p.close()
+		go p.close("send_failed")
 	}
 	return err
 }
@@ -693,7 +717,7 @@ func (p *directPeer) sendEnvelope(kind protocol.DirectFrameKind, streamID uint64
 	// multiple large JSON and gzip buffers for the same peer.
 	data, err := json.Marshal(envelope)
 	if err != nil || len(data) > protocol.MaxSerializedEnvelope {
-		go p.close()
+		go p.close("send_failed")
 		return errors.New("direct envelope is invalid")
 	}
 	var compressed bytes.Buffer
@@ -702,12 +726,12 @@ func (p *directPeer) sendEnvelope(kind protocol.DirectFrameKind, streamID uint64
 		err = writer.Close()
 	}
 	if err != nil || compressed.Len() == 0 || compressed.Len() > protocol.MaxSerializedEnvelope {
-		go p.close()
+		go p.close("send_failed")
 		return errors.New("direct envelope is invalid")
 	}
 	dc, closed := p.dataChannel()
 	if closed || dc == nil {
-		go p.close()
+		go p.close("channel_closed")
 		return errors.New("direct data channel is closed")
 	}
 	for offset, index := 0, uint32(0); offset < compressed.Len(); index++ {
@@ -717,18 +741,18 @@ func (p *directPeer) sendEnvelope(kind protocol.DirectFrameKind, streamID uint64
 				time.Sleep(10 * time.Millisecond)
 			}
 			if dc.BufferedAmount() > directBufferedLow {
-				go p.close()
+				go p.close("backpressure")
 				return errors.New("direct data channel is backpressured")
 			}
 		}
 		end := min(offset+protocol.MaxDirectFramePayload, compressed.Len())
 		frame, frameErr := protocol.MarshalDirectFrame(protocol.DirectFrameHeader{Version: protocol.DirectProtocolVersion, Kind: kind, Final: end == compressed.Len(), StreamID: streamID, ChunkIndex: index, TotalCompressedSize: uint32(compressed.Len())}, compressed.Bytes()[offset:end])
 		if frameErr != nil {
-			go p.close()
+			go p.close("send_failed")
 			return frameErr
 		}
 		if err = dc.Send(frame); err != nil {
-			go p.close()
+			go p.close("send_failed")
 			return err
 		}
 		offset = end
@@ -748,17 +772,22 @@ func (p *directPeer) renew(expiresAt time.Time) time.Time {
 	if p.timer != nil {
 		p.timer.Stop()
 	}
-	p.timer = time.AfterFunc(time.Until(expiresAt), p.close)
+	p.timer = time.AfterFunc(time.Until(expiresAt), func() { p.close("lease_expired") })
 	return p.expires
 }
 
-func (p *directPeer) close() {
+// close 结束一条直连租约。reason 是关闭原因，用于区分“从未建立通道”（
+// establish_timeout、pc_failed）和“建立后掉线”（channel_closed、ping 超时）
+// （ADR-0136）。重复调用只记录一次。
+func (p *directPeer) close(reason string) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
 		return
 	}
 	p.closed = true
+	openedAt := p.openedAt
+	createdAt := p.createdAt
 	if p.timer != nil {
 		p.timer.Stop()
 	}
@@ -777,6 +806,15 @@ func (p *directPeer) close() {
 	p.eventCancels = map[protocol.RouteTarget]context.CancelFunc{}
 	dc := p.dc
 	p.mu.Unlock()
+	// 关闭日志与 "direct lease accepted"/"direct channel open" 共用 leaseID，
+	// 三者可拼出一条租约的完整生命周期（ADR-0136）。
+	p.manager.logger().Info("direct peer closed",
+		zap.String("deviceID", p.manager.DeviceID),
+		zap.String("leaseID", p.leaseID),
+		zap.String("reason", reason),
+		zap.Bool("established", !openedAt.IsZero()),
+		zap.Duration("lifetime", time.Since(createdAt)),
+	)
 	if p.cancel != nil {
 		p.cancel()
 	}

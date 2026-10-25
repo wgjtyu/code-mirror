@@ -1,4 +1,5 @@
 import { clientID } from "./clientIdentity";
+import { emitDirectDiagnostic } from "./directDiagnostics";
 export const DIRECT_VERSION = 1;
 export const DIRECT_LABEL = "code-mirror-direct-v1";
 export const DIRECT_HEADER_BYTES = 20;
@@ -257,11 +258,18 @@ type Pending = {
 type DirectRequest = DirectPayload & { target: DirectTarget };
 type CanceledControl = { subscriptionId?: string };
 type DirectConfig = { enabled: boolean; stunUrls: string[]; readOnly?: boolean };
+// WarmStage 是建立流程的阶段名。诊断日志用它标明失败位置，避免所有失败都被
+// 压成同一个 warm_failed（ADR-0136）。
+type WarmStage = "config" | "stun_probe" | "ice_gather" | "offer" | "ready";
+// WarmStageTimings 是各阶段的累计耗时，单位毫秒，基准是 warm() 开始时刻。
+type WarmStageTimings = { configMs: number; stunMs: number; iceMs: number; offerMs: number; readyMs: number };
 type DirectAnswer = { leaseId: string; answerSdp: string; expiresAt: string };
 
 class Transport {
   state: DirectTransportState = "closed";
   level: DirectLevel = "readOnly";
+  // connectedAt 是最近一次进入 ready 的时间，用来在关闭时记录连接存活时长。
+  private connectedAt = 0;
   private pc?: RTCPeerConnection;
   private channel?: RTCDataChannel;
   private leaseId?: string;
@@ -298,17 +306,34 @@ class Transport {
     const generation = ++this.generation;
     const controller = this.warmController = new AbortController();
     this.messageChain = Promise.resolve();
+    // 阶段耗时按累计值记录，单阶段耗时由相邻两项相减得到。字段名是统计脚本的
+    // 契约，改动要同步 scripts/direct-stun-report.sh（ADR-0136）。
+    const startedAt = performance.now();
+    const stages: WarmStageTimings = { configMs: 0, stunMs: 0, iceMs: 0, offerMs: 0, readyMs: 0 };
+    const elapsed = () => Math.round(performance.now() - startedAt);
+    let failStage: WarmStage = "config";
+    let stunConfigured = 0;
+    let stunReachable = 0;
+    let stunCached = false;
     try {
       this.reassembler = new DirectFrameReassembler(() => this.close("invalid_frame"));
       const config = await this.fetchJSON<DirectConfig>(`/api/devices/${encodeURIComponent(this.deviceId)}/direct/config`, {}, controller.signal);
       if (!this.isCurrent(generation)) return;
+      stages.configMs = elapsed();
       if (!config.enabled || !Array.isArray(config.stunUrls) || !config.stunUrls.every((url) => typeof url === "string")) {
+        this.emitWarm({ outcome: "unavailable", failStage, stages, totalMs: elapsed(), stunConfigured: 0, stunReachable: 0, stunCached: false });
         this.setState("unavailable");
         return;
       }
       this.level = config.readOnly === false ? "writable" : "readOnly";
-      const stunUrls = await selectReachableSTUNServers(config.stunUrls, controller.signal);
+      stunConfigured = config.stunUrls.length;
+      failStage = "stun_probe";
+      const selection = await selectReachableSTUNServers(config.stunUrls, controller.signal);
       if (!this.isCurrent(generation)) return;
+      stages.stunMs = elapsed();
+      stunReachable = selection.reachable;
+      stunCached = selection.cached;
+      const stunUrls = selection.urls;
       this.stunServers = [...stunUrls];
       const pc = this.pc = new RTCPeerConnection({ iceServers: stunUrls.map((urls) => ({ urls })) });
       const channel = this.channel = pc.createDataChannel(DIRECT_LABEL, { ordered: true });
@@ -337,10 +362,16 @@ class Transport {
       if (!this.isCurrent(generation)) return;
       await this.waitICE(pc, controller.signal);
       if (!this.isCurrent(generation)) return;
+      stages.iceMs = elapsed();
+      failStage = "offer";
       const offerSdp = pc.localDescription?.sdp;
       if (!offerSdp) throw new DirectTransportUnavailableError();
       const answer = await this.fetchJSON<DirectAnswer>(`/api/devices/${encodeURIComponent(this.deviceId)}/direct/offer`, { method: "POST", body: JSON.stringify({ offerSdp, clientId: clientID() }) }, controller.signal);
       if (!this.isCurrent(generation)) return;
+      // offerMs 包含 Cloud 到 Agent 的整段信令往返，因此它是建立耗时里最容易被
+      // 外部因素拖长的一段。
+      stages.offerMs = elapsed();
+      failStage = "ready";
       if (typeof answer.leaseId === "string" && answer.leaseId) this.leaseId = answer.leaseId;
       const expiry = Date.parse(answer.expiresAt);
       if (!this.leaseId || typeof answer.answerSdp !== "string" || !answer.answerSdp || !Number.isFinite(expiry) || expiry <= Date.now() || expiry > Date.now() + MAX_DIRECT_LEASE_MS) {
@@ -352,10 +383,18 @@ class Transport {
       this.expiryTimer = this.setTimer(() => this.close("expired"), Math.max(0, expiry - Date.now() - CLOSE_EARLY_MS));
       this.scheduleRenewal();
       await this.waitReady(controller.signal);
+      stages.readyMs = elapsed();
+      const stats = await this.diagnosticStats(pc);
+      // 成功时 failStage 留空：它只描述失败位置，成功用 readyMs 表达。
+      this.emitWarm({ outcome: "ready", failStage: "", stages, totalMs: stages.readyMs, stunConfigured, stunReachable, stunCached, stats });
     } catch (error) {
       if (this.isCurrent(generation)) {
-        this.close("warm_failed");
-        if (error instanceof DirectConfigUnavailableError) this.setState("unavailable");
+        const detail = error instanceof Error ? error.message : String(error);
+        const unavailable = error instanceof DirectConfigUnavailableError;
+        this.emitWarm({ outcome: unavailable ? "unavailable" : "failed", failStage, stages, totalMs: elapsed(), stunConfigured, stunReachable, stunCached, detail });
+        // 用阶段名和原始错误补充关闭原因，日志里能区分慢、拒绝和网络失败。
+        this.close("warm_failed", `${failStage}: ${detail}`);
+        if (unavailable) this.setState("unavailable");
       }
     } finally {
       if (this.warmController === controller) this.warmController = undefined;
@@ -444,7 +483,11 @@ class Transport {
     }
   }
 
-  close(reason = "closed") {
+  close(reason = "closed", detail?: string) {
+    const previousState = this.state;
+    const level = this.level;
+    const livedMs = this.connectedAt ? Date.now() - this.connectedAt : undefined;
+    this.connectedAt = 0;
     this.generation++;
     this.lastCloseReason = reason;
     this.lastCloseAt = Date.now();
@@ -477,6 +520,19 @@ class Transport {
     this.pending.clear();
     this.canceled.clear();
     if (this.state !== "unavailable") this.setState("closed");
+    // warm_failed 已由 emitWarm 记录并带上阶段耗时，不重复输出。其他关闭原因
+    // （ping_timeout、expired、renew_failed 等）在这里记录，用于统计断开分布。
+    if (reason !== "warm_failed") {
+      emitDirectDiagnostic("info", "frontend direct close", {
+        event: "close",
+        deviceId: this.deviceId,
+        reason,
+        detail: detail ? detail.slice(0, 200) : undefined,
+        previousState,
+        level,
+        livedMs,
+      });
+    }
     if (leaseId) {
       void fetch(`/api/devices/${encodeURIComponent(this.deviceId)}/direct/close`, {
         method: "POST",
@@ -514,7 +570,58 @@ class Transport {
   closeReason(): string | undefined {
     return this.lastCloseReason;
   }
+  // emitWarm 输出一条建立诊断。字段名与 scripts/direct-stun-report.sh 对齐，
+  // 统计脚本依赖它们，改名前先改脚本（ADR-0136）。
+  private emitWarm(payload: {
+    outcome: "ready" | "failed" | "unavailable";
+    // 成功时为空字符串。
+    failStage: WarmStage | "";
+    stages: WarmStageTimings;
+    totalMs: number;
+    stunConfigured: number;
+    stunReachable: number;
+    stunCached: boolean;
+    detail?: string;
+    stats?: Partial<DirectConnectionInfo>;
+  }) {
+    // 只有真正的失败用 warn；outcome=unavailable 是 Cloud 主动关闭直连，不是故障。
+    emitDirectDiagnostic(payload.outcome === "failed" ? "warn" : "info", "frontend direct warm", {
+      event: "warm",
+      deviceId: this.deviceId,
+      outcome: payload.outcome,
+      failStage: payload.failStage,
+      totalMs: payload.totalMs,
+      configMs: payload.stages.configMs,
+      stunMs: payload.stages.stunMs,
+      iceMs: payload.stages.iceMs,
+      offerMs: payload.stages.offerMs,
+      readyMs: payload.stages.readyMs,
+      stunConfigured: payload.stunConfigured,
+      stunReachable: payload.stunReachable,
+      stunCached: payload.stunCached,
+      detail: payload.detail ? payload.detail.slice(0, 200) : undefined,
+      // 用 leaseLevel 而不是 level，避免与日志级别混淆。
+      leaseLevel: this.level,
+      localType: payload.stats?.local?.type,
+      remoteType: payload.stats?.remote?.type,
+      localProtocol: payload.stats?.local?.protocol,
+      remoteProtocol: payload.stats?.remote?.protocol,
+      rttMs: payload.stats?.rttMs,
+    });
+  }
+  // diagnosticStats 只读取诊断需要的字段。读取失败不影响已建立的连接。
+  private async diagnosticStats(pc: RTCPeerConnection): Promise<Partial<DirectConnectionInfo>> {
+    try {
+      if (this.pc !== pc) return {};
+      const report = await pc.getStats();
+      if (this.pc !== pc) return {};
+      return readConnectionStats(report);
+    } catch {
+      return {};
+    }
+  }
   private setState(state: DirectTransportState) {
+    if (state === "ready" && this.state !== "ready") this.connectedAt = Date.now();
     this.state = state;
     this.notify();
   }
@@ -682,7 +789,9 @@ class Transport {
       const response = await fetch(url, { ...init, signal: controller.signal, credentials: "include", cache: "no-store", headers: { "Content-Type": "application/json", ...init.headers } });
       if (!response.ok) {
         if (url.endsWith("/config") && [401, 403, 404].includes(response.status)) throw new DirectConfigUnavailableError();
-        throw new DirectTransportUnavailableError();
+        // 带上状态码，失败日志才能区分 Cloud 拒绝（429 租约饱和、503 设备离线）
+        // 和网络错误。
+        throw new DirectTransportUnavailableError(`direct request failed with HTTP ${response.status}`);
       }
       return response.json() as Promise<T>;
     } catch (error) {
@@ -794,18 +903,25 @@ async function probeSTUNServer(url: string, signal: AbortSignal): Promise<boolea
 // selectReachableSTUNServers 先探测再建连，只保留浏览器真正能用的服务器。
 // ICE 收集会等待每个配置的服务器，剔除不可达项可以缩短真实连接的建立时间。
 // 全部探测失败时保留完整列表，让真实 ICE 再试一次，最终由中继兜底。
-export async function selectReachableSTUNServers(urls: string[], signal: AbortSignal): Promise<string[]> {
+//
+// 返回值带上探测结果与缓存命中，供直连诊断区分“服务器不可达”和“探测开销”
+// （ADR-0136）。
+export type STUNSelection = { urls: string[]; reachable: number; cached: boolean };
+
+export async function selectReachableSTUNServers(urls: string[], signal: AbortSignal): Promise<STUNSelection> {
   const bounded = urls.slice(0, DIRECT_MAX_STUN_URLS);
-  if (bounded.length === 0) return bounded;
+  if (bounded.length === 0) return { urls: bounded, reachable: 0, cached: false };
   const cacheKey = bounded.join(",");
   const cached = stunProbeCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) return cached.urls;
+  if (cached && cached.expiresAt > Date.now()) return { urls: cached.urls, reachable: cached.urls.length, cached: true };
   const results = await Promise.all(bounded.map(async (url) => ({ url, reachable: await probeSTUNServer(url, signal) })));
-  if (signal.aborted) return bounded;
+  if (signal.aborted) return { urls: bounded, reachable: 0, cached: false };
   const reachable = results.filter((result) => result.reachable).map((result) => result.url);
   // 只在有可用服务器时缓存，避免把一次网络抖动固定 5 分钟。
   if (reachable.length > 0) stunProbeCache.set(cacheKey, { urls: reachable, expiresAt: Date.now() + STUN_PROBE_CACHE_MS });
-  return reachable.length > 0 ? reachable : bounded;
+  return reachable.length > 0
+    ? { urls: reachable, reachable: reachable.length, cached: false }
+    : { urls: bounded, reachable: 0, cached: false };
 }
 
 // readConnectionStats 从 getStats 报告里取 ICE 选中的候选对、两端地址和流量计数。

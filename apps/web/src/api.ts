@@ -1,4 +1,5 @@
 import { DirectTransportUnavailableError, closeAllDirectTransports, closeDirectTransport, directTransportLevel, tryDirectPi, type DirectLevel, type DirectPayload } from "./directTransport";
+import { setDirectDiagnosticSink } from "./directDiagnostics";
 import { parsePiApprovalList } from "./piApproval";
 import { useWebStore } from "./store";
 
@@ -866,6 +867,10 @@ export async function logFrontend(
   );
   if (frontendLogQueue.length >= frontendLogMaxBatch) void flushFrontendLogs();
 }
+
+// 直连诊断从 directTransport 通过 sink 输出，避免 api ↔ directTransport 循环
+// 导入（ADR-0136）。使用 logFrontend 是为了复用批量上报与限流。
+setDirectDiagnosticSink((level, message, extra) => logFrontend(level, message, extra));
 
 function scheduleFrontendLogFlush(delay: number) {
   if (frontendLogFlushTimer) return;
