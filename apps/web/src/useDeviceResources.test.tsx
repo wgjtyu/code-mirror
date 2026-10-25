@@ -12,6 +12,7 @@ import {
   setCachedSessionMessages,
 } from "./messageCacheDb";
 import { useDeviceResources } from "./useDeviceResources";
+import { publishPiSessionMetadata } from "./piSessionMetadata";
 import { useWebStore } from "./store";
 
 const realPurgeDeviceData = useWebStore.getState().purgeDeviceData;
@@ -25,6 +26,47 @@ afterEach(() => {
 });
 
 describe("useDeviceResources project metadata refresh", () => {
+  it("updates authorized session cards from the pushed status index", async () => {
+    useWebStore.setState({ currentUserId: "user_1" });
+    const { result } = renderHook(() => useDeviceResources({
+      selectedDeviceId: "dev_1", setBusyAction: vi.fn(),
+      setSessionStatusValue: vi.fn(), setSessionStatusDetailValue: vi.fn(),
+      refreshProjects: vi.fn(() => Promise.resolve()),
+    }));
+    const snapshot = [{
+      id: "pis_1", deviceId: "dev_1", projectId: "proj_1", ownerUserId: "user_1",
+      title: "Old title", updatedAt: "2026-10-24T01:00:00Z",
+      lastActivityTime: Date.parse("2026-10-24T01:00:00Z"), seenAt: "",
+    }];
+    act(() => { result.current.setSessionResources(snapshot); });
+    act(() => publishPiSessionMetadata({
+      userId: "other",
+      deviceId: "dev_1",
+      epoch: "abcdefghijklmnop",
+      sequence: 1,
+      refs: [{
+        deviceId: "dev_1", projectId: "proj_1", projectPath: "pi-project:proj_1",
+        sessionId: "pis_1", title: "Ignored", modifiedAt: "2026-10-24T02:00:00Z",
+      }],
+    }));
+    expect(result.current.sessionResources).toEqual(snapshot);
+    act(() => publishPiSessionMetadata({
+      userId: "user_1",
+      deviceId: "dev_1",
+      epoch: "abcdefghijklmnop",
+      sequence: 2,
+      refs: [{
+        deviceId: "dev_1", projectId: "proj_1", projectPath: "pi-project:proj_1",
+        sessionId: "pis_1", title: "New title", modifiedAt: "2026-10-24T02:00:00Z",
+      }],
+    }));
+    expect(result.current.sessionResources[0]).toMatchObject({
+      title: "New title",
+      updatedAt: "2026-10-24T02:00:00Z",
+      lastActivityTime: Date.parse("2026-10-24T02:00:00Z"),
+    });
+  });
+
   it("keeps a failed session resource refresh snapshot", async () => {
     const snapshot = [{ id: "session", deviceId: "dev_1", ownerUserId: "user", seenAt: "" }];
     mockFetch([{ path: "/api/resources/sessions", status: 503, body: {} }], { matchByPath: true });

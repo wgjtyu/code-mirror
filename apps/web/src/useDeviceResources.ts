@@ -21,6 +21,7 @@ import {
   subscribeToIndexedDbPurgeSignals,
 } from "./indexedDbStorage";
 import { SessionStatusDetail, SessionStatusType } from "./sessionStatus";
+import { mergePiSessionMetadata, subscribePiSessionMetadata } from "./piSessionMetadata";
 import { useWebStore } from "./store";
 
 type UseDeviceResourcesOptions = {
@@ -201,6 +202,16 @@ export function useDeviceResources({
       }
     }, CATALOG_REFRESH_DEBOUNCE_MS);
   };
+
+  // Keep authorized resource cards current from the device status index. This
+  // is a display-only merge: it never adds a session or changes its grant.
+  useEffect(() => {
+    return subscribePiSessionMetadata((event) => {
+      if (!event.refs.length) return;
+      if (useWebStore.getState().currentUserId !== event.userId) return;
+      setSessionResources((current) => mergePiSessionMetadata(current, event.refs));
+    });
+  }, []);
 
   useEffect(() => {
     return () => {

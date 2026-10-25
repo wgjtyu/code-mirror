@@ -38,6 +38,11 @@ import {
 } from "./messageSync";
 import { sessionKey } from "./sessionKeys";
 import { sortProjectsByActivity } from "./resourceMerging";
+import {
+  mergePiSessionMetadata,
+  subscribePiSessionMetadata,
+  type PiSessionMetadataRef,
+} from "./piSessionMetadata";
 
 const MESSAGE_TAIL_LIMIT = 30;
 const MESSAGE_PAGE_LIMIT = 30;
@@ -319,6 +324,40 @@ export function useProjectSessions({
     setIncompleteArchived(false);
     setError("");
   }
+  // The pushed status index carries title and activity timestamps. Apply them
+  // to already visible cards so a running session no longer needs a catalog
+  // request for every message boundary (ADR-0137).
+  useEffect(() => {
+    return subscribePiSessionMetadata((event) => {
+      if (!event.refs.length) return;
+      const store = useWebStore.getState();
+      if (!store.currentUserId || store.currentUserId !== event.userId) return;
+      const visible = mergePiSessionMetadata(store.sessions, event.refs);
+      if (visible !== store.sessions) store.setSessions(visible);
+      const refsByProject = new Map<string, PiSessionMetadataRef[]>();
+      for (const ref of event.refs) {
+        const key = `${ref.deviceId}:${ref.projectPath}`;
+        const existing = refsByProject.get(key);
+        if (existing) existing.push(ref);
+        else refsByProject.set(key, [ref]);
+      }
+      for (const [key, refs] of refsByProject) {
+        const cached = store.sessionsByProjectKey[key];
+        if (!cached) continue;
+        const nextCached = mergePiSessionMetadata(cached, refs);
+        if (nextCached === cached) continue;
+        store.setProjectSessionCache(
+          key,
+          nextCached,
+          store.selectedSessionIdByProjectKey[key] || "",
+          store.hasOlderSessionsByProjectKey[key] ?? nextCached.length >= SESSION_PAGE_LIMIT,
+        );
+      }
+      if (archivedSessionsRef.current.length > 0) {
+        setArchivedSessions((current) => mergePiSessionMetadata(current, event.refs));
+      }
+    });
+  }, []);
   useEffect(() => {
     mountedRef.current = true;
     requestAbortRef.current = new AbortController();

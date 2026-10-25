@@ -9,6 +9,7 @@ import { type PendingPiApproval, useWebStore } from "./store";
 import type { SessionStatusType } from "./sessionStatus";
 import { getPiChatCursor, prunePiChatScopes } from "./piChatCache";
 import { publishPiSessionActivity } from "./piSessionActivity";
+import { publishPiSessionMetadata } from "./piSessionMetadata";
 import { isPiPromptSubmissionInFlight } from "./piPromptTracking";
 import { addAccountInteractionCoverage, clearAccountInteractionCoverage, removeAccountInteractionCoverage } from "./accountInteractionCoverage";
 
@@ -357,6 +358,26 @@ export function useAccountInteractionEvents({
                 if (cursor?.status === "busy") piSessionIdleRef.current?.(ref.deviceId, ref.sessionId);
             }
             replacePiRuntimeStatusSnapshot(snapshot.deviceId, snapshot.refs, scopes);
+            // Cloud already scopes the canonical index. Re-check local scopes so
+            // a revoked frame cannot update a card that is being evicted.
+            const metadataRefs = snapshot.refs
+                .filter((ref) => scopes.some((scope) => scopeContains(scope, ref)))
+                .map((ref) => ({
+                    deviceId: ref.deviceId,
+                    projectId: ref.projectId,
+                    projectPath: ref.projectPath,
+                    sessionId: ref.sessionId,
+                    ...(ref.title ? { title: ref.title } : {}),
+                    ...(ref.createdAt ? { createdAt: ref.createdAt } : {}),
+                    ...(ref.modifiedAt ? { modifiedAt: ref.modifiedAt } : {}),
+                }));
+            publishPiSessionMetadata({
+                userId: trustedUserId,
+                deviceId: snapshot.deviceId,
+                epoch: snapshot.epoch,
+                sequence: snapshot.sequence,
+                refs: metadataRefs,
+            });
         });
         listen("pi_session_activity", (frame) => {
             const target = parseSource(frame, "pi");
@@ -458,7 +479,12 @@ function replaceScope(scopes: InteractionSource[]) {
     useWebStore.setState({ pendingPiApprovals, deferredInboxKeys });
 }
 
-type PiSessionStatusSource = InteractionSource & { status: "busy" | "idle" };
+type PiSessionStatusSource = InteractionSource & {
+    status: "busy" | "idle";
+    title?: string;
+    createdAt?: string;
+    modifiedAt?: string;
+};
 
 function parsePiSessionStatusSnapshot(frame: Record<string, unknown>): {
     deviceId: string;
@@ -485,9 +511,29 @@ function parsePiSessionStatusSnapshot(frame: Record<string, unknown>): {
         const key = sourceKey(source);
         if (seen.has(key)) return null;
         seen.add(key);
-        refs.push({ ...source, status });
+        const title = optionalText(value.title);
+        const createdAt = optionalTimestamp(value.createdAt);
+        const modifiedAt = optionalTimestamp(value.modifiedAt);
+        refs.push({
+            ...source,
+            status,
+            ...(title ? { title } : {}),
+            ...(createdAt ? { createdAt } : {}),
+            ...(modifiedAt ? { modifiedAt } : {}),
+        });
     }
     return { deviceId, epoch, sequence: sequence as number, refs };
+}
+
+function optionalText(value: unknown): string | undefined {
+    if (typeof value !== "string") return undefined;
+    const trimmed = value.trim();
+    return trimmed ? trimmed : undefined;
+}
+
+function optionalTimestamp(value: unknown): string | undefined {
+    if (typeof value !== "string" || !value) return undefined;
+    return Number.isFinite(Date.parse(value)) ? value : undefined;
 }
 
 function replacePiRuntimeStatusSnapshot(deviceId: string, refs: PiSessionStatusSource[], scopes: InteractionSource[]) {
@@ -533,11 +579,11 @@ function replacePiRuntimeStatusSnapshot(deviceId: string, refs: PiSessionStatusS
                 ...(piFallbackRuntimeStatusByProjectKey[projectKey] || {}),
                 [ref.sessionId]: status,
             };
-            // Preserve an already-known session title: the status index does
-            // not carry titles, and overwriting with a titleless entry would
-            // degrade Inbox cards back to raw session IDs.
+            // Prefer the title carried by the status index. Older Bridges omit it,
+            // so keep an already-known title rather than degrading Inbox cards
+            // back to raw session IDs.
             const previous = getSessionProjectInfo(sessionProjectIndex, ref.sessionId, deviceId);
-            const title = previous?.title?.trim();
+            const title = ref.title?.trim() || previous?.title?.trim();
             const info = {
                 deviceId,
                 projectID: ref.projectId || previous?.projectID,

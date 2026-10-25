@@ -116,6 +116,12 @@ type canonicalPiSessionStatusIndexRef struct {
 	ProjectPath string `json:"projectPath"`
 	SessionID   string `json:"sessionId"`
 	Status      string `json:"status"`
+	// Title, CreatedAt and ModifiedAt let the browser update an existing session
+	// card in place from the pushed index instead of refetching the catalog
+	// (ADR-0137). They are already scoped by piInteractionScope.
+	Title      string `json:"title,omitempty"`
+	CreatedAt  string `json:"createdAt,omitempty"`
+	ModifiedAt string `json:"modifiedAt,omitempty"`
 }
 
 type canonicalPiSessionActivity struct {
@@ -777,6 +783,7 @@ func canonicalPiSessionStatusIndex(scope piInteractionScope, deviceID string, en
 		result.Refs = append(result.Refs, canonicalPiSessionStatusIndexRef{
 			Backend: string(accountInteractionPi), DeviceID: deviceID, ProjectID: meta.ProjectID,
 			ProjectPath: "pi-project:" + meta.ProjectID, SessionID: meta.ID, Status: ref.Status,
+			Title: ref.Title, CreatedAt: ref.CreatedAt, ModifiedAt: ref.ModifiedAt,
 		})
 	}
 	return result, unknown, true

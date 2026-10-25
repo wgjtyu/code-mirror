@@ -101,7 +101,12 @@ export function usePiProjectSessionActivity(options: PiProjectSessionActivityOpt
                 return;
             }
             if (event.deviceId !== deviceId || event.projectId !== projectId) return;
-            invalidate(event.status === "idle" ? 0 : ACTIVITY_REFRESH_DELAY);
+            // Busy hints update running status, and the pushed status index
+            // updates the card metadata in place (ADR-0137). Only the turn end
+            // needs an authoritative catalog pass, which also restores order and
+            // discovers sessions created by another client.
+            if (event.status === "busy") return;
+            invalidate(0);
         });
         const onAvailabilityChange = () => {
             if (!active()) {

@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 describe("usePiProjectSessionActivity", () => {
-    it("coalesces matching activity and ignores unrelated hints", async () => {
+    it("ignores busy activity and refreshes matching idle activity", async () => {
         vi.useFakeTimers();
         renderHook(() => usePiProjectSessionActivity(options));
 
@@ -31,10 +31,13 @@ describe("usePiProjectSessionActivity", () => {
             publishPiSessionActivity({ userId: "user_1", deviceId: "dev_1", projectId: "pip_1", status: "busy" });
             publishPiSessionActivity({ userId: "user_1", deviceId: "dev_1", projectId: "pip_1", status: "busy" });
         });
-        await act(() => vi.advanceTimersByTimeAsync(999));
+        await act(() => vi.advanceTimersByTimeAsync(5_000));
         expect(options.revalidateSessions).not.toHaveBeenCalled();
 
-        await act(() => vi.advanceTimersByTimeAsync(1));
+        act(() => publishPiSessionActivity({
+            userId: "user_1", deviceId: "dev_1", projectId: "pip_1", sessionId: "native_1", status: "idle",
+        }));
+        await act(() => vi.advanceTimersByTimeAsync(0));
         expect(options.revalidateSessions).toHaveBeenCalledTimes(1);
         expect(options.revalidateSessions).toHaveBeenCalledWith("pi-project:pip_1", expect.objectContaining({
             deviceId: "dev_1",
@@ -44,7 +47,7 @@ describe("usePiProjectSessionActivity", () => {
         }));
     });
 
-    it("flushes idle activity immediately and retains hints received in flight", async () => {
+    it("flushes idle activity immediately and does not queue busy hints in flight", async () => {
         vi.useFakeTimers();
         let resolve!: () => void;
         options.revalidateSessions.mockImplementationOnce(() => new Promise<void>((done) => { resolve = done; }));
@@ -64,7 +67,20 @@ describe("usePiProjectSessionActivity", () => {
             await Promise.resolve();
             await vi.advanceTimersByTimeAsync(0);
         });
-        expect(options.revalidateSessions).toHaveBeenCalledTimes(2);
+        expect(options.revalidateSessions).toHaveBeenCalledTimes(1);
+    });
+
+    it("still refreshes after a source reset", async () => {
+        vi.useFakeTimers();
+        renderHook(() => usePiProjectSessionActivity(options));
+
+        act(() => publishPiSessionActivity({
+            userId: "user_1", deviceId: "dev_1", projectId: "pip_1", reset: true,
+        }));
+        await act(() => vi.advanceTimersByTimeAsync(999));
+        expect(options.revalidateSessions).not.toHaveBeenCalled();
+        await act(() => vi.advanceTimersByTimeAsync(1));
+        expect(options.revalidateSessions).toHaveBeenCalledTimes(1);
     });
 
     it("uses a bounded fallback without treating the hint receipt time as activity", async () => {

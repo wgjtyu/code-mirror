@@ -120,12 +120,18 @@ func TestPiInteractionScopeAndIndexCanonicalization(t *testing.T) {
 		}
 	}
 	statusEnvelope := piSessionStatusIndexEnvelope([]protocol.PiSessionStatusIndexRef{
-		{Cwd: projectSession.Cwd, SessionID: projectSession.NativeID, Status: "busy"},
+		{
+			Cwd: projectSession.Cwd, SessionID: projectSession.NativeID, Status: "busy",
+			Title: "Project session", CreatedAt: "2026-10-24T00:00:00Z", ModifiedAt: "2026-10-24T01:00:00Z",
+		},
 		{Cwd: privateSession.Cwd, SessionID: privateSession.NativeID, Status: "idle"},
 	})
 	canonicalStatus, unknown, ok := canonicalPiSessionStatusIndex(projectScope, device.ID, statusEnvelope)
 	if !ok || !unknown || len(canonicalStatus.Refs) != 1 || canonicalStatus.Refs[0].SessionID != projectSession.ID || canonicalStatus.Refs[0].Status != "busy" {
 		t.Fatalf("canonical status index = %#v unknown=%t ok=%t", canonicalStatus, unknown, ok)
+	}
+	if canonicalStatus.Refs[0].Title != "Project session" || canonicalStatus.Refs[0].CreatedAt != "2026-10-24T00:00:00Z" || canonicalStatus.Refs[0].ModifiedAt != "2026-10-24T01:00:00Z" {
+		t.Fatalf("canonical status index metadata = %#v", canonicalStatus.Refs[0])
 	}
 	statusJSON, _ := json.Marshal(canonicalStatus)
 	for _, secret := range []string{projectSession.Cwd, privateSession.Cwd} {
