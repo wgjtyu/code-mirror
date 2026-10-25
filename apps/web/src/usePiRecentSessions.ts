@@ -29,6 +29,9 @@ export type UsePiRecentSessionsOptions = {
 
 type Schedule = { due: number; notBefore: number; version: number; failures: number };
 const METADATA_TTL = 30_000;
+// 空项目没有会话可以产生活动提示。一次权威空目录后延长扫描间隔，避免
+// 每 30 秒为一个确定为空的工作区根目录重复请求（ADR-0138）。
+const EMPTY_PROJECT_TTL = 5 * 60_000;
 const HISTORY_TTL = 60_000;
 const PREVIEW_LIMIT = 20;
 // 元数据任务之间的最小间隔。必须足够小，才能让全部项目在一个 30 秒周期内
@@ -133,7 +136,7 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
         const run = async () => {
             if (!active()) return;
             if (inFlight.current) { schedule(1000); return; }
-            type Job = { key: string; kind: "metadata" | "history"; ttl: number; authorized?: () => boolean; run: (signal: AbortSignal, current: () => boolean) => Promise<void> };
+            type Job = { key: string; kind: "metadata" | "history"; ttl: number; authorized?: () => boolean; run: (signal: AbortSignal, current: () => boolean) => Promise<number | void> };
             const jobs: Job[] = [];
             const resourcesReady = latest.current.projectsAuthoritativelyFetched && latest.current.sessionsAuthoritativelyFetched;
             if (reauthorize || !resourcesReady) {
@@ -161,8 +164,10 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
                 for (const project of projects()) {
                     jobs.push({ key: keyFor("projects", project.deviceId, project.id), kind: "metadata", ttl: METADATA_TTL,
                         authorized: () => projects().some((item) => item.id === project.id && item.deviceId === project.deviceId), run: async (signal, current) => {
+                        let empty = false;
                         try {
-                            await listProjectSessionCatalog(project.id, project.deviceId, "active", undefined, { signal });
+                            const catalog = await listProjectSessionCatalog(project.id, project.deviceId, "active", undefined, { signal });
+                            empty = catalog.items.length === 0;
                         } catch (error) {
                             // Incomplete catalogs can still have upserted safe partial metadata.
                             if (!(error instanceof IncompleteCatalogError)) throw error;
@@ -170,6 +175,7 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
                         if (current() && projects().some((item) => item.id === project.id && item.deviceId === project.deviceId)) {
                             markResourcesDirty("sessions");
                         }
+                        return empty ? EMPTY_PROJECT_TTL : undefined;
                     } });
                 }
                 if (projectResourcesDirty || sessionResourcesDirty) {
@@ -246,13 +252,15 @@ export function usePiRecentSessions(options: UsePiRecentSessionsOptions): void {
             const timeout = setTimeout(() => requestController.abort(), 20_000);
             inFlight.current = true;
             try {
-                await job.run(requestController.signal, current);
+                const nextTtl = await job.run(requestController.signal, current);
                 if (generation !== startedGeneration || disposed) return;
                 if (requestController.signal.aborted) throw new Error("Recent request timed out");
                 entry.failures = 0;
                 entry.notBefore = Date.now() + (job.kind === "history" ? HISTORY_PACE : METADATA_PACE);
                 // Hints arriving during a read belong to the next read, not this one.
-                if (entry.version === version) entry.due = Date.now() + job.ttl;
+                if (entry.version === version) {
+                    entry.due = Date.now() + (typeof nextTtl === "number" ? nextTtl : job.ttl);
+                }
             } catch {
                 if (generation !== startedGeneration || disposed) return;
                 entry.failures++;

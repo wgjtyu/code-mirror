@@ -111,7 +111,17 @@ func TestPiResetClearsCatalogSnapshot(t *testing.T) {
 	}
 }
 
-func TestPiCatalogSnapshotDoesNotServeEmptyProject(t *testing.T) {
+func insertEmptyPiProject(t *testing.T, server *Server, device Device, owner User, directory string) string {
+	t.Helper()
+	projectID := server.resources.projectMetadataID(device.ID, directory)
+	if _, err := server.resources.db.Exec(`INSERT INTO projects (id, device_id, owner_user_id, directory, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		projectID, device.ID, owner.ID, directory, "empty", time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	return projectID
+}
+
+func TestPiCatalogSnapshotDoesNotServeUnmarkedEmptyProject(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	owner := currentUser(t, server, cookie)
@@ -119,15 +129,106 @@ func TestPiCatalogSnapshotDoesNotServeEmptyProject(t *testing.T) {
 	meta := insertPiEventSession(t, server, device, owner.ID, "/work/proj", "catalog_native")
 	pushPiCatalogIndex(t, server, device, owner, meta.NativeID, meta.Cwd, "Pushed title", 1)
 
-	// 同一快照下创建一个没有会话的项目；空快照不能替代隧道读取。
-	emptyProjectID := server.resources.projectMetadataID(device.ID, "/work/empty")
-	if _, err := server.resources.db.Exec(`INSERT INTO projects (id, device_id, owner_user_id, directory, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		emptyProjectID, device.ID, owner.ID, "/work/empty", "empty", time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-		t.Fatal(err)
-	}
+	// 同一快照下创建一个没有会话的项目；没有权威空结果标记时不能替代隧道读取。
+	emptyProjectID := insertEmptyPiProject(t, server, device, owner, "/work/empty")
 	recorder := listProjectSessionsRequest(t, server, cookie, emptyProjectID, device.ID)
 	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("empty snapshot served without tunnel: status = %d body = %s", recorder.Code, recorder.Body.String())
+		t.Fatalf("unmarked empty snapshot served without tunnel: status = %d body = %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+// TestDerivedEmptyPiCatalogServesEmptyProject 证明一次权威 session.list 返回空
+// 结果后，短时间内的目录请求可以直接复用空目录，不再每次回退到设备。
+func TestDerivedEmptyPiCatalogServesEmptyProject(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	device := createDeviceForTest(t, server, cookie, "pi").Device
+	emptyProjectID := insertEmptyPiProject(t, server, device, owner, "/work/empty")
+
+	server.mergePiCatalogProjectSnapshot(device.ID, "/work/empty", nil)
+
+	recorder := listProjectSessionsRequest(t, server, cookie, emptyProjectID, device.ID)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("derived empty catalog status = %d body = %s", recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode empty catalog: %v", err)
+	}
+	if response.Items == nil || len(response.Items) != 0 {
+		t.Fatalf("empty catalog items = %#v", response.Items)
+	}
+}
+
+// TestPiCatalogEmptyProjectClearsWhenSessionAppears 证明状态索引带来新会话时，
+// 空目录标记立即失效，目录返回新会话。
+func TestPiCatalogEmptyProjectClearsWhenSessionAppears(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	device := createDeviceForTest(t, server, cookie, "pi").Device
+	emptyProjectID := insertEmptyPiProject(t, server, device, owner, "/work/empty")
+	server.mergePiCatalogProjectSnapshot(device.ID, "/work/empty", nil)
+
+	now := time.Now().UTC()
+	meta := &piSessionRow{
+		ID: "empty_later", DeviceID: device.ID, ProjectID: emptyProjectID,
+		OwnerUserID: owner.ID, NativeID: "empty_later", Cwd: "/work/empty",
+		Title: "Pi session", CreatedAt: now, ModifiedAt: now, SeenAt: now, Active: true,
+	}
+	if err := server.upsertPiSession(meta); err != nil {
+		t.Fatalf("insert Pi session: %v", err)
+	}
+	pushPiCatalogIndex(t, server, device, owner, meta.NativeID, meta.Cwd, "Later title", 2)
+
+	recorder := listProjectSessionsRequest(t, server, cookie, emptyProjectID, device.ID)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", recorder.Code, recorder.Body.String())
+	}
+	if body := recorder.Body.String(); !strings.Contains(body, meta.ID) || !strings.Contains(body, "Later title") {
+		t.Fatalf("empty catalog cache hid the new session: %s", body)
+	}
+}
+
+// TestPiCatalogEmptyProjectExpires 证明空目录缓存过期后仍回退到设备，保证索引
+// 未推送的新会话最终能被发现。
+func TestPiCatalogEmptyProjectExpires(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	device := createDeviceForTest(t, server, cookie, "pi").Device
+	emptyProjectID := insertEmptyPiProject(t, server, device, owner, "/work/empty")
+	server.mergePiCatalogProjectSnapshot(device.ID, "/work/empty", nil)
+
+	server.piCatalogMu.Lock()
+	snapshot := server.piCatalog[device.ID]
+	snapshot.EmptyProjects["/work/empty"] = time.Now().Add(-piEmptyCatalogMaxAge - time.Second)
+	server.piCatalog[device.ID] = snapshot
+	server.piCatalogMu.Unlock()
+
+	recorder := listProjectSessionsRequest(t, server, cookie, emptyProjectID, device.ID)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expired empty catalog served without tunnel: status = %d body = %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+// TestInvalidatePiCatalogProjectClearsEmptyCache 证明写入操作会让空目录重新读取。
+func TestInvalidatePiCatalogProjectClearsEmptyCache(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	device := createDeviceForTest(t, server, cookie, "pi").Device
+	emptyProjectID := insertEmptyPiProject(t, server, device, owner, "/work/empty")
+	server.mergePiCatalogProjectSnapshot(device.ID, "/work/empty", nil)
+
+	server.invalidatePiCatalogProject(device.ID, "/work/empty")
+
+	recorder := listProjectSessionsRequest(t, server, cookie, emptyProjectID, device.ID)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("invalidated empty catalog served without tunnel: status = %d body = %s", recorder.Code, recorder.Body.String())
 	}
 }
 

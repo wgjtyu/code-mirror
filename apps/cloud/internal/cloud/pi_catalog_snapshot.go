@@ -16,6 +16,9 @@ type piCatalogSnapshot struct {
 	Sequence  uint64
 	AppliedAt time.Time
 	Refs      []protocol.PiSessionStatusIndexRef
+	// EmptyProjects 记录哪些项目最近一次权威 session.list 明确返回了空结果。
+	// 只有补建快照会写入这里；桥接推送没有空结果语义，不能标记空项目。
+	EmptyProjects map[string]time.Time
 }
 
 type piCatalogRowFallback struct {
@@ -27,6 +30,10 @@ type piCatalogRowFallback struct {
 // piCatalogMaxAge 限制快照可以替代实时读取的时间。桥接在订阅建立和内容变化
 // 时都会推送，超过这个时间说明推送链路可能已经中断，回退到隧道读取。
 const piCatalogMaxAge = 2 * time.Minute
+
+// piEmptyCatalogMaxAge 限制权威空目录可以复用多久。空项目在状态索引里没有
+// refs，无法通过内容变化证明它仍然为空，所以只信任最近一次设备读取的短窗口。
+const piEmptyCatalogMaxAge = 2 * time.Minute
 
 // derivedPiCatalogEpoch 标记由一次权威 session.list 结果补建的目录快照。桥接推送
 // 使用独立的随机 epoch，因此下一次真实推送总能覆盖这个派生快照。
@@ -43,15 +50,33 @@ func (s *Server) storePiCatalogSnapshot(deviceID string, event protocol.PiSessio
 	if s.piCatalog == nil {
 		s.piCatalog = map[string]piCatalogSnapshot{}
 	}
-	if previous, ok := s.piCatalog[deviceID]; ok && previous.Epoch == event.Epoch && previous.Sequence >= event.Sequence {
+	previous, exists := s.piCatalog[deviceID]
+	if exists && previous.Epoch == event.Epoch && previous.Sequence >= event.Sequence {
 		return
 	}
-	s.piCatalog[deviceID] = piCatalogSnapshot{
-		Epoch:     event.Epoch,
-		Sequence:  event.Sequence,
-		AppliedAt: time.Now().UTC(),
-		Refs:      refs,
+	now := time.Now().UTC()
+	emptyProjects := freshEmptyProjects(previous.EmptyProjects, now)
+	for _, ref := range refs {
+		delete(emptyProjects, cleanDirectory(ref.Cwd))
 	}
+	s.piCatalog[deviceID] = piCatalogSnapshot{
+		Epoch:         event.Epoch,
+		Sequence:      event.Sequence,
+		AppliedAt:     now,
+		Refs:          refs,
+		EmptyProjects: emptyProjects,
+	}
+}
+
+// freshEmptyProjects 复制仍然有效的空项目标记，顺带丢弃过期项。
+func freshEmptyProjects(source map[string]time.Time, now time.Time) map[string]time.Time {
+	fresh := make(map[string]time.Time, len(source))
+	for directory, at := range source {
+		if now.Sub(at) <= piEmptyCatalogMaxAge {
+			fresh[directory] = at
+		}
+	}
+	return fresh
 }
 
 func (s *Server) clearPiCatalogSnapshot(deviceID string) {
@@ -102,11 +127,19 @@ func (s *Server) mergePiCatalogProjectSnapshot(deviceID, directory string, metas
 		}
 	}
 	merged = append(merged, refs...)
+	now := time.Now().UTC()
+	emptyProjects := freshEmptyProjects(previous.EmptyProjects, now)
+	if len(refs) == 0 {
+		emptyProjects[target] = now
+	} else {
+		delete(emptyProjects, target)
+	}
 	s.piCatalog[deviceID] = piCatalogSnapshot{
-		Epoch:     derivedPiCatalogEpoch,
-		Sequence:  previous.Sequence + 1,
-		AppliedAt: time.Now().UTC(),
-		Refs:      merged,
+		Epoch:         derivedPiCatalogEpoch,
+		Sequence:      previous.Sequence + 1,
+		AppliedAt:     now,
+		Refs:          merged,
+		EmptyProjects: emptyProjects,
 	}
 }
 
@@ -133,7 +166,23 @@ func (s *Server) invalidatePiCatalogProject(deviceID, directory string) {
 	snapshot.Epoch = derivedPiCatalogEpoch
 	snapshot.Sequence++
 	snapshot.AppliedAt = time.Now().UTC()
+	if len(snapshot.EmptyProjects) > 0 {
+		emptyProjects := make(map[string]time.Time, len(snapshot.EmptyProjects))
+		for directory, at := range snapshot.EmptyProjects {
+			if directory != target {
+				emptyProjects[directory] = at
+			}
+		}
+		snapshot.EmptyProjects = emptyProjects
+	}
 	s.piCatalog[deviceID] = snapshot
+}
+
+// emptyProjectFresh reports whether a recent authoritative session.list established
+// that this project has no sessions.
+func (s piCatalogSnapshot) emptyProjectFresh(directory string) bool {
+	at, ok := s.EmptyProjects[directory]
+	return ok && time.Since(at) <= piEmptyCatalogMaxAge
 }
 
 func (s *Server) cachedPiCatalogSnapshot(deviceID string) (piCatalogSnapshot, bool) {
@@ -252,6 +301,10 @@ func (s *Server) piCatalogCards(deviceID string, project projectResource) ([]pro
 		return nil, "", false
 	}
 	directory := cleanDirectory(project.Directory)
+	// 最近一次权威 session.list 已经证明该项目为空：不必查询回落数据。
+	if snapshot.emptyProjectFresh(directory) {
+		return []protocol.SessionCatalogCard{}, sessionCatalogPublicRevision(nil), true
+	}
 	// 快照来自状态索引，可能缺少标题或时间；用已落库的会话行补齐，
 	// 避免目录卡片显示 “Untitled session” 或把快照时间当成最后活动时间。
 	fallbacks := map[string]piCatalogRowFallback{}
@@ -314,8 +367,9 @@ FROM pi_sessions WHERE device_id = ? AND project_id = ?`, deviceID, project.ID)
 			LastActivityTime: updated.UnixMilli(),
 		})
 	}
-	// 快照里没有该项目的会话时不能当成权威空结果：索引可能尚未完成首次扫描，
-	// 或者推送链路暂时为空。回退到隧道读取，避免项目目录错误显示为空。
+	// 快照里没有该项目的会话且没有权威空标记时，索引可能尚未完成首次扫描，
+	// 或者推送链路暂时为空。回退到隧道读取，避免项目目录错误显示为空
+	// （ADR-0124、ADR-0138）。
 	if len(cards) == 0 {
 		return nil, "", false
 	}

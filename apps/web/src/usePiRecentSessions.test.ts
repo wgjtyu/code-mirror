@@ -78,7 +78,7 @@ describe("usePiRecentSessions scheduling", () => {
         useWebStore.getState().setVisibleSessionKeys(["dev_1:pis_one"]);
         vi.mocked(listPiProjects).mockReset().mockResolvedValue([]);
         vi.mocked(listProjectSessionCatalog).mockReset().mockResolvedValue({
-            items: [],
+            items: [{ id: "pis_one" }],
             truncated: false,
             catalogRevision: "1",
             preferenceRevision: "1",
@@ -110,6 +110,24 @@ describe("usePiRecentSessions scheduling", () => {
         await advance(10_000);
         expect(listProjectSessionCatalog).toHaveBeenCalledTimes(24);
         expect(view.props.refreshSessionResources).toHaveBeenCalledTimes(1);
+    });
+
+    it("reuses an authoritative empty project for five minutes", async () => {
+        vi.mocked(listProjectSessionCatalog).mockResolvedValue({
+            items: [],
+            truncated: false,
+            catalogRevision: "empty",
+            preferenceRevision: "1",
+        });
+        mount();
+        await advance(5_000);
+        expect(listProjectSessionCatalog).toHaveBeenCalledTimes(3);
+
+        await act(() => vi.advanceTimersByTimeAsync(30_000));
+        expect(listProjectSessionCatalog).toHaveBeenCalledTimes(3);
+
+        await act(() => vi.advanceTimersByTimeAsync(270_000));
+        expect(listProjectSessionCatalog).toHaveBeenCalledTimes(6);
     });
 
     it("keeps the preview TTL while metadata refreshes every 30 seconds", async () => {
