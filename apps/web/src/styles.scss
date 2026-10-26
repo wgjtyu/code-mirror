@@ -2613,10 +2613,16 @@ body {
 }
 
 /* thinking 详情在弹窗内滚动，手机端详情页使用自然高度。 */
-.thinking-detail-modal-body {
+.thinking-detail-modal-body,
+.tool-detail-modal-body {
   max-height: 65vh;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.tool-detail-modal-body .mantine-Code-root {
+  max-height: 340px;
+  overflow: auto;
 }
 
 .thinking-detail-content {
@@ -2837,17 +2843,6 @@ button.tool-card-summary:hover {
 
 .tool-card-chevron.is-expanded {
   transform: rotate(90deg);
-}
-
-.tool-card-expanded {
-  margin-top: 6px;
-  border-top: 1px solid rgb(var(--cm-rgb-slate-border) / 0.42);
-  padding-top: 8px;
-}
-
-.tool-card-expanded .mantine-Code-root {
-  max-height: 340px;
-  overflow: auto;
 }
 
 .tool-batch-card {

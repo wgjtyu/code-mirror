@@ -118,6 +118,37 @@ const thinkingWithTools: MessageBundle = {
   ],
 };
 
+const toolMessage: MessageBundle = {
+  info: { id: "pim_tool", role: "assistant", time: Date.parse("2026-01-01T00:00:05Z") },
+  parts: [{ id: "pim_tool:bash", type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "all green" } }],
+};
+
+describe("tool rendering", () => {
+  it("renders a tool as one row and opens details in a dialog", async () => {
+    render(<ThinkingView message={toolMessage} />);
+    expect(screen.getByText("npm test")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Expand npm test" })).not.toBeInTheDocument();
+    expect(screen.queryByText("all green")).not.toBeInTheDocument();
+    const openButton = screen.getByRole("button", { name: "Open npm test details" });
+    expect(openButton).toHaveAttribute("aria-haspopup", "dialog");
+
+    await userEvent.click(openButton);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("all green")).toBeInTheDocument();
+  });
+
+  it("navigates to the tool detail page on mobile", async () => {
+    mockConsoleState.mobile = true;
+    render(<ThinkingView message={toolMessage} />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Open npm test details" }));
+    expect(screen.getByTestId("location")).toHaveTextContent(
+      `/devices/dev_1/projects/proj_1/sessions/ses_1/tools/pim_tool/${encodeURIComponent("pim_tool:bash")}`,
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
 describe("thinking and tool batch rendering", () => {
   it("keeps pure tool batches labeled as tool calls", () => {
     const toolsOnly: MessageBundle = {
@@ -145,6 +176,18 @@ describe("thinking and tool batch rendering", () => {
     await userEvent.click(screen.getByRole("button", { name: "Open thinking details" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Inspect the cache before the answer.")).toBeInTheDocument();
+  });
+
+  it("opens a tool row from an expanded batch in a dialog", async () => {
+    render(<ThinkingView message={thinkingWithTools} />);
+    await userEvent.click(screen.getByRole("button", { name: "Expand 2 tool calls + 1 thinking" }));
+    expect(screen.getByText("npm test")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Expand npm test" })).not.toBeInTheDocument();
+    expect(screen.queryByText("all green")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Open npm test details" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("all green")).toBeInTheDocument();
   });
 
   it("keeps a streaming thinking row inside the collapsed batch", async () => {

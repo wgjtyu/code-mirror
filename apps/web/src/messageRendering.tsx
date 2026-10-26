@@ -43,7 +43,7 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
   const segments: Array<{ messageId: string; node: React.ReactNode }> = [];
   let batch: Array<MessagePartItem & { index: number }> = [];
   const isActivePart = (item: MessagePartItem, index: number) => streamingMessageId !== "" && item.messageId === streamingMessageId && index === lastVisibleIndex;
-  const render = (item: MessagePartItem, index: number, detailsExpanded = false) => renderPartBlock(
+  const render = (item: MessagePartItem, index: number) => renderPartBlock(
     item.part,
     index,
     deviceId,
@@ -52,15 +52,13 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
     item.messageId,
     sessionId,
     item.completedTime,
-    detailsExpanded,
     isActivePart(item, index),
   );
   const flushBatch = () => {
     if (batch.length === 1) segments.push({ messageId: batch[0].messageId, node: render(batch[0], batch[0].index) });
-    // Batch contents open already expanded: the batch itself is the single
-    // collapse boundary, and each entry can still be collapsed individually.
+    // Batch contents are one-line rows. Each row opens its own detail view.
     if (batch.length > 1) {
-      const entries = batch.map((entry) => ({ index: entry.index, part: entry.part, node: render(entry, entry.index, true) }));
+      const entries = batch.map((entry) => ({ part: entry.part, node: render(entry, entry.index) }));
       segments.push({ messageId: batch[0].messageId, node: <ToolBatchBlock key={`batch_${partKey(batch[0].part, batch[0].index)}`} entries={entries} /> });
     }
     batch = [];
@@ -111,7 +109,7 @@ function nextVisiblePartIsBatchable(items: MessagePartItem[], start: number) {
   return false;
 }
 
-function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, messageId: string, sessionId: string, completedTime = "", compactDetailsExpanded = false, activeReasoning = false) {
+function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, messageId: string, sessionId: string, completedTime = "", activeReasoning = false) {
   const type = stringPartValue(part.type);
   if (type === "step-start") return null;
   if (type === "reasoning") {
@@ -121,7 +119,7 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
   if (type === "step-finish") return <StepFinishBlock key={partKey(part, index)} part={part} completedTime={completedTime} />;
   if (type === "patch") return <PatchBlock key={partKey(part, index)} part={part} />;
   if (type === "tool") {
-    return <ToolBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} projectPath={projectPath} part={part} messageId={messageId} sessionId={sessionId} defaultCompactExpanded={compactDetailsExpanded} />;
+    return <ToolBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} projectPath={projectPath} part={part} messageId={messageId} sessionId={sessionId} />;
   }
   if (type === "file") return <FileBlock key={partKey(part, index)} deviceId={deviceId} part={part} />;
   if (type === "subtask") return <SubtaskBlock key={partKey(part, index)} part={part} />;
@@ -197,91 +195,35 @@ function ThinkingBlock({ active, deviceId, messageId, partId, projectId, session
   );
 }
 
-function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionId, defaultCompactExpanded = false }: { deviceId: string; projectId: string; projectPath: string; part: MessageBundle["parts"][number]; messageId: string; sessionId: string; defaultCompactExpanded?: boolean }) {
+function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionId }: { deviceId: string; projectId: string; projectPath: string; part: MessageBundle["parts"][number]; messageId: string; sessionId: string }) {
   const tool = stringPartValue(part.tool) || "tool";
   const state = isObject(part.state) ? part.state : {};
   const status = stringPartValue(state.status) || "completed";
   const input = isObject(state.input) ? state.input : isObject(part.input) ? part.input : {};
   const rawOutput = state.output ?? part.output;
   const output = formattedPartValue(rawOutput);
-  const metadata = isObject(state.metadata) ? state.metadata : isObject(part.metadata) ? part.metadata : {};
-  const blobSource = isObject(part) ? part : {};
   const title = stringPartValue(state.title) || toolTitle(tool, input);
   const failed = status === "failed" || status === "error";
   const hasDetails = Boolean(output) || Object.keys(input).length > 0;
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const { isMobileConsole } = useConsoleContext();
-  const navigate = useNavigate();
   const partId = stringPartValue(part.id);
 
-  const handleDetails = () => {
-    if (isMobileConsole && deviceId && projectId && sessionId && messageId && partId) {
-      navigate(toolDetailPath(deviceId, projectId, sessionId, messageId, partId));
-      return;
-    }
-    setDetailsOpen(true);
-  };
-
-  if (true) {
-    return (
-      <CompactToolCard
-        failed={failed}
-        hasDetails={hasDetails}
-        input={input}
-        location={{ deviceId, projectId, projectPath, sessionId, messageId, partId }}
-        metadata={blobSource}
-        output={output}
-        status={status}
-        title={title}
-        tool={tool}
-        defaultExpanded={defaultCompactExpanded}
-      />
-    );
-  }
-
   return (
-    <>
-      <Card className="tool-card" withBorder>
-        <Group justify="space-between" gap="xs" wrap="nowrap">
-            <Box miw={0}>
-                <Text fw={700} size="sm" lineClamp={2} title={title}>{title}</Text>
-            <Text size="xs" c="dimmed">{tool}</Text>
-          </Box>
-            <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
-            {hasDetails && (
-              <Button
-                size="xs"
-                variant="subtle"
-                color="gray"
-                onClick={handleDetails}
-              >
-                Details
-              </Button>
-            )}
-            <Badge color={failed ? "red" : "green"} variant="light">{status}</Badge>
-          </Group>
-        </Group>
-      </Card>
-      <ToolDetailsModal
-        input={input}
-        opened={detailsOpen && !isMobileConsole}
-        onClose={() => setDetailsOpen(false)}
-        output={output}
-        status={status}
-        title={title}
-        tool={tool}
-        metadata={blobSource}
-        location={{ deviceId, projectPath, sessionId, messageId, partId }}
-        rootLabel=""
-      />
-    </>
+    <CompactToolCard
+      failed={failed}
+      hasDetails={hasDetails}
+      input={input}
+      location={{ deviceId, projectId, projectPath, sessionId, messageId, partId }}
+      output={output}
+      status={status}
+      title={title}
+      tool={tool}
+    />
   );
 }
 
-// One collapsed row for a run of adjacent tool calls and thinking. Expanding it
-// shows the individual rows with their details already open; each entry can
-// still be collapsed on its own.
-function ToolBatchBlock({ entries }: { entries: { index: number; part: MessageBundle["parts"][number]; node: React.ReactNode }[] }) {
+// One row for a run of adjacent tool calls and thinking. Expanding the batch
+// reveals one-line rows; clicking any row opens its own detail view.
+function ToolBatchBlock({ entries }: { entries: { part: MessageBundle["parts"][number]; node: React.ReactNode }[] }) {
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
   const entryCounts = new Map<string, number>();
@@ -339,28 +281,26 @@ function batchLabel(toolCount: number, thinkingCount: number) {
   return `${toolCount} ${toolCount === 1 ? "tool call" : "tool calls"} + ${thinkingCount} thinking`;
 }
 
-// Codex-style compact tool card: a one-line summary that stays collapsed until
-// the reader expands it. Mobile taps keep opening the detail route instead,
-// which is the existing small-screen behavior.
-function CompactToolCard({ failed, hasDetails, input, location, metadata, output, status, title, tool, defaultExpanded = false }: { failed: boolean; hasDetails: boolean; input: Record<string, unknown>; location: ToolLocation & { projectId: string }; metadata: Record<string, unknown>; output: string; status: string; title: string; tool: string; defaultExpanded?: boolean }) {
-  const [expanded, setExpanded] = useState(defaultExpanded);
+// One-line tool row. Desktop clicks open a modal; mobile clicks open the tool
+// detail route.
+function CompactToolCard({ failed, hasDetails, input, location, output, status, title, tool }: { failed: boolean; hasDetails: boolean; input: Record<string, unknown>; location: ToolLocation & { projectId: string }; output: string; status: string; title: string; tool: string }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const { isMobileConsole } = useConsoleContext();
   const navigate = useNavigate();
-  const bodyId = useId();
   const navigatesToDetail = isMobileConsole && Boolean(location.deviceId && location.projectId && location.sessionId && location.messageId && location.partId);
 
-  const handleToggle = () => {
+  const handleOpen = () => {
     if (navigatesToDetail) {
       navigate(toolDetailPath(location.deviceId, location.projectId, location.sessionId, location.messageId, location.partId));
       return;
     }
-    setExpanded((value) => !value);
+    setDetailsOpen(true);
   };
 
   const summary = (
     <>
       {hasDetails && !navigatesToDetail && (
-        <IconChevronRight aria-hidden="true" className={expanded ? "tool-card-chevron is-expanded" : "tool-card-chevron"} size={14} stroke={2.2} />
+        <IconChevronRight aria-hidden="true" className="tool-card-chevron" size={14} stroke={2.2} />
       )}
       <Box component="span" className="tool-card-summary-text" miw={0}>
         <Text component="span" fw={700} size="sm" lineClamp={1} title={title}>{title}</Text>
@@ -371,27 +311,34 @@ function CompactToolCard({ failed, hasDetails, input, location, metadata, output
   );
 
   return (
-    <Card className="tool-card tool-card-compact" withBorder>
-      {hasDetails ? (
-        <UnstyledButton
-          type="button"
-          className="tool-card-summary"
-          onClick={handleToggle}
-          aria-expanded={navigatesToDetail ? undefined : expanded}
-          aria-controls={!navigatesToDetail && expanded ? bodyId : undefined}
-          aria-label={navigatesToDetail ? `Open ${title} details` : expanded ? `Collapse ${title}` : `Expand ${title}`}
-        >
-          {summary}
-        </UnstyledButton>
-      ) : (
-        <Box className="tool-card-summary tool-card-summary-static">{summary}</Box>
+    <>
+      <Card className="tool-card tool-card-compact" withBorder>
+        {hasDetails ? (
+          <UnstyledButton
+            type="button"
+            className="tool-card-summary"
+            onClick={handleOpen}
+            aria-haspopup={navigatesToDetail ? undefined : "dialog"}
+            aria-label={`Open ${title} details`}
+          >
+            {summary}
+          </UnstyledButton>
+        ) : (
+          <Box className="tool-card-summary tool-card-summary-static">{summary}</Box>
+        )}
+      </Card>
+      {!navigatesToDetail && (
+        <ToolDetailsModal
+          input={input}
+          opened={detailsOpen}
+          onClose={() => setDetailsOpen(false)}
+          output={output}
+          status={status}
+          title={title}
+          tool={tool}
+        />
       )}
-      {expanded && !navigatesToDetail && (
-        <Box className="tool-card-expanded" id={bodyId}>
-          <ToolDetailContent input={input} output={output} status={status} tool={tool} showHeader={false} />
-        </Box>
-      )}
-    </Card>
+    </>
   );
 }
 
@@ -485,10 +432,10 @@ function ImagePreview({ filename, sizeLabel, previewURL, downloadHref, nested = 
   );
 }
 
-function ToolDetailsModal({ input, opened, onClose, output, status, title, tool, metadata = {}, location, rootLabel = "metadata" }: { input: Record<string, unknown>; opened: boolean; onClose: () => void; output: string; status: string; title: string; tool: string; metadata?: Record<string, unknown>; location?: ToolLocation; rootLabel?: string }) {
+function ToolDetailsModal({ input, opened, onClose, output, status, title, tool }: { input: Record<string, unknown>; opened: boolean; onClose: () => void; output: string; status: string; title: string; tool: string }) {
     return (
-        <Modal opened={opened} onClose={onClose} title={title} size="xl" centered closeButtonProps={{ "aria-label": `Close ${title} details` }}>
-            <ToolDetailContent input={input} output={output} status={status} tool={tool} />
+        <Modal opened={opened} onClose={onClose} title={title} size="xl" centered classNames={{ body: "tool-detail-modal-body" }} closeButtonProps={{ "aria-label": `Close ${title} details` }}>
+            <ToolDetailContent input={input} output={output} status={status} tool={tool} showHeader={false} />
         </Modal>
     );
 }
