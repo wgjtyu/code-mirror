@@ -81,9 +81,9 @@ export function InboxInteractionModal({
           </Stack>
         </Group>
       }
-      classNames={{ content: "inbox-interaction-modal", title: "inbox-interaction-modal-title" }}
+      classNames={{ content: "inbox-interaction-modal", title: "inbox-interaction-modal-title", body: "inbox-interaction-modal-body" }}
     >
-      <Stack gap="md" className="inbox-interaction-modal-body">
+      <Stack gap="md" className="inbox-interaction-modal-content">
         <Text size="sm" c="dimmed">
           {settled
             ? "This request was already handled. The details are shown for reference."

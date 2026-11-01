@@ -400,25 +400,27 @@ function PermissionCardLayout({ busyResponse, children, context, createdAt, onRe
       data-openable={openable ? "" : undefined}
       onClick={openable ? handleCardClick : undefined}
     >
-      <Group justify="space-between" align="flex-start" gap="sm">
-        <Box>
-          <Group gap="xs" mb={6}>
-            <Badge color="orange" variant="filled">approval</Badge>
-            {source && <Badge color="gray" variant="light">{source}</Badge>}
-            {type && <Badge color="blue" variant="light">{type}</Badge>}
-          </Group>
-          <Text fw={800}>{title}</Text>
-          <Stack gap={2} mt={4}>
-            <Text size="xs" c="dimmed">Project <Code>{context.projectName}</Code></Text>
-            <Text size="xs" c="dimmed">Session <Code>{context.sessionName}</Code></Text>
-            {showProjectPath && context.projectPath && context.projectPath !== context.projectName && (
-              <Text size="xs" c="dimmed" title={context.projectPath}>{truncateText(context.projectPath, 88)}</Text>
-            )}
-          </Stack>
-        </Box>
-        <Text size="xs" c="dimmed">{formatCalendarTime(createdAt)}</Text>
-      </Group>
-      {children}
+      <div className="permission-card-content">
+        <Group justify="space-between" align="flex-start" gap="sm">
+          <Box>
+            <Group gap="xs" mb={6}>
+              <Badge color="orange" variant="filled">approval</Badge>
+              {source && <Badge color="gray" variant="light">{source}</Badge>}
+              {type && <Badge color="blue" variant="light">{type}</Badge>}
+            </Group>
+            <Text fw={800}>{title}</Text>
+            <Stack gap={2} mt={4}>
+              <Text size="xs" c="dimmed">Project <Code>{context.projectName}</Code></Text>
+              <Text size="xs" c="dimmed">Session <Code>{context.sessionName}</Code></Text>
+              {showProjectPath && context.projectPath && context.projectPath !== context.projectName && (
+                <Text size="xs" c="dimmed" title={context.projectPath}>{truncateText(context.projectPath, 88)}</Text>
+              )}
+            </Stack>
+          </Box>
+          <Text size="xs" c="dimmed">{formatCalendarTime(createdAt)}</Text>
+        </Group>
+        {children}
+      </div>
       {!readOnly && (
         <Box className="permission-actions" role="group" aria-label="Permission response">
           <Button className="permission-action permission-action--once" size="sm" radius="xl" color="green" loading={busyResponse === "once"} disabled={Boolean(busyResponse && busyResponse !== "once")} onClick={() => onRespond("once")} aria-keyshortcuts={showShortcuts ? "1" : undefined}>
