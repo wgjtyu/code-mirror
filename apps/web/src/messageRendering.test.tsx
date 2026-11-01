@@ -220,6 +220,16 @@ describe("thinking and tool batch rendering", () => {
     expect(within(dialog).getByText("all green")).toBeInTheDocument();
   });
 
+  it("collapses an expanded batch from the floating button", async () => {
+    render(<ThinkingView message={thinkingWithTools} />);
+    await userEvent.click(screen.getByRole("button", { name: "Expand 2 tool calls + 1 thinking" }));
+    expect(screen.getByText("npm test")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Collapse 2 tool calls + 1 thinking list" }));
+    expect(screen.queryByText("npm test")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Expand 2 tool calls + 1 thinking" })).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("keeps a streaming thinking row inside the collapsed batch", async () => {
     const streamingMessage: MessageBundle = {
       info: { id: "pim_stream_tools", role: "assistant", time: Date.parse("2026-01-01T00:00:03Z") },

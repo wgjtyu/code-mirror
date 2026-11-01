@@ -3,7 +3,7 @@ import { useNavigate } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Anchor, Badge, Box, Button, Card, Code, Group, Modal, Progress, Stack, Text, UnstyledButton } from "@mantine/core";
-import { IconCheck, IconChevronRight, IconCircleDashed, IconDownload, IconMessage, IconRobot, IconX } from "@tabler/icons-react";
+import { IconCheck, IconChevronRight, IconChevronUp, IconCircleDashed, IconDownload, IconMessage, IconRobot, IconX } from "@tabler/icons-react";
 import { MessageBundle } from "./api";
 import { formatTokenCount } from "./contextUsage";
 import { booleanPartValue, formatCompletedTime, formatJSON, formattedPartValue, normalizeTokens, numberValue, optionalNumberValue, partText, safeParts, shortPath, shortSessionID, stringPartValue, tokenTotal, toolTitle, truncateText } from "./messageUtils";
@@ -171,7 +171,6 @@ function ThinkingBlock({ active, deviceId, messageId, partId, projectId, session
           aria-haspopup={navigatesToDetail ? undefined : "dialog"}
           aria-label="Open thinking details"
         >
-          {!navigatesToDetail && <IconChevronRight aria-hidden="true" className="tool-card-chevron" size={14} stroke={2.2} />}
           <Box component="span" className="tool-card-summary-text">
             <Text component="span" fw={700} size="sm">Thinking</Text>
           </Box>
@@ -259,16 +258,29 @@ function ToolBatchBlock({ entries }: { entries: { part: MessageBundle["parts"][n
         aria-label={expanded ? `Collapse ${label}` : `Expand ${label}`}
       >
         <IconChevronRight aria-hidden="true" className={expanded ? "tool-card-chevron is-expanded" : "tool-card-chevron"} size={14} stroke={2.2} />
-        <Box component="span" className="tool-card-summary-text" miw={0}>
-          <Text component="span" fw={700} size="sm" lineClamp={1}>{label}</Text>
-          <Text component="span" size="xs" c="dimmed" lineClamp={1} title={breakdown}>{breakdown}</Text>
+        <Box component="span" className="tool-batch-summary-text" miw={0} title={`${label} · ${breakdown}`}>
+          <Text component="span" fw={700} size="sm" className="tool-batch-summary-label">{label}</Text>
+          <Text component="span" size="xs" c="dimmed" className="tool-batch-summary-breakdown">{breakdown}</Text>
         </Box>
         <Badge component="span" color={failed ? "red" : "green"} variant="light">{statusLabel}</Badge>
       </UnstyledButton>
       {expanded && (
-        <Stack gap="xs" className="tool-batch-list" id={bodyId}>
-          {entries.map((entry) => entry.node)}
-        </Stack>
+        <Box className="tool-batch-list" id={bodyId}>
+          <Box className="tool-batch-collapse">
+            <UnstyledButton
+              type="button"
+              className="tool-batch-collapse-button"
+              onClick={() => setExpanded(false)}
+              aria-label={`Collapse ${label} list`}
+            >
+              <IconChevronUp aria-hidden="true" size={12} stroke={2.2} />
+              Collapse
+            </UnstyledButton>
+          </Box>
+          <Stack gap={0}>
+            {entries.map((entry) => entry.node)}
+          </Stack>
+        </Box>
       )}
     </Card>
   );
@@ -316,9 +328,6 @@ function CompactToolCard({ failed, hasDetails, input, location, output, status, 
 
   const summary = (
     <>
-      {hasDetails && !navigatesToDetail && (
-        <IconChevronRight aria-hidden="true" className="tool-card-chevron" size={14} stroke={2.2} />
-      )}
       <Box component="span" className="tool-card-summary-text" miw={0}>
         <Text component="span" fw={700} size="sm" lineClamp={1} title={title}>{title}</Text>
       </Box>

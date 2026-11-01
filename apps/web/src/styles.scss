@@ -2801,8 +2801,17 @@ body {
   letter-spacing: 0.06em;
 }
 
-.tool-card-compact {
-  padding: 6px 8px !important;
+.tool-card-compact,
+.tool-batch-card {
+  border: 0 !important;
+  background: transparent !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+}
+
+.tool-card-compact .tool-card-summary,
+.tool-batch-card > .tool-card-summary {
+  padding: 6px 4px;
 }
 
 .tool-card-summary {
@@ -2845,18 +2854,70 @@ button.tool-card-summary:hover {
   transform: rotate(90deg);
 }
 
-.tool-batch-card {
-  padding: 6px 8px !important;
+.tool-batch-summary-text {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.tool-batch-summary-label {
+  flex: 0 0 auto;
+}
+
+.tool-batch-summary-breakdown {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tool-batch-list {
-  margin-top: 6px;
-  border-top: 1px solid rgb(var(--cm-rgb-slate-border) / 0.42);
-  padding-top: 8px;
+  padding: 2px 0 4px 22px;
+}
+
+/* 允许列表内的浮动折叠按钮使用 sticky，不受消息卡片圆角裁剪影响。 */
+.message-card:has(.tool-batch-list) {
+  overflow: visible !important;
+}
+
+.tool-batch-card {
+  overflow: visible !important;
 }
 
 .tool-batch-list .tool-card {
-  background: rgb(var(--cm-rgb-slate-soft) / 0.32) !important;
+  background: transparent !important;
+}
+
+.tool-batch-collapse {
+  position: sticky;
+  top: 8px;
+  z-index: 2;
+  display: flex;
+  justify-content: flex-end;
+  padding: 2px 0 4px;
+  pointer-events: none;
+}
+
+.tool-batch-collapse-button {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgb(var(--cm-rgb-surface) / 0.92);
+  color: var(--cm-muted);
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgb(var(--cm-rgb-slate-border) / 0.28);
+  backdrop-filter: blur(6px);
+}
+
+.tool-batch-collapse-button:hover {
+  color: var(--cm-ink-2);
 }
 
 .sub-agent-task-card {
