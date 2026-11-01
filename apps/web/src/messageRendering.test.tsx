@@ -70,7 +70,8 @@ function LocationProbe() {
 describe("thinking rendering", () => {
   it("renders completed thinking as one row and opens it in a dialog", async () => {
     render(<ThinkingView message={thinkingMessage} />);
-    expect(screen.getByText("Thinking complete")).toBeInTheDocument();
+    expect(screen.getByText("complete")).toBeInTheDocument();
+    expect(screen.queryByText("Thinking complete")).not.toBeInTheDocument();
     expect(screen.queryByText("Inspect the cache before the answer.")).not.toBeInTheDocument();
     const openButton = screen.getByRole("button", { name: "Open thinking details" });
     expect(openButton).toHaveAttribute("aria-haspopup", "dialog");
@@ -82,7 +83,8 @@ describe("thinking rendering", () => {
 
   it("keeps streaming thinking to one row and opens its current content", async () => {
     render(<ThinkingView message={thinkingMessage} streamingMessageId="pim_thinking" />);
-    expect(screen.getByText("Streaming thinking")).toBeInTheDocument();
+    expect(screen.getByText("live")).toBeInTheDocument();
+    expect(screen.queryByText("Streaming thinking")).not.toBeInTheDocument();
     expect(screen.queryByText("Inspect the cache before the answer.")).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Open thinking details" }));
@@ -94,7 +96,8 @@ describe("thinking rendering", () => {
     render(<ThinkingView message={thinkingWithAnswer} streamingMessageId="pim_thinking_answer" />);
     expect(screen.queryByText("Inspect the cache before the answer.")).not.toBeInTheDocument();
     expect(screen.getByText("The answer is ready.")).toBeInTheDocument();
-    expect(screen.getByText("Thinking complete")).toBeInTheDocument();
+    expect(screen.getByText("complete")).toBeInTheDocument();
+    expect(screen.queryByText("Thinking complete")).not.toBeInTheDocument();
   });
 
   it("navigates to the thinking detail page on mobile", async () => {
@@ -127,6 +130,7 @@ describe("tool rendering", () => {
   it("renders a tool as one row and opens details in a dialog", async () => {
     render(<ThinkingView message={toolMessage} />);
     expect(screen.getByText("npm test")).toBeInTheDocument();
+    expect(screen.queryByText("bash")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Expand npm test" })).not.toBeInTheDocument();
     expect(screen.queryByText("all green")).not.toBeInTheDocument();
     const openButton = screen.getByRole("button", { name: "Open npm test details" });
@@ -135,6 +139,31 @@ describe("tool rendering", () => {
     await userEvent.click(openButton);
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("all green")).toBeInTheDocument();
+  });
+
+  it("uses the bash command and prefixes path-only read/write/edit titles", () => {
+    const message: MessageBundle = {
+      info: { id: "pim_tool_rows", role: "assistant", time: Date.parse("2026-01-01T00:00:06Z") },
+      parts: [
+        { id: "pim_tool_rows:bash", type: "tool", tool: "bash", state: { status: "completed", title: "Run tests", input: { command: "npm test" }, output: "ok" } },
+        { id: "pim_tool_rows:text_1", type: "text", text: "First" },
+        { id: "pim_tool_rows:read", type: "tool", tool: "read", state: { status: "completed", title: "src/a.ts", input: { path: "src/a.ts" }, output: "a" } },
+        { id: "pim_tool_rows:text_2", type: "text", text: "Second" },
+        { id: "pim_tool_rows:write", type: "tool", tool: "write", state: { status: "completed", title: "src/b.ts", input: { path: "src/b.ts" } } },
+        { id: "pim_tool_rows:text_3", type: "text", text: "Third" },
+        { id: "pim_tool_rows:edit", type: "tool", tool: "edit", state: { status: "completed", title: "src/c.ts", input: { path: "src/c.ts" } } },
+      ],
+    };
+    render(<ThinkingView message={message} />);
+
+    expect(screen.getByText("npm test")).toBeInTheDocument();
+    expect(screen.queryByText("Run tests")).not.toBeInTheDocument();
+    expect(screen.getByText("Read src/a.ts")).toBeInTheDocument();
+    expect(screen.getByText("Write src/b.ts")).toBeInTheDocument();
+    expect(screen.getByText("Edit src/c.ts")).toBeInTheDocument();
+    expect(screen.queryByText("read")).not.toBeInTheDocument();
+    expect(screen.queryByText("write")).not.toBeInTheDocument();
+    expect(screen.queryByText("edit")).not.toBeInTheDocument();
   });
 
   it("navigates to the tool detail page on mobile", async () => {
@@ -168,7 +197,8 @@ describe("thinking and tool batch rendering", () => {
     expect(screen.queryByText("Inspect the cache before the answer.")).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Expand 2 tool calls + 1 thinking" }));
-    expect(screen.getByText("Thinking complete")).toBeInTheDocument();
+    expect(screen.getByText("complete")).toBeInTheDocument();
+    expect(screen.queryByText("Thinking complete")).not.toBeInTheDocument();
     expect(screen.queryByText("Inspect the cache before the answer.")).not.toBeInTheDocument();
     expect(screen.getByText("npm test")).toBeInTheDocument();
     expect(screen.getByText("Read src/a.ts")).toBeInTheDocument();
@@ -204,7 +234,8 @@ describe("thinking and tool batch rendering", () => {
     expect(screen.queryByText("Inspect the cache before the answer.")).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Expand 1 tool call + 1 thinking" }));
-    expect(screen.getByText("Streaming thinking")).toBeInTheDocument();
+    expect(screen.getByText("live")).toBeInTheDocument();
+    expect(screen.queryByText("Streaming thinking")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Open thinking details" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Inspect the cache before the answer.")).toBeInTheDocument();

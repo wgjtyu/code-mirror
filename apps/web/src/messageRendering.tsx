@@ -174,9 +174,8 @@ function ThinkingBlock({ active, deviceId, messageId, partId, projectId, session
           {!navigatesToDetail && <IconChevronRight aria-hidden="true" className="tool-card-chevron" size={14} stroke={2.2} />}
           <Box component="span" className="tool-card-summary-text">
             <Text component="span" fw={700} size="sm">Thinking</Text>
-            <Text component="span" size="xs" c="dimmed">{active ? "Streaming thinking" : "Thinking complete"}</Text>
           </Box>
-          <Badge component="span" color={active ? "blue" : "gray"} variant="light">{active ? "live" : "thinking"}</Badge>
+          <Badge component="span" color={active ? "blue" : "gray"} variant="light">{active ? "live" : "complete"}</Badge>
         </UnstyledButton>
       </Card>
       {!navigatesToDetail && (
@@ -202,7 +201,7 @@ function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionI
   const input = isObject(state.input) ? state.input : isObject(part.input) ? part.input : {};
   const rawOutput = state.output ?? part.output;
   const output = formattedPartValue(rawOutput);
-  const title = stringPartValue(state.title) || toolTitle(tool, input);
+  const title = toolRowTitle(tool, stringPartValue(state.title), input);
   const failed = status === "failed" || status === "error";
   const hasDetails = Boolean(output) || Object.keys(input).length > 0;
   const partId = stringPartValue(part.id);
@@ -281,6 +280,24 @@ function batchLabel(toolCount: number, thinkingCount: number) {
   return `${toolCount} ${toolCount === 1 ? "tool call" : "tool calls"} + ${thinkingCount} thinking`;
 }
 
+// 工具行只保留一行可识别的摘要：bash 显示命令，read/write/edit 补齐工具
+// 前缀，其他工具沿用已有标题。
+const TOOL_ROW_PREFIXES: Record<string, string> = { read: "Read", write: "Write", edit: "Edit" };
+
+function toolRowTitle(tool: string, stateTitle: string, input: Record<string, unknown>) {
+  const baseTitle = tool === "bash"
+    ? truncateText(stringPartValue(input.command), 90) || stateTitle || toolTitle(tool, input)
+    : stateTitle || toolTitle(tool, input);
+  const prefix = TOOL_ROW_PREFIXES[tool];
+  if (!prefix) return baseTitle;
+  const trimmed = baseTitle.trim();
+  if (!trimmed) return prefix;
+  const lower = trimmed.toLowerCase();
+  const lowerPrefix = prefix.toLowerCase();
+  if (lower === lowerPrefix || lower.startsWith(`${lowerPrefix} `)) return trimmed;
+  return `${prefix} ${trimmed}`;
+}
+
 // One-line tool row. Desktop clicks open a modal; mobile clicks open the tool
 // detail route.
 function CompactToolCard({ failed, hasDetails, input, location, output, status, title, tool }: { failed: boolean; hasDetails: boolean; input: Record<string, unknown>; location: ToolLocation & { projectId: string }; output: string; status: string; title: string; tool: string }) {
@@ -304,7 +321,6 @@ function CompactToolCard({ failed, hasDetails, input, location, output, status, 
       )}
       <Box component="span" className="tool-card-summary-text" miw={0}>
         <Text component="span" fw={700} size="sm" lineClamp={1} title={title}>{title}</Text>
-        <Text component="span" size="xs" c="dimmed">{tool}</Text>
       </Box>
       <Badge component="span" color={failed ? "red" : "green"} variant="light">{status}</Badge>
     </>
