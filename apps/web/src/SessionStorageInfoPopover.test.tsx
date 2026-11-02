@@ -3,6 +3,7 @@ import { MantineProvider } from "@mantine/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getPiSession, type PiSession } from "./api";
 import { getCachedSessionMessageStats } from "./messageCacheDb";
+import { readCachedPiStorageStats, writeCachedPiStorageStats } from "./piSessionStorageCache";
 import { SessionStorageInfoPopover } from "./SessionStorageInfoPopover";
 
 vi.mock("./api", () => ({ getPiSession: vi.fn() }));
@@ -25,6 +26,7 @@ function renderPopover(piTextOnly = true) {
 
 afterEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
 });
 
 describe("SessionStorageInfoPopover", () => {
@@ -110,6 +112,70 @@ describe("SessionStorageInfoPopover", () => {
 
     expect(await screen.findByText("42")).toBeInTheDocument();
     expect(screen.getByText("2.0 KB")).toBeInTheDocument();
+  });
+
+  it("shows cached Pi stats before the fresh request finishes", async () => {
+    writeCachedPiStorageStats("dev_1", "ses_1", {
+      messageCount: 12,
+      sizeBytes: 4096,
+    });
+    let resolvePi!: (session: PiSession) => void;
+    getPiSessionMock.mockReturnValue(
+      new Promise<PiSession>((resolve) => {
+        resolvePi = resolve;
+      }),
+    );
+    getCachedSessionMessageStatsMock.mockResolvedValue({
+      available: true,
+      messageCount: 1,
+      sizeBytes: 100,
+    });
+
+    renderPopover();
+    fireEvent.click(screen.getByRole("button", { name: "Session storage information" }));
+
+    // 点击后显示上次缓存，不需要等待 session.get。
+    expect(await screen.findByText("12")).toBeInTheDocument();
+    expect(screen.getByText("4.0 KB")).toBeInTheDocument();
+
+    resolvePi({
+      id: "ses_1",
+      deviceId: "dev_1",
+      projectId: "proj_1",
+      accessRole: "owner",
+      messageCount: 20,
+      sizeBytes: 8192,
+      persisted: true,
+      active: true,
+    });
+
+    expect(await screen.findByText("20")).toBeInTheDocument();
+    expect(screen.getByText("8.0 KB")).toBeInTheDocument();
+    expect(readCachedPiStorageStats("dev_1", "ses_1")).toEqual({
+      messageCount: 20,
+      sizeBytes: 8192,
+    });
+  });
+
+  it("keeps cached Pi stats when the fresh request fails", async () => {
+    writeCachedPiStorageStats("dev_1", "ses_1", {
+      messageCount: 9,
+      sizeBytes: 900,
+    });
+    getPiSessionMock.mockRejectedValue(new Error("offline"));
+    getCachedSessionMessageStatsMock.mockResolvedValue({
+      available: true,
+      messageCount: 2,
+      sizeBytes: 200,
+    });
+
+    renderPopover();
+    fireEvent.click(screen.getByRole("button", { name: "Session storage information" }));
+
+    expect(await screen.findByText("9")).toBeInTheDocument();
+    expect(await screen.findByText("Some session storage data is unavailable.")).toBeInTheDocument();
+    expect(screen.getByText("9")).toBeInTheDocument();
+    expect(screen.getByText("900 B")).toBeInTheDocument();
   });
 
   it("does not read Pi stats for a non-Pi session", async () => {

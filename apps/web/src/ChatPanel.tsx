@@ -179,6 +179,7 @@ export function ChatPanel({
           <Title className="chat-session-title" order={2} size="h4">{selectedSession?.title || "Session"}</Title>
           {piTextOnly && !isMobileConsole && (
             <SessionStorageInfoPopover
+              key={`${deviceId}:${selectedSession?.id || ""}`}
               deviceId={deviceId}
               piTextOnly
               sessionId={selectedSession?.id}
@@ -211,6 +212,7 @@ export function ChatPanel({
           </Tooltip>
           {isMobileConsole && piTextOnly && (
             <SessionStorageInfoPopover
+              key={`${deviceId}:${selectedSession?.id || ""}`}
               deviceId={deviceId}
               piTextOnly
               sessionId={selectedSession?.id}

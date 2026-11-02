@@ -4,12 +4,8 @@ import { IconInfoCircle } from "@tabler/icons-react";
 import { getPiSession } from "./api";
 import { formatBytes } from "./formatBytes";
 import { getCachedSessionMessageStats, type CachedSessionMessageStats } from "./messageCacheDb";
+import { readCachedPiStorageStats, writeCachedPiStorageStats, type PiStorageStats } from "./piSessionStorageCache";
 import { sessionKey } from "./sessionKeys";
-
-type PiSessionStorage = {
-  messageCount: number;
-  sizeBytes?: number;
-};
 
 type Loadable<T> = {
   loading: boolean;
@@ -18,13 +14,14 @@ type Loadable<T> = {
 };
 
 type SessionStorageInfo = {
-  pi: Loadable<PiSessionStorage>;
+  pi: Loadable<PiStorageStats>;
   cache: Loadable<CachedSessionMessageStats>;
 };
 
 // SessionStorageInfoPopover 展示同一会话在 Pi 端和 Web IndexedDB 缓存中的
 // 消息条数与占用空间。Pi 数据在每次打开时重新读取，避免显示过期的目录快照。
 // Web 缓存与 Pi 请求互相独立：缓存先返回时立即展示，不等待 Pi。
+// Pi 上一次成功读取的结果会按会话缓存在本地，打开弹层时优先展示。
 export function SessionStorageInfoPopover({
   deviceId,
   piTextOnly = true,
@@ -35,18 +32,23 @@ export function SessionStorageInfoPopover({
   sessionId?: string;
 }) {
   const [opened, setOpened] = useState(false);
-  const [info, setInfo] = useState<SessionStorageInfo>({
-    pi: { loading: false },
-    cache: { loading: false },
+  const [info, setInfo] = useState<SessionStorageInfo>(() => {
+    const cachedPi = piTextOnly ? readCachedPiStorageStats(deviceId, sessionId || "") : undefined;
+    return {
+      pi: { loading: piTextOnly && !cachedPi, value: cachedPi },
+      cache: { loading: true },
+    };
   });
 
   useEffect(() => {
     if (!opened || !deviceId || !sessionId) return;
     let cancelled = false;
-    setInfo({
-      pi: { loading: piTextOnly },
-      cache: { loading: true },
-    });
+    const cachedPi = piTextOnly ? readCachedPiStorageStats(deviceId, sessionId) : undefined;
+    // 保留已读到的缓存值：刷新期间继续展示，避免弹层内容闪空。
+    setInfo((current) => ({
+      pi: { loading: piTextOnly, value: cachedPi ?? current.pi.value },
+      cache: { loading: true, value: current.cache.value },
+    }));
 
     void getCachedSessionMessageStats(sessionKey(deviceId, sessionId)).then(
       (cache) => {
@@ -69,11 +71,16 @@ export function SessionStorageInfoPopover({
                 sizeBytes: normalizeSize(session.sizeBytes),
               }
             : undefined;
+          if (pi) writeCachedPiStorageStats(deviceId, sessionId, pi);
           setInfo((current) => ({ ...current, pi: { loading: false, value: pi } }));
         },
         () => {
           if (cancelled) return;
-          setInfo((current) => ({ ...current, pi: { loading: false, error: true } }));
+          // 刷新失败时保留上次缓存值，只标记错误。
+          setInfo((current) => ({
+            ...current,
+            pi: { ...current.pi, loading: false, error: true },
+          }));
         },
       );
     }
@@ -148,10 +155,14 @@ function StorageSection({
 }) {
   const countAvailable = available !== false && messageCount !== undefined;
   const sizeAvailable = available !== false && sizeBytes !== undefined;
+  const hasValues = messageCount !== undefined || sizeBytes !== undefined;
   return (
     <Stack gap={4}>
-      <Text c="dimmed" fw={700} size="xs" tt="uppercase">{label}</Text>
-      {loading ? (
+      <Group align="center" gap={6} wrap="nowrap">
+        <Text c="dimmed" fw={700} size="xs" tt="uppercase">{label}</Text>
+        {loading && hasValues && <Loader size="xs" />}
+      </Group>
+      {loading && !hasValues ? (
         <Group gap="xs">
           <Loader size="xs" />
           <Text c="dimmed" size="xs">Reading...</Text>
