@@ -144,7 +144,7 @@ export class ChatOperations {
     }
 
 
-  async chatPrompt(params: { sessionId: string; cwd: string; prompt: string; signal?: AbortSignal; onAccepted?: () => void; onSettled?: () => void }): Promise<{ accepted: true }> {
+  async chatPrompt(params: { sessionId: string; cwd: string; prompt: string; signal?: AbortSignal; onAccepted?: () => void; onSettled?: () => void; onCompleted?: () => void }): Promise<{ accepted: true }> {
     const entry = await this.catalog.chatEntry(params)
     if (params.signal?.aborted) throw new Error('chat prompt canceled')
     if (Buffer.byteLength(params.prompt, 'utf8') > MAX_CHAT_TEXT_BYTES || params.prompt.includes('\x00')) throw new Error('invalid chat prompt')
@@ -158,6 +158,7 @@ export class ChatOperations {
     let rejectAccepted!: (err: Error) => void
     const accepted = new Promise<void>((resolve, reject) => { resolveAccepted = resolve; rejectAccepted = reject })
     const runtime = entry.runtime
+    let completed = false
     const run = Promise.resolve().then(() => prompt.call(runtime.session, params.prompt, {
       expandPromptTemplates: false,
       preflightResult: (ok) => {
@@ -170,6 +171,8 @@ export class ChatOperations {
         resolveAccepted()
       },
     }))
+    // 先登记成功标记，再挂结算链，保证 finally 读到的是本轮最终结果。
+    run.then(() => { completed = true }, () => undefined)
     entry.chatRun = run.catch(() => {}).finally(async () => {
       this.catalog.updateChatMetadata(entry)
       entry.chatRun = undefined
@@ -179,6 +182,7 @@ export class ChatOperations {
         // The current runtime still contains the completed local run.
       } finally {
         params.onSettled?.()
+        if (completed) params.onCompleted?.()
       }
     })
     let removeAbortListener: () => void = () => undefined

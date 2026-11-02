@@ -26,6 +26,13 @@ export function sessionDisplayTitle(info: Pick<SessionInfo, 'name'>): string {
   return normalizeDisplayTitle(info.name) || 'Pi session'
 }
 
+// needsGeneratedSessionTitle 判断会话是否仍缺少真正的显示名。新建会话的
+// titleFromSdk 为 false；只有 SDK 持久化过标题（用户命名、自动命名或分支
+// 继承）才设为 true。空标题即使标记为 true 也仍需生成。
+export function needsGeneratedSessionTitle(title: string, titleFromSdk: boolean): boolean {
+  return !titleFromSdk || !normalizeDisplayTitle(title)
+}
+
 // textParts 只取出响应中可见的 text 片段，忽略图片、思考和其他结构。
 export function textParts(content: unknown): string[] {
   if (!Array.isArray(content)) return []

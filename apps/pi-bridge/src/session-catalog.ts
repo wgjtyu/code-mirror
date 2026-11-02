@@ -2,7 +2,7 @@ import { existsSync, lstatSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { isAbsolute, relative, sep } from 'node:path'
 import { sepAlt } from './constants.js'
 import { outputTokensOf, forkEntryIDForMessage, userMessageText } from './chat-messages.js'
-import { METADATA_DISCOVERY_TIMEOUT, SESSION_INFOS_TTL_MS, normalizeDisplayTitle, sessionDisplayTitle, sessionFileSize, sessionFileSnapshot } from './session-metadata.js'
+import { METADATA_DISCOVERY_TIMEOUT, SESSION_INFOS_TTL_MS, needsGeneratedSessionTitle, normalizeDisplayTitle, sessionDisplayTitle, sessionFileSize, sessionFileSnapshot } from './session-metadata.js'
 import { activeKey, asRecord, latestIso, nowIso } from './util.js'
 import { runApprovalReview } from './reviewer.js'
 import { SessionBranchError } from './errors.js'
@@ -405,7 +405,8 @@ export class SidecarSessionCatalog {
     const statuses = new Map<string, PiSessionStatusRef>()
     // 索引提供完整会话集合、标题和修改时间。
     for (const [key, ref] of index ?? []) statuses.set(key, { ...ref })
-    // 运行中会话的状态以当前值为准；标题保留索引里的值。
+    // 运行中会话的状态和已生成标题以当前值为准；索引可能落后一轮，
+    // 自动命名后必须立即推送新标题。
     for (const entry of this.active.values()) {
       const key = activeKey(entry.cwd, entry.nativeId)
       const existing = statuses.get(key)
@@ -414,7 +415,7 @@ export class SidecarSessionCatalog {
         cwd: entry.cwd,
         status: entry.chatRun ? 'busy' : 'idle',
       }
-      const title = existing?.title || entry.title
+      const title = (entry.titleFromSdk && entry.title) || existing?.title || entry.title
       if (title) next.title = title
       // 索引扫描有 20 秒间隔，首次订阅时索引可能还是空的。活动会话必须
       // 用自己的时间补齐，否则 Cloud 会把缺失的 modifiedAt 当成当前时间。
@@ -577,7 +578,7 @@ export class SidecarSessionCatalog {
       cwd: params.cwd,
       projectId: '',
       title: sessionDisplayTitle(match),
-      titleFromSdk: true,
+      titleFromSdk: Boolean(normalizeDisplayTitle(match.name)),
       createdAt: match.created.toISOString(),
       modifiedAt: match.modified.toISOString(),
       messageCount: match.messageCount,
@@ -1035,11 +1036,19 @@ export class SidecarSessionCatalog {
         return this.chat.regenerateSessionName(params)
     }
 
+    // autoGenerateSessionName 只在会话尚未拥有真正标题时生成名称。调用方
+    // 必须在完整运行结束后触发，避免在流式过程中读取半成品转录。
+    async autoGenerateSessionName(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<PiSessionResult | undefined> {
+        const entry = await this.chatEntry(params)
+        if (entry.chatRun || !needsGeneratedSessionTitle(entry.title, entry.titleFromSdk)) return undefined
+        return this.regenerateSessionName(params)
+    }
+
     chatHistory(params: { sessionId: string; cwd: string; signal?: AbortSignal; afterMessageId?: string }): Promise<ChatSnapshot> {
         return this.chat.chatHistory(params)
     }
 
-    chatPrompt(params: { sessionId: string; cwd: string; prompt: string; signal?: AbortSignal; onAccepted?: () => void; onSettled?: () => void }): Promise<{ accepted: true }> {
+    chatPrompt(params: { sessionId: string; cwd: string; prompt: string; signal?: AbortSignal; onAccepted?: () => void; onSettled?: () => void; onCompleted?: () => void }): Promise<{ accepted: true }> {
         return this.chat.chatPrompt(params)
     }
 

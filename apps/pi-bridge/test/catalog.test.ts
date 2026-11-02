@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { PiBridge, SidecarSessionCatalog, activeKey } from '../dist/main.js'
+import { PiBridge, SidecarSessionCatalog, activeKey, type Frame } from '../dist/main.js'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -864,6 +864,85 @@ test('assertCwdStable rejects when resolution changes between pin and use', asyn
     () => (catalog as unknown as { assertCwdStable(c: string, p: string): void }).assertCwdStable(link, pinned),
     /cwd stability check failed/,
   )
+})
+
+test('bridge auto-generates a missing session title after a successful run', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cm-pi-auto-name-'))
+  const appended: string[] = []
+  const frames: Frame[] = []
+  let resolveRun!: () => void
+  let completeCalls = 0
+  const manager = {
+    getSessionId: () => 'native_auto',
+    getCwd: () => root,
+    appendSessionInfo(name: string) {
+      appended.push(name)
+      return 'session-info'
+    },
+  }
+  const catalog = new SidecarSessionCatalog()
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({
+    session: { abort: async () => undefined },
+    dispose: async () => undefined,
+  }) as never)
+  catalog.setChatRuntimeFactory(async () => ({
+    session: {
+      abort: async () => { resolveRun?.() },
+      prompt: async (_prompt: string, options?: { preflightResult?: (accepted: boolean) => void }) => {
+        options?.preflightResult?.(true)
+        await new Promise<void>((resolve) => { resolveRun = resolve })
+      },
+      state: {
+        messages: [
+          { role: 'user', content: 'Please improve the session title', timestamp: 1 },
+          { role: 'assistant', content: [{ type: 'text', text: 'Done.' }], timestamp: 2 },
+        ],
+      },
+      model: { provider: 'test', id: 'model' },
+      modelRuntime: {
+        complete: async () => {
+          completeCalls += 1
+          return { content: [{ type: 'text', text: '自动生成的标题' }] }
+        },
+      },
+    },
+    dispose: async () => undefined,
+  }) as never)
+  const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true, async (frame) => { frames.push(frame) })
+  const waitFor = async (condition: () => boolean) => {
+    const deadline = Date.now() + 2000
+    while (!condition() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.ok(condition(), 'expected automatic session title before timeout')
+  }
+  try {
+    assert.equal((await bridge.handle('session.create', { cwd: root })).ok, true)
+    assert.equal((await bridge.handle('chat.subscribe', { subscriptionId: 'auto-name' })).ok, true)
+    assert.equal((await bridge.handle('chat.prompt', { cwd: root, sessionId: 'native_auto', prompt: 'hello' })).ok, true)
+    // Prompt acceptance must not start naming while the run is still busy.
+    assert.equal(completeCalls, 0)
+
+    resolveRun()
+    await waitFor(() => appended.length === 1)
+    assert.deepEqual(appended, ['自动生成的标题'])
+    assert.equal(completeCalls, 1)
+    await waitFor(() => frames.some((frame) => {
+      if (frame.kind !== 'event' || frame.event !== 'pi-session-status-index') return false
+      const refs = (frame.body as { refs?: Array<{ sessionId: string; title?: string }> }).refs || []
+      return refs.some((ref) => ref.sessionId === 'native_auto' && ref.title === '自动生成的标题')
+    }))
+
+    // A generated title is authoritative: the next completed run must not name again.
+    assert.equal((await bridge.handle('chat.prompt', { cwd: root, sessionId: 'native_auto', prompt: 'again' })).ok, true)
+    resolveRun()
+    await waitFor(() => catalog.activeEntry(root, 'native_auto')?.chatRun === undefined)
+    assert.equal(completeCalls, 1)
+    assert.deepEqual(appended, ['自动生成的标题'])
+  } finally {
+    await bridge.dispose()
+    await catalog.disposeAll()
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 // Item 10: assertCwdStable must always re-resolve and compare even when

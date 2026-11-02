@@ -90,6 +90,8 @@ export class PiBridge {
   private readonly knownRoots = new Set<string>()
   // indexRefs 是最近一次完整会话索引，作为状态索引推送的内容来源。
   private indexRefs = new Map<string, PiSessionStatusRef>()
+  // autoNameRuns 按会话去重自动命名，避免多个完成事件重复调用模型。
+  private readonly autoNameRuns = new Map<string, Promise<void>>()
   private indexScanTimer: ReturnType<typeof setInterval> | undefined
   private indexScanRun: Promise<void> | undefined
 
@@ -282,6 +284,8 @@ export class PiBridge {
             signal,
             onAccepted: () => this.queueChatReplacement(sessionId, cwd, 'busy'),
             onSettled: () => this.queueChatReplacement(sessionId, cwd, 'idle'),
+            // 只有完整返回才自动命名；取消或失败的运行留到下一次完成。
+            onCompleted: () => this.autoGenerateSessionName(sessionId, cwd),
           })
           return { status: 200, ok: true, body: result }
         }
@@ -590,6 +594,27 @@ export class PiBridge {
         const eventId = prevEventId + 1
         this.chatEventIDs.set(key, eventId)
         return { eventId, prevEventId }
+    }
+
+    // autoGenerateSessionName 在 busy→idle 之后补齐缺失的会话标题。失败时
+    // 保持静默，下一次完整运行还会再试；成功后立即刷新索引，让 Cloud 和
+    // Web 看到新标题。
+    private autoGenerateSessionName(sessionId: string, cwd: string): void {
+        const key = activeKey(cwd, sessionId)
+        if (this.autoNameRuns.has(key)) return
+        const run = this.catalog.autoGenerateSessionName({ sessionId, cwd })
+            .then((summary) => {
+                if (!summary) return
+                this.queueStatusIndexReplacement()
+                void this.refreshSessionIndex()
+            })
+            .catch(() => {
+                writeBridgeDiag('session_name_auto_failed', { sessionId })
+            })
+            .finally(() => {
+                this.autoNameRuns.delete(key)
+            })
+        this.autoNameRuns.set(key, run)
     }
 
     private queueStatusIndexReplacement(force = false): void {
