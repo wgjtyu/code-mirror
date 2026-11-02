@@ -1036,6 +1036,7 @@ export function App() {
   };
   const { handleViewedSelectedSession } = useIdleSessionHandling({
     clearSessionIdleNotice,
+    markPinnedToCurrentPosition,
     selectedSessionIdRef,
   });
 
