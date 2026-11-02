@@ -11,15 +11,20 @@ type PiSessionStorage = {
   sizeBytes?: number;
 };
 
-type SessionStorageInfo = {
+type Loadable<T> = {
   loading: boolean;
-  pi?: PiSessionStorage;
-  cache?: CachedSessionMessageStats;
-  error?: string;
+  value?: T;
+  error?: boolean;
+};
+
+type SessionStorageInfo = {
+  pi: Loadable<PiSessionStorage>;
+  cache: Loadable<CachedSessionMessageStats>;
 };
 
 // SessionStorageInfoPopover 展示同一会话在 Pi 端和 Web IndexedDB 缓存中的
 // 消息条数与占用空间。Pi 数据在每次打开时重新读取，避免显示过期的目录快照。
+// Web 缓存与 Pi 请求互相独立：缓存先返回时立即展示，不等待 Pi。
 export function SessionStorageInfoPopover({
   deviceId,
   piTextOnly = true,
@@ -30,34 +35,49 @@ export function SessionStorageInfoPopover({
   sessionId?: string;
 }) {
   const [opened, setOpened] = useState(false);
-  const [info, setInfo] = useState<SessionStorageInfo>({ loading: false });
+  const [info, setInfo] = useState<SessionStorageInfo>({
+    pi: { loading: false },
+    cache: { loading: false },
+  });
 
   useEffect(() => {
     if (!opened || !deviceId || !sessionId) return;
     let cancelled = false;
-    setInfo({ loading: true });
-    void (async () => {
-      const [piResult, cacheResult] = await Promise.allSettled([
-        piTextOnly ? getPiSession(deviceId, sessionId) : Promise.resolve(undefined),
-        getCachedSessionMessageStats(sessionKey(deviceId, sessionId)),
-      ]);
-      if (cancelled) return;
-      const pi = piResult.status === "fulfilled" && piResult.value
-        ? {
-            messageCount: normalizeCount(piResult.value.messageCount),
-            sizeBytes: normalizeSize(piResult.value.sizeBytes),
-          }
-        : undefined;
-      const cache = cacheResult.status === "fulfilled" ? cacheResult.value : undefined;
-      setInfo({
-        loading: false,
-        pi,
-        cache,
-        error: piResult.status === "rejected" || cacheResult.status === "rejected"
-          ? "Some session storage data is unavailable."
-          : undefined,
-      });
-    })();
+    setInfo({
+      pi: { loading: piTextOnly },
+      cache: { loading: true },
+    });
+
+    void getCachedSessionMessageStats(sessionKey(deviceId, sessionId)).then(
+      (cache) => {
+        if (cancelled) return;
+        setInfo((current) => ({ ...current, cache: { loading: false, value: cache } }));
+      },
+      () => {
+        if (cancelled) return;
+        setInfo((current) => ({ ...current, cache: { loading: false, error: true } }));
+      },
+    );
+
+    if (piTextOnly) {
+      void getPiSession(deviceId, sessionId).then(
+        (session) => {
+          if (cancelled) return;
+          const pi = session
+            ? {
+                messageCount: normalizeCount(session.messageCount),
+                sizeBytes: normalizeSize(session.sizeBytes),
+              }
+            : undefined;
+          setInfo((current) => ({ ...current, pi: { loading: false, value: pi } }));
+        },
+        () => {
+          if (cancelled) return;
+          setInfo((current) => ({ ...current, pi: { loading: false, error: true } }));
+        },
+      );
+    }
+
     return () => {
       cancelled = true;
     };
@@ -89,29 +109,24 @@ export function SessionStorageInfoPopover({
       <Popover.Dropdown>
         <Stack gap="sm">
           <Text fw={700} size="sm">Session storage</Text>
-          {info.loading ? (
-            <Group gap="xs">
-              <Loader size="xs" />
-              <Text c="dimmed" size="xs">Reading session storage...</Text>
-            </Group>
-          ) : (
-            <>
-              {piTextOnly && (
-                <StorageSection
-                  label="Pi"
-                  messageCount={info.pi?.messageCount}
-                  sizeBytes={info.pi?.sizeBytes}
-                />
-              )}
-              <StorageSection
-                available={info.cache?.available}
-                label="Web cache"
-                messageCount={info.cache?.messageCount}
-                sizeBytes={info.cache?.sizeBytes}
-              />
-            </>
+          {piTextOnly && (
+            <StorageSection
+              label="Pi"
+              loading={info.pi.loading}
+              messageCount={info.pi.value?.messageCount}
+              sizeBytes={info.pi.value?.sizeBytes}
+            />
           )}
-          {info.error && <Text c="red" size="xs">{info.error}</Text>}
+          <StorageSection
+            available={info.cache.value?.available}
+            label="Web cache"
+            loading={info.cache.loading}
+            messageCount={info.cache.value?.messageCount}
+            sizeBytes={info.cache.value?.sizeBytes}
+          />
+          {(info.pi.error || info.cache.error) && (
+            <Text c="red" size="xs">Some session storage data is unavailable.</Text>
+          )}
         </Stack>
       </Popover.Dropdown>
     </Popover>
@@ -121,11 +136,13 @@ export function SessionStorageInfoPopover({
 function StorageSection({
   available = true,
   label,
+  loading = false,
   messageCount,
   sizeBytes,
 }: {
   available?: boolean;
   label: string;
+  loading?: boolean;
   messageCount?: number;
   sizeBytes?: number;
 }) {
@@ -134,14 +151,23 @@ function StorageSection({
   return (
     <Stack gap={4}>
       <Text c="dimmed" fw={700} size="xs" tt="uppercase">{label}</Text>
-      <Group justify="space-between" gap="xs">
-        <Text size="sm">Messages</Text>
-        <Code>{countAvailable && messageCount !== undefined ? messageCount : "Unavailable"}</Code>
-      </Group>
-      <Group justify="space-between" gap="xs">
-        <Text size="sm">Storage</Text>
-        <Code>{sizeAvailable && sizeBytes !== undefined ? formatBytes(sizeBytes) : "Unavailable"}</Code>
-      </Group>
+      {loading ? (
+        <Group gap="xs">
+          <Loader size="xs" />
+          <Text c="dimmed" size="xs">Reading...</Text>
+        </Group>
+      ) : (
+        <>
+          <Group justify="space-between" gap="xs">
+            <Text size="sm">Messages</Text>
+            <Code>{countAvailable && messageCount !== undefined ? messageCount : "Unavailable"}</Code>
+          </Group>
+          <Group justify="space-between" gap="xs">
+            <Text size="sm">Storage</Text>
+            <Code>{sizeAvailable && sizeBytes !== undefined ? formatBytes(sizeBytes) : "Unavailable"}</Code>
+          </Group>
+        </>
+      )}
     </Stack>
   );
 }

@@ -133,19 +133,6 @@ export function ChatPanel({
     setModelModalOpen(false);
   }
 
-  const loadedRecordsBadge = (
-    <Tooltip
-      events={{ hover: true, focus: true, touch: true }}
-      label={piTextOnly
-        ? "Loaded records include tool calls. Pi provides a bounded history snapshot; earlier messages and some tool details may not be available."
-        : "Number of message records loaded, including tool calls."}
-      multiline
-      withArrow
-      w={280}
-    >
-      <Badge className="chat-loaded-count" color="gray" variant="light" tabIndex={0} aria-label={`${safeMessages.length} message records loaded`}>{safeMessages.length} loaded</Badge>
-    </Tooltip>
-  );
   const contextUsageBadge = (
     <ContextUsageBadge
       usage={contextUsage}
@@ -199,7 +186,6 @@ export function ChatPanel({
           )}
           {!isMobileConsole && (
             <Group className="chat-title-status" gap={6} wrap="nowrap">
-              {loadedRecordsBadge}
               {contextUsageBadge}
               {tokenSpeedBadge}
             </Group>
@@ -230,7 +216,6 @@ export function ChatPanel({
               sessionId={selectedSession?.id}
             />
           )}
-          {isMobileConsole && loadedRecordsBadge}
           <Group className="chat-status-icons" gap={6} wrap="nowrap">
             {isMobileConsole && contextUsageBadge}
             {isMobileConsole && tokenSpeedBadge}

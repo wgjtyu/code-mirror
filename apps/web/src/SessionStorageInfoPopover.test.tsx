@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getPiSession } from "./api";
+import { getPiSession, type PiSession } from "./api";
 import { getCachedSessionMessageStats } from "./messageCacheDb";
 import { SessionStorageInfoPopover } from "./SessionStorageInfoPopover";
 
@@ -62,16 +62,54 @@ describe("SessionStorageInfoPopover", () => {
   it("keeps Web cache stats when Pi stats are unavailable", async () => {
     getPiSessionMock.mockRejectedValue(new Error("offline"));
     getCachedSessionMessageStatsMock.mockResolvedValue({
-      available: false,
-      messageCount: 0,
-      sizeBytes: 0,
+      available: true,
+      messageCount: 7,
+      sizeBytes: 700,
     });
 
     renderPopover();
     fireEvent.click(screen.getByRole("button", { name: "Session storage information" }));
 
+    expect(await screen.findByText("7")).toBeInTheDocument();
+    expect(screen.getByText("700 B")).toBeInTheDocument();
     expect(await screen.findByText("Some session storage data is unavailable.")).toBeInTheDocument();
-    expect(screen.getAllByText("Unavailable")).toHaveLength(4);
+    // Pi 读数失败只影响 Pi 区块，Web 缓存仍显示真实数据。
+    expect(screen.getAllByText("Unavailable")).toHaveLength(2);
+  });
+
+  it("shows Web cache before Pi stats finish loading", async () => {
+    let resolvePi!: (session: PiSession) => void;
+    getPiSessionMock.mockReturnValue(
+      new Promise<PiSession>((resolve) => {
+        resolvePi = resolve;
+      }),
+    );
+    getCachedSessionMessageStatsMock.mockResolvedValue({
+      available: true,
+      messageCount: 8,
+      sizeBytes: 1024,
+    });
+
+    renderPopover();
+    fireEvent.click(screen.getByRole("button", { name: "Session storage information" }));
+
+    expect(await screen.findByText("8")).toBeInTheDocument();
+    expect(screen.getByText("1.0 KB")).toBeInTheDocument();
+    expect(screen.queryByText("42")).not.toBeInTheDocument();
+
+    resolvePi({
+      id: "ses_1",
+      deviceId: "dev_1",
+      projectId: "proj_1",
+      accessRole: "owner",
+      messageCount: 42,
+      sizeBytes: 2048,
+      persisted: true,
+      active: true,
+    });
+
+    expect(await screen.findByText("42")).toBeInTheDocument();
+    expect(screen.getByText("2.0 KB")).toBeInTheDocument();
   });
 
   it("does not read Pi stats for a non-Pi session", async () => {
