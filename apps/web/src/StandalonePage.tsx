@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { parentRoute, parseRoute, routeToPath, isTrustedReturnTo } from "./routes";
 import { useConsoleContext } from "./ConsoleContext";
 
-export function StandalonePage({ title, children, onBack, backDisabled = false }: { title: string; children: ReactNode; onBack?: () => void; backDisabled?: boolean }) {
+export function StandalonePage({ title, children, onBack, backDisabled = false, fill = false }: { title: string; children: ReactNode; onBack?: () => void; backDisabled?: boolean; fill?: boolean }) {
   const navigate = useNavigate();
   const location = useLocation();
   const { isMobileConsole } = useConsoleContext();
@@ -54,11 +54,17 @@ export function StandalonePage({ title, children, onBack, backDisabled = false }
           </Group>
         </div>
       )}
-      <ScrollArea className="standalone-page-scroll" type="auto" offsetScrollbars>
-        <Box className="standalone-page-content">
+      {fill ? (
+        <Box className="standalone-page-content standalone-page-content--fill">
           {children}
         </Box>
-      </ScrollArea>
+      ) : (
+        <ScrollArea className="standalone-page-scroll" type="auto" offsetScrollbars>
+          <Box className="standalone-page-content">
+            {children}
+          </Box>
+        </ScrollArea>
+      )}
     </AppShell.Main>
   );
 }

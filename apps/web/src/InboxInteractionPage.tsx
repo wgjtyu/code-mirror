@@ -184,7 +184,7 @@ export function InboxInteractionPage() {
   }
 
   return (
-    <StandalonePage title="Permission request" onBack={leaveAfterLater} backDisabled={busy}>
+    <StandalonePage title="Permission request" onBack={leaveAfterLater} backDisabled={busy} fill>
       <Stack gap="md" className="inbox-interaction-page" data-testid="inbox-interaction-page">
         <InboxSingleInteraction
           piApproval={piApproval}

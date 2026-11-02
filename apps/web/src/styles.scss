@@ -2777,7 +2777,7 @@ body {
   min-height: 44px;
 }
 
-/* 审批弹窗限高，命令和 LLM 提示在卡片内部滚动，审批按钮始终固定可见。 */
+/* 审批弹窗与移动端审批页限高，命令和 LLM 提示在卡片内部滚动，审批按钮始终固定可见。 */
 .inbox-interaction-modal {
     display: flex !important;
     flex-direction: column !important;
@@ -2800,19 +2800,30 @@ body {
     flex-direction: column;
 }
 
-.inbox-interaction-modal .inbox-single-interaction {
-    flex: 1 1 auto;
-    min-height: 0;
-}
-
-.inbox-interaction-modal .permission-card {
+/* 移动端审批页使用固定高度，卡片内容滚动，页面按钮保持在视野内。 */
+.inbox-interaction-page {
     flex: 1 1 auto;
     min-height: 0;
     display: flex;
     flex-direction: column;
 }
 
-.inbox-interaction-modal .permission-card-content {
+.inbox-interaction-modal .inbox-single-interaction,
+.inbox-interaction-page .inbox-single-interaction {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.inbox-interaction-modal .permission-card,
+.inbox-interaction-page .permission-card {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.inbox-interaction-modal .permission-card-content,
+.inbox-interaction-page .permission-card-content {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
@@ -2822,7 +2833,10 @@ body {
 }
 
 .inbox-interaction-modal .permission-actions,
-.inbox-interaction-modal .permission-review-button {
+.inbox-interaction-modal .permission-review-button,
+.inbox-interaction-page .permission-actions,
+.inbox-interaction-page .permission-review-button,
+.inbox-interaction-page-actions {
     flex: 0 0 auto;
 }
 
@@ -4692,6 +4706,14 @@ button.tool-card-summary:hover {
 
 .standalone-page-content {
   padding: 16px 16px max(20px, var(--cm-safe-bottom));
+}
+
+.standalone-page-content--fill {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .standalone-page-content .notifications-content-stack,

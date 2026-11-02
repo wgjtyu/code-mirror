@@ -124,6 +124,23 @@ describe("NavbarInboxContent", () => {
 });
 
 describe("InboxSingleInteraction", () => {
+  it("keeps response buttons outside the scrollable detail region", () => {
+    renderInbox(
+      <InboxSingleInteraction
+        piApproval={approval}
+        approvingPiApprovalAction={null}
+        projectResources={[]}
+        sessionProjectIndex={{}}
+        onRespondPiApproval={vi.fn()}
+      />,
+    );
+
+    const detailRegion = document.querySelector(".permission-card-content");
+    expect(detailRegion).not.toBeNull();
+    expect(detailRegion).toContainElement(screen.getByText(approval.command!));
+    expect(detailRegion).not.toContainElement(screen.getByRole("button", { name: "Allow once" }));
+  });
+
   it("shows exact details and maps shortcut 2 to a session decision", () => {
     const onRespond = vi.fn();
     renderInbox(
