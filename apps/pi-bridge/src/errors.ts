@@ -50,3 +50,18 @@ export function classifyApprovalReviewProviderError(error: unknown): ApprovalRev
   if (/\b(econn|enotfound|eai_again|network|fetch failed|socket|connection)\b/.test(text)) return 'reviewer_network_failed'
   return 'reviewer_provider_failed'
 }
+
+// SessionBranchError 只公开固定错误码，避免把 SDK 的原始错误带给 Cloud。
+// fork 与 clone 共用这些错误，Cloud 再映射为稳定的公开错误。
+export type SessionBranchErrorCode =
+  | 'session_busy'
+  | 'session_not_persisted'
+  | 'session_empty'
+  | 'fork_message_not_found'
+  | 'branch_failed'
+
+export class SessionBranchError extends Error {
+  constructor(readonly code: SessionBranchErrorCode, readonly status: number) {
+    super(code)
+  }
+}

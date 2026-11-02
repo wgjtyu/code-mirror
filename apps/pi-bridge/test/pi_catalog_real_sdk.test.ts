@@ -197,6 +197,98 @@ test('real SDK catalog: session.list create get close cycle under PI_OFFLINE', a
   }
 })
 
+test('real SDK catalog: session.fork and session.clone create independent sessions', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-branch-agent-'))
+  const projectDir = mkdtempSync(join(tmpdir(), 'cm-pi-branch-project-'))
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  let child: ReturnType<typeof startRealBridge> | undefined
+  try {
+    process.env.PI_CODING_AGENT_DIR = agentDir
+    const manager = SessionManager.create(projectDir)
+    manager.appendMessage({ role: 'user', content: 'first question', timestamp: 5 })
+    manager.appendMessage({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'first answer' }],
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      model: 'test-model',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop',
+      timestamp: 6,
+    })
+    manager.appendMessage({ role: 'user', content: 'second question', timestamp: 7 })
+    manager.appendMessage({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'second answer' }],
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      model: 'test-model',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop',
+      timestamp: 8,
+    })
+    const sourceId = manager.getSessionId()
+
+    child = startRealBridge({ PI_CODING_AGENT_DIR: agentDir })
+    const { next } = readLines(child)
+    await Promise.race([next(), failAfter(15000)]) // ready
+
+    writeOp(child, 'branch-history', 'chat.history', { cwd: projectDir, sessionId: sourceId })
+    const history = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.equal(history.ok, true, JSON.stringify(history))
+    const firstUser = history.body.messages.find((message: { role: string; text?: string }) => message.role === 'user' && message.text === 'first question')
+    const secondUser = history.body.messages.find((message: { role: string; text?: string }) => message.role === 'user' && message.text === 'second question')
+    assert.ok(firstUser?.id)
+    assert.ok(secondUser?.id)
+
+    writeOp(child, 'branch-fork', 'session.fork', { cwd: projectDir, sessionId: sourceId, messageId: secondUser.id })
+    const fork = JSON.parse(await Promise.race([next(), failAfter(15000)]))
+    assert.equal(fork.ok, true, JSON.stringify(fork))
+    assert.equal(fork.body.text, 'second question')
+    assert.notEqual(fork.body.session.nativeId, sourceId)
+    assert.equal(fork.body.session.messageCount, 2)
+    assert.equal(fork.body.session.active, true)
+
+    writeOp(child, 'branch-fork-first', 'session.fork', { cwd: projectDir, sessionId: sourceId, messageId: firstUser.id })
+    const firstFork = JSON.parse(await Promise.race([next(), failAfter(15000)]))
+    assert.equal(firstFork.ok, true, JSON.stringify(firstFork))
+    assert.equal(firstFork.body.text, 'first question')
+    assert.equal(firstFork.body.session.messageCount, 0)
+    assert.equal(firstFork.body.session.persisted, false)
+
+    writeOp(child, 'branch-clone', 'session.clone', { cwd: projectDir, sessionId: sourceId })
+    const clone = JSON.parse(await Promise.race([next(), failAfter(15000)]))
+    assert.equal(clone.ok, true, JSON.stringify(clone))
+    assert.notEqual(clone.body.session.nativeId, sourceId)
+    assert.equal(clone.body.session.messageCount, 4)
+
+    // 源会话仍保留完整上下文，fork 不会替换它。
+    writeOp(child, 'branch-history-after', 'chat.history', { cwd: projectDir, sessionId: sourceId })
+    const after = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.equal(after.ok, true, JSON.stringify(after))
+    assert.equal(after.body.messages.length, 4)
+
+    writeOp(child, 'branch-list', 'session.list', { cwd: projectDir })
+    const list = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.equal(list.ok, true, JSON.stringify(list))
+    const ids = new Set(list.body.sessions.map((session: { nativeId: string }) => session.nativeId))
+    assert.equal(ids.size, 4)
+    assert.ok(ids.has(sourceId))
+    assert.ok(ids.has(fork.body.session.nativeId))
+    assert.ok(ids.has(firstFork.body.session.nativeId))
+    assert.ok(ids.has(clone.body.session.nativeId))
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    if (child) {
+      child.kill()
+      await once(child, 'exit').catch(() => {})
+    }
+    cleanupDir(agentDir)
+    cleanupDir(projectDir)
+  }
+})
+
 test('real SDK bridge loads standard context and user extensions with chat tools', async () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-extension-agent-'))
   const projectRoot = mkdtempSync(join(tmpdir(), 'cm-pi-extension-project-'))

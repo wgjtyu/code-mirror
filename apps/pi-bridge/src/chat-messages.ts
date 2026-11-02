@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { CHAT_TOOL_NAMES, MAX_CHAT_HISTORY_MESSAGES, MAX_CHAT_HISTORY_SOURCE_RECORDS, MAX_CHAT_TEXT_BYTES, MAX_CHAT_THINKING_BYTES, MAX_CONTEXT_TOKENS, MAX_MESSAGE_CONTENT_PARTS, MAX_MESSAGE_ERROR_BYTES, MAX_TOOL_CALLS_PER_MESSAGE, MAX_TOOL_COMMAND_BYTES, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_TRANSCRIPT_BYTES, sepAlt } from './constants.js'
 import { asRecord, truncateUtf8 } from './util.js'
-import type { PiChatMessage, PiChatMessageError, PiToolCallResult } from './types.js'
+import type { PiChatMessage, PiChatMessageError, PiToolCallResult, SessionEntryLike, SessionManagerInstance } from './types.js'
 
 // outputTokensOf 从 SDK 消息的 usage.output 中取出安全的正整数输出 token 数。
 export function outputTokensOf(message: Record<string, unknown>): number {
@@ -78,7 +78,7 @@ export function normalizeTextMessages(messages: unknown[], cwd = '', partial?: u
     // must stay out of the ID: streaming updates and late tool results change the
     // visible content, and a content-derived ID would invalidate every delta
     // baseline that still points at this message.
-    const id = syntheticID('pim', `${sourceIndex}\x00${value.role}\x00${time.toISOString()}`)
+    const id = publicMessageID(sourceIndex, value.role, time.getTime())
     normalized.push({ id, role: value.role, ...(text ? { text } : {}), ...(thinking ? { thinking } : {}), ...(tools.length > 0 ? { tools } : {}), createdAt: time.toISOString(), ...(error ? { error } : {}) })
   }
   return normalized
@@ -128,6 +128,70 @@ export function normalizeToolCalls(content: unknown[], results: Map<string, { ou
 
 export function syntheticID(prefix: 'pim' | 'pit', value: string): string {
   return `${prefix}_${createHash('sha256').update(value).digest('base64url').slice(0, 32)}`
+}
+
+// publicMessageID 与聊天历史使用同一公式。fork 依赖它把公开消息 id 映射回
+// SDK 的 entry id，因此公式必须只有一处定义。
+export function publicMessageID(sourceIndex: number, role: string, timestamp: number): string {
+  return syntheticID('pim', `${sourceIndex}\x00${role}\x00${new Date(timestamp).toISOString()}`)
+}
+
+// contextEntryMessageCount 镜像 Pi SDK 的 sessionEntryToContextMessages：
+// 只有这些 entry 会向 LLM 上下文贡献一条消息，其他 entry 不占索引。
+export function contextEntryMessageCount(entry: SessionEntryLike): number {
+  switch (entry.type) {
+    case 'message':
+    case 'custom_message':
+      return 1
+    case 'branch_summary':
+      return entry.summary ? 1 : 0
+    case 'compaction':
+      return 1
+    default:
+      return 0
+  }
+}
+
+// forkEntryIDForMessage 按公开聊天消息 id 找到对应用户消息的 SDK entry id。
+// 索引必须与 buildSessionContext 的消息顺序完全一致；不一致时 fail closed。
+export function forkEntryIDForMessage(manager: SessionManagerInstance, messages: unknown[], messageId: string): string | undefined {
+  const entries = manager.buildContextEntries?.()
+  if (!entries) return undefined
+  let index = 0
+  for (const entry of entries) {
+    const count = contextEntryMessageCount(entry)
+    if (count === 0) continue
+    if (entry.type === 'message' && entry.message?.role === 'user') {
+      const timestamp = entry.message.timestamp
+      if (typeof timestamp === 'number' && Number.isFinite(timestamp) && publicMessageID(index, 'user', timestamp) === messageId) {
+        return entry.id
+      }
+    }
+    index += count
+  }
+  // 空闲会话不应有流式 partial；长度不一致说明上下文已变化，拒绝猜测。
+  if (index !== messages.length) return undefined
+  return undefined
+}
+
+// userMessageText 提取用户消息的纯文本部分，供 fork 后预填输入框。
+export function userMessageText(message: unknown): string {
+  const record = asRecord(message)
+  if (!record) return ''
+  const content = record.content
+  let text = ''
+  if (typeof content === 'string') {
+    text = content
+  } else if (Array.isArray(content)) {
+    text = content
+      .map((part) => {
+        const value = asRecord(part)
+        return value?.type === 'text' && typeof value.text === 'string' ? value.text : ''
+      })
+      .filter(Boolean)
+      .join('\n')
+  }
+  return truncateUtf8(text.replaceAll('\x00', ''), MAX_CHAT_TEXT_BYTES)
 }
 
 export function validTokensBefore(value: unknown): number | undefined {

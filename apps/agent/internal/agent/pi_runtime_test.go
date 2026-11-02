@@ -1446,6 +1446,14 @@ func TestCodingAgentModelSidecarParamsContainOnlyAuthoritativeScope(t *testing.T
 	if err != nil || string(compact) != `{"cwd":"/work/proj","sessionId":"native_1"}` {
 		t.Fatalf("chat.compact params = %s err=%v", compact, err)
 	}
+	clone, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpSessionClone, Cwd: "/work/proj", NativeID: "native_1"})
+	if err != nil || string(clone) != `{"cwd":"/work/proj","sessionId":"native_1"}` {
+		t.Fatalf("session.clone params = %s err=%v", clone, err)
+	}
+	fork, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpSessionFork, Cwd: "/work/proj", NativeID: "native_1", MessageID: "pim_abc"})
+	if err != nil || string(fork) != `{"cwd":"/work/proj","messageId":"pim_abc","sessionId":"native_1"}` {
+		t.Fatalf("session.fork params = %s err=%v", fork, err)
+	}
 	set, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpModelSet, Cwd: "/work/proj", NativeID: "native_1", ProviderID: "local", ModelID: "model-2", ThinkingLevel: protocol.PiThinkingHigh})
 	if err != nil {
 		t.Fatalf("model.set params: %v", err)
@@ -2980,6 +2988,55 @@ func TestPiEventBaselineFromQuery(t *testing.T) {
 	} {
 		if _, err := piEventBaselineFromQuery(query); err == nil {
 			t.Fatalf("%s: invalid baseline accepted", name)
+		}
+	}
+}
+
+func TestCodingAgentSessionBranchResponses(t *testing.T) {
+	root := t.TempDir()
+	proj := filepath.Join(root, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	rt := newTestRuntime(t, Config{WorkspaceRoots: []string{root}})
+	session := func(id string) string {
+		return `{"nativeId":"` + id + `","cwd":"` + proj + `","title":"Fork","messageCount":2,"createdAt":"2026-01-01T00:00:00Z","modifiedAt":"2026-01-01T00:00:00Z","persisted":true,"active":true}`
+	}
+	cases := []struct {
+		name    string
+		op      string
+		body    string
+		native  string
+		wantErr bool
+	}{
+		{"clean fork", protocol.PiOpSessionFork, `{"session":` + session("nat_fork") + `,"text":"retry"}`, "nat_1", false},
+		{"fork source native", protocol.PiOpSessionFork, `{"session":` + session("nat_1") + `,"text":"retry"}`, "nat_1", true},
+		{"fork missing text", protocol.PiOpSessionFork, `{"session":` + session("nat_fork") + `}`, "nat_1", true},
+		{"fork extra key", protocol.PiOpSessionFork, `{"session":` + session("nat_fork") + `,"text":"retry","ok":true}`, "nat_1", true},
+		{"clean clone", protocol.PiOpSessionClone, `{"session":` + session("nat_clone") + `}`, "nat_1", false},
+		{"clone source native", protocol.PiOpSessionClone, `{"session":` + session("nat_1") + `}`, "nat_1", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := rt.validateSidecarResponse(tc.op, proj, "proj_x", proj, tc.native, "", "", json.RawMessage(tc.body))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("validateSidecarResponse err=%v, wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestCodingAgentSessionBranchErrorAllowlist(t *testing.T) {
+	for _, code := range []string{"session_busy", "session_not_persisted", "session_empty", "fork_message_not_found", "branch_failed"} {
+		body := json.RawMessage(`{"error":"` + code + `"}`)
+		got, ok := allowlistedSessionBranchError(body)
+		if !ok || got != code {
+			t.Fatalf("allowlist %q = %q ok=%v", code, got, ok)
+		}
+	}
+	for _, body := range []string{`{"error":"other"}`, `{"error":"session_busy","error":"x"}`, `{"error":1}`} {
+		if _, ok := allowlistedSessionBranchError(json.RawMessage(body)); ok {
+			t.Fatalf("unexpected allowlist for %s", body)
 		}
 	}
 }

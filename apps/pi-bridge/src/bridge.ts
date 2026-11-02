@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { BROKER_TOOL_NAMES, CHAT_UPDATE_THROTTLE_MS, SIDE_PROTOCOL_VERSION, EXTERNAL_SESSION_POLL_MS, MAX_CHAT_HISTORY_DELTA_MESSAGES, MAX_CONCURRENT_SIDE_REQUESTS, MAX_QUEUED_SIDE_REQUESTS, MAX_SESSION_STATUS_INDEX_ENTRIES, SESSION_INDEX_SCAN_MS } from './constants.js'
-import { ApprovalReviewInvocationError, ApprovalReviewResponseError, ChatCompactError, ModelOperationError } from './errors.js'
+import { ApprovalReviewInvocationError, ApprovalReviewResponseError, ChatCompactError, ModelOperationError, SessionBranchError } from './errors.js'
 import { activeKey, badRequest, hasExactKeys, notAvailable, optionalStringParam, stringParam } from './util.js'
 import type { OperationResult } from './util.js'
 import { readContextUsage } from './context-usage.js'
@@ -157,6 +157,30 @@ export class PiBridge {
           const title = stringParam(params, 'title')
           const summary = await this.catalog.createSession({ cwd, projectId, title, signal })
           this.closedSessions.delete(activeKey(cwd, summary.nativeId))
+          this.queueStatusIndexReplacement()
+          void this.refreshSessionIndex()
+          return { status: 200, ok: true, body: { session: summary } }
+        }
+        case 'session.fork': {
+          if (!hasExactKeys(params, ['cwd', 'sessionId', 'messageId'])) return badRequest('invalid session.fork params')
+          const sessionId = stringParam(params, 'sessionId')
+          const cwd = stringParam(params, 'cwd')
+          const messageId = stringParam(params, 'messageId')
+          if (!sessionId || !cwd || !messageId) return badRequest('cwd, sessionId and messageId are required')
+          if (!/^[A-Za-z0-9_-]{1,128}$/.test(messageId)) return badRequest('invalid messageId')
+          const result = await this.catalog.forkSession({ sessionId, cwd, messageId, signal })
+          this.closedSessions.delete(activeKey(result.session.cwd, result.session.nativeId))
+          this.queueStatusIndexReplacement()
+          void this.refreshSessionIndex()
+          return { status: 200, ok: true, body: { session: result.session, text: result.text } }
+        }
+        case 'session.clone': {
+          if (!hasExactKeys(params, ['cwd', 'sessionId'])) return badRequest('invalid session.clone params')
+          const sessionId = stringParam(params, 'sessionId')
+          const cwd = stringParam(params, 'cwd')
+          if (!sessionId || !cwd) return badRequest('cwd and sessionId are required')
+          const summary = await this.catalog.cloneSession({ sessionId, cwd, signal })
+          this.closedSessions.delete(activeKey(summary.cwd, summary.nativeId))
           this.queueStatusIndexReplacement()
           void this.refreshSessionIndex()
           return { status: 200, ok: true, body: { session: summary } }
@@ -387,6 +411,7 @@ export class PiBridge {
     } catch (err) {
       if (err instanceof ModelOperationError) return { status: 409, ok: false, body: { error: err.code } }
       if (err instanceof ChatCompactError) return { status: err.status, ok: false, body: { error: err.code } }
+      if (err instanceof SessionBranchError) return { status: err.status, ok: false, body: { error: err.code } }
       if (err instanceof ApprovalReviewResponseError) return { status: 502, ok: false, body: { error: err.code } }
       if (err instanceof ApprovalReviewInvocationError) return { status: 502, ok: false, body: { error: err.code } }
       return { status: 500, ok: false, body: { error: (err as Error).message } }

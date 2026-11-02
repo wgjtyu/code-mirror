@@ -1,14 +1,15 @@
-import { lstatSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { isAbsolute, relative, sep } from 'node:path'
 import { sepAlt } from './constants.js'
-import { outputTokensOf } from './chat-messages.js'
+import { outputTokensOf, forkEntryIDForMessage, userMessageText } from './chat-messages.js'
 import { METADATA_DISCOVERY_TIMEOUT, SESSION_INFOS_TTL_MS, normalizeDisplayTitle, sessionDisplayTitle, sessionFileSize, sessionFileSnapshot } from './session-metadata.js'
 import { activeKey, asRecord, latestIso, nowIso } from './util.js'
 import { runApprovalReview } from './reviewer.js'
+import { SessionBranchError } from './errors.js'
 import { ChatOperations } from './chat-operations.js'
 import { ModelOperations } from './model-operations.js'
 import type { ApprovalReviewParams, ApprovalReviewResult } from './reviewer.js'
-import type { ActiveEntry, ChatSnapshot, AgentSessionRuntimeLike, PersistedSessionSummary, PiModelRef, PiModelResult, PiProjectResult, PiSessionResult, PiSessionStatusRef, PiThinkingLevel, SessionFileSnapshot, SessionInfo, SessionManagerInstance, SessionManagerStatic } from './types.js'
+import type { ActiveEntry, ChatSnapshot, AgentSessionRuntimeLike, PersistedSessionSummary, PiModelRef, PiModelResult, PiProjectResult, PiSessionForkResult, PiSessionResult, PiSessionStatusRef, PiThinkingLevel, SessionFileSnapshot, SessionInfo, SessionManagerInstance, SessionManagerStatic } from './types.js'
 
 export class SidecarSessionCatalog {
     private chatUpdateListener?: (sessionId: string, cwd: string) => void
@@ -598,6 +599,121 @@ export class SidecarSessionCatalog {
       modifiedAt: match.modified.toISOString(),
       persisted: true,
       active: true,
+    }
+  }
+
+  // forkSession 从一条公开用户消息创建新会话。源 runtime 保持不变，多客户端
+  // 正在观察的源会话不会因 fork 被替换。
+  forkSession(params: { sessionId: string; cwd: string; messageId: string; signal?: AbortSignal }): Promise<PiSessionForkResult> {
+    return this.branchSession(params)
+  }
+
+  // cloneSession 复制当前活动分支到新会话，不返回输入框文本。
+  async cloneSession(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<PiSessionResult> {
+    const result = await this.branchSession(params)
+    return result.session
+  }
+
+  // branchSession 校验源会话状态，用新的 SessionManager 创建分支，再构建独立
+  // runtime。源会话文件只读，新文件由 SDK 生成，客户端不能控制路径。
+  private async branchSession(params: { sessionId: string; cwd: string; messageId?: string; signal?: AbortSignal }): Promise<PiSessionForkResult> {
+    const { sessionId, cwd, signal } = params
+    if (signal?.aborted) throw new Error('session branch canceled')
+    if (!this.runtimeFactory || !this.sessionManager) throw new SessionBranchError('branch_failed', 500)
+    // 只取 active runtime，跳过目录元数据扫描；fork 不需要列表字段。
+    await this.getSession({ sessionId, cwd, signal }, { includePersisted: false })
+    const source = this.activeEntry(cwd, sessionId)
+    if (!source) throw new SessionBranchError('branch_failed', 500)
+    if (signal?.aborted) throw new Error('session branch canceled')
+    if (source.closing || source.chatRun || source.runtimeTransition || source.runtime.session.isCompacting === true) {
+      throw new SessionBranchError('session_busy', 409)
+    }
+    const sourceFile = source.sessionFile
+    if (!sourceFile || !existsSync(sourceFile)) throw new SessionBranchError('session_not_persisted', 409)
+    // 用独立 manager 打开源文件，分支操作不会改动正在运行的 source.manager。
+    const sourceManager = this.sessionManager.open(sourceFile, undefined, source.cwd)
+    let manager: SessionManagerInstance
+    let text = ''
+    if (params.messageId !== undefined) {
+      const entryId = forkEntryIDForMessage(source.manager, source.runtime.session.state?.messages ?? [], params.messageId)
+      if (!entryId) throw new SessionBranchError('fork_message_not_found', 404)
+      const target = sourceManager.getEntry?.(entryId)
+      if (!target || target.type !== 'message' || target.message?.role !== 'user') {
+        throw new SessionBranchError('fork_message_not_found', 404)
+      }
+      text = userMessageText(target.message)
+      if (target.parentId) {
+        manager = sourceManager
+        if (!manager.createBranchedSession?.(target.parentId)) throw new SessionBranchError('branch_failed', 500)
+      } else {
+        // 最早的用户消息没有 parent。Pi 会创建空分支，并记录 parentSession。
+        manager = this.sessionManager.create(source.cwd, sourceManager.getSessionDir?.())
+        if (!manager.newSession?.({ parentSession: sourceFile })) throw new SessionBranchError('branch_failed', 500)
+      }
+    } else {
+      const leafId = sourceManager.getLeafId?.()
+      if (!leafId) throw new SessionBranchError('session_empty', 409)
+      manager = sourceManager
+      if (!manager.createBranchedSession?.(leafId)) throw new SessionBranchError('branch_failed', 500)
+    }
+    const nativeId = manager.getSessionId()
+    const branchFile = manager.getSessionFile?.()
+    if (!nativeId || nativeId === source.nativeId) {
+      this.removeBranchFile(branchFile, sourceFile)
+      throw new SessionBranchError('branch_failed', 500)
+    }
+    let runtime: AgentSessionRuntimeLike
+    try {
+      runtime = await this.runtimeFactory(manager, source.cwd)
+    } catch {
+      // 分支文件已经创建但 runtime 失败时，删除孤立的会话文件。
+      this.removeBranchFile(branchFile, sourceFile)
+      throw new SessionBranchError('branch_failed', 500)
+    }
+    if (signal?.aborted) {
+      let disposed = false
+      try {
+        await this.disposeRuntime(runtime)
+        disposed = true
+      } catch {
+        this.retainForCleanup(nativeId, source.cwd, runtime)
+      }
+      // runtime 未释放成功时保留文件，避免删除仍被占用的会话。
+      if (disposed) this.removeBranchFile(branchFile, sourceFile)
+      throw new Error('session branch canceled')
+    }
+    const snapshot = branchFile ? sessionFileSnapshot(branchFile) : undefined
+    const nativeTitle = normalizeDisplayTitle(manager.getSessionName?.())
+    const now = nowIso()
+    const entry: ActiveEntry = {
+      runtime,
+      nativeId,
+      cwd: source.cwd,
+      projectId: source.projectId,
+      title: nativeTitle || source.title,
+      titleFromSdk: Boolean(nativeTitle),
+      createdAt: now,
+      modifiedAt: now,
+      messageCount: runtime.session.state?.messages?.length ?? 0,
+      persisted: Boolean(snapshot),
+      manager,
+      chatReady: false,
+      sessionFile: branchFile,
+      sessionVersion: snapshot?.version ?? null,
+      closing: false,
+    }
+    this.active.set(activeKey(source.cwd, nativeId), entry)
+    this.invalidateSessionInfos()
+    return { session: this.activeSummary(entry), text }
+  }
+
+  // removeBranchFile 只清理本次新建的分支文件，永不删除源文件。
+  private removeBranchFile(file: string | undefined, sourceFile: string): void {
+    if (!file || file === sourceFile) return
+    try {
+      rmSync(file, { force: true })
+    } catch {
+      // 清理失败不能覆盖原始错误。
     }
   }
 

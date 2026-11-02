@@ -1,1 +1,1 @@
-export type BusyAction = "login" | "registerStart" | "registerVerify" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "createSession" | "sendPrompt" | "abortSession" | "compactSession" | "restartServe";
+export type BusyAction = "login" | "registerStart" | "registerVerify" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "createSession" | "forkSession" | "cloneSession" | "sendPrompt" | "abortSession" | "compactSession" | "restartServe";

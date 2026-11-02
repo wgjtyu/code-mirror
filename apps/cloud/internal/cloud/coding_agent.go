@@ -30,6 +30,9 @@ const (
 	// piCompactTimeout covers manual context compaction, which waits for the
 	// summarization model while ordinary coding-agent operations stay short.
 	piCompactTimeout = 3 * time.Minute
+	// piSessionBranchTimeout covers fork and clone. Branching reads the source
+	// session file and may write a large new file before the runtime starts.
+	piSessionBranchTimeout = 60 * time.Second
 	// maxCodedAgentBufferBody bounds the buffered response body so a
 	// successful coding-agent response is captured fully in memory before the
 	// per-device and lifecycle locks are released. It matches the sidecar body
@@ -129,6 +132,12 @@ type piSessionCreateRequest struct {
 type piSessionActionRequest struct {
 	Operation string `json:"operation"`
 	SessionID string `json:"sessionId"`
+}
+
+type piSessionForkRequest struct {
+	Operation string `json:"operation"`
+	SessionID string `json:"sessionId"`
+	MessageID string `json:"messageId"`
 }
 
 // piChatHistoryRequest 只新增可选的增量锚点。旧客户端仍只发
@@ -354,6 +363,9 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 	if operation == protocol.PiOpChatCompact {
 		requestTimeout = piCompactTimeout
 	}
+	if operation == protocol.PiOpSessionFork || operation == protocol.PiOpSessionClone {
+		requestTimeout = piSessionBranchTimeout
+	}
 	forward := protocol.Envelope{
 		Type:        protocol.MessageTypeRequest,
 		Method:      http.MethodPost,
@@ -403,6 +415,23 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 		}
 		if operation == protocol.PiOpSessionNameRegenerate && response.Status == http.StatusConflict && response.Error == "session_busy" {
 			writeError(w, http.StatusConflict, "session_busy", "session is busy")
+			return
+		}
+		if operation == protocol.PiOpSessionFork || operation == protocol.PiOpSessionClone {
+			switch response.Error {
+			case "session_busy":
+				writeError(w, http.StatusConflict, "session_busy", "session is busy")
+			case "session_not_persisted":
+				writeError(w, http.StatusConflict, "session_not_persisted", "session has not been saved yet")
+			case "session_empty":
+				writeError(w, http.StatusConflict, "session_empty", "session has no active branch")
+			case "fork_message_not_found":
+				writeError(w, http.StatusNotFound, "fork_message_not_found", "message is no longer available for forking")
+			case "branch_failed":
+				writeError(w, http.StatusBadGateway, "branch_failed", "session branch failed")
+			default:
+				writeError(w, http.StatusBadGateway, "coding_agent_failed", "session branch failed")
+			}
 			return
 		}
 		if operation == protocol.PiOpChatCompact {
@@ -522,6 +551,16 @@ var piOperationKeys = map[string]struct {
 		optional:  map[string]bool{},
 		noNull:    map[string]bool{},
 	},
+	protocol.PiOpSessionFork: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true, "messageId": true},
+		optional:  map[string]bool{},
+		noNull:    map[string]bool{},
+	},
+	protocol.PiOpSessionClone: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true},
+		optional:  map[string]bool{},
+		noNull:    map[string]bool{},
+	},
 	protocol.PiOpSessionNameRegenerate: {
 		mandatory: map[string]bool{"operation": true, "sessionId": true},
 		optional:  map[string]bool{},
@@ -607,8 +646,10 @@ func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
 		dst = &piSessionListRequest{}
 	case protocol.PiOpSessionCreate:
 		dst = &piSessionCreateRequest{}
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionClone, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
 		dst = &piSessionActionRequest{}
+	case protocol.PiOpSessionFork:
+		dst = &piSessionForkRequest{}
 	case protocol.PiOpChatHistory:
 		dst = &piChatHistoryRequest{}
 	case protocol.PiOpApprovalHistory:
@@ -829,6 +870,7 @@ type piAuthContext struct {
 	modelID         string
 	thinkingLevel   string
 	approvalID      string
+	messageID       string
 }
 
 func (s *Server) authorizeAndResolve(user User, deviceID string, operation string, body json.RawMessage) (piAuthContext, error) {
@@ -896,7 +938,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			return ctx, piForbidden("title too long")
 		}
 		return ctx, nil
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear, protocol.PiOpApprovalHistory:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionClone, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear, protocol.PiOpApprovalHistory, protocol.PiOpSessionFork:
 		var req piSessionActionRequest
 		if operation == protocol.PiOpChatPrompt {
 			var prompt piChatPromptRequest
@@ -938,6 +980,16 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 				return ctx, err
 			}
 			req.SessionID = history.SessionID
+		} else if operation == protocol.PiOpSessionFork {
+			var fork piSessionForkRequest
+			if err := decodeJSONStrict(&fork, body); err != nil {
+				return ctx, err
+			}
+			req.SessionID = fork.SessionID
+			if !protocol.ValidPiChatMessageID(fork.MessageID) {
+				return ctx, piForbidden("invalid messageId")
+			}
+			ctx.messageID = fork.MessageID
 		} else if err := decodeJSONStrict(&req, body); err != nil {
 			return ctx, err
 		}
@@ -953,7 +1005,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			return ctx, piNotFound("session not found")
 		}
 		requiredRole := resourceRoleViewer
-		if operation == protocol.PiOpSessionClose || operation == protocol.PiOpSessionNameRegenerate || operation == protocol.PiOpChatPrompt || operation == protocol.PiOpChatCancel || operation == protocol.PiOpChatCompact || operation == protocol.PiOpModelSet || operation == protocol.PiOpApprovalRespond || operation == protocol.PiOpApprovalClear || operation == protocol.PiOpApprovalHistory {
+		if operation == protocol.PiOpSessionClose || operation == protocol.PiOpSessionFork || operation == protocol.PiOpSessionClone || operation == protocol.PiOpSessionNameRegenerate || operation == protocol.PiOpChatPrompt || operation == protocol.PiOpChatCancel || operation == protocol.PiOpChatCompact || operation == protocol.PiOpModelSet || operation == protocol.PiOpApprovalRespond || operation == protocol.PiOpApprovalClear || operation == protocol.PiOpApprovalHistory {
 			requiredRole = resourceRoleOperator
 		}
 		if s.canAccessPiSession(user, meta, resourceRoleViewer) && !s.canAccessPiSession(user, meta, requiredRole) {
@@ -961,6 +1013,16 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 		}
 		if !s.canAccessPiSession(user, meta, requiredRole) {
 			return ctx, piNotFound("session not found")
+		}
+		// fork 和 clone 会在项目下创建新会话。仅有会话授权不足以授予项目级
+		// 新资源；必须同时具备项目 operator 权限。
+		if operation == protocol.PiOpSessionFork || operation == protocol.PiOpSessionClone {
+			if !s.canAccessProject(user, meta.ProjectID, resourceRoleOperator) {
+				if s.canAccessProject(user, meta.ProjectID, resourceRoleViewer) {
+					return ctx, piForbidden("project operator access required")
+				}
+				return ctx, piNotFound("session not found")
+			}
 		}
 		ctx.nativeID = meta.NativeID
 		ctx.projectID = meta.ProjectID
@@ -1005,9 +1067,14 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 		}
 		cmd.Title = req.Title
 		return cmd, nil
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionClone, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
 		cmd.Cwd = authCtx.projectPath
 		cmd.NativeID = authCtx.nativeID
+		return cmd, nil
+	case protocol.PiOpSessionFork:
+		cmd.Cwd = authCtx.projectPath
+		cmd.NativeID = authCtx.nativeID
+		cmd.MessageID = authCtx.messageID
 		return cmd, nil
 	case protocol.PiOpChatHistory:
 		cmd.Cwd = authCtx.projectPath
@@ -1066,6 +1133,10 @@ func (s *Server) respondCodingAgent(w *codedAgentResponseWriter, operation strin
 		return s.respondSessionCreate(w, deviceID, user, authCtx, response.Body, tunnel)
 	case protocol.PiOpSessionGet:
 		return s.respondSessionGet(w, deviceID, user, authCtx, response.Body)
+	case protocol.PiOpSessionFork:
+		return s.respondSessionFork(w, deviceID, user, authCtx, response.Body)
+	case protocol.PiOpSessionClone:
+		return s.respondSessionClone(w, deviceID, user, authCtx, response.Body)
 	case protocol.PiOpSessionNameRegenerate:
 		if err := s.respondSessionGet(w, deviceID, user, authCtx, response.Body); err != nil {
 			return err
@@ -1459,12 +1530,12 @@ func (s *Server) respondSessionList(w http.ResponseWriter, deviceID string, user
 	return nil
 }
 
-// errPiCompensateSessionCreate signals that a session.create response was
-// successfully decoded but persistence failed, so the caller must release all
-// locks and send a best-effort close for the given native ID before returning
-// the wrapped status to the client. Performing the compensation close while
-// holding the device/lifecycle locks would block peers on the same device and
-// risks tunnel-level deadlock.
+// errPiCompensateSessionCreate signals that a session.create, session.fork, or
+// session.clone response was successfully decoded but persistence failed, so
+// the caller must release all locks and send a best-effort close for the given
+// native ID before returning the wrapped status to the client. Performing the
+// compensation close while holding the device/lifecycle locks would block peers
+// on the same device and risks tunnel-level deadlock.
 type errPiCompensateSessionCreate struct {
 	nativeID string
 	status   int
@@ -1554,6 +1625,78 @@ func (s *Server) respondSessionGet(w http.ResponseWriter, deviceID string, user 
 		zap.L().Error("failed to upsert pi session on get", zap.Error(err))
 		return piInternalServerError("could not persist session")
 	}
+	public := toPublicSession(meta)
+	public.AccessRole = s.piSessionAccessRole(user, meta)
+	writeJSON(w, http.StatusOK, map[string]any{"session": public})
+	return nil
+}
+
+func (s *Server) respondSessionFork(w http.ResponseWriter, deviceID string, user User, authCtx piAuthContext, body json.RawMessage) error {
+	var result protocol.PiSessionForkResult
+	if err := decodeSidecarResponse(&result, body); err != nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid session.fork response")
+		return nil
+	}
+	if err := result.Validate(); err != nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "sidecar returned invalid fork result")
+		return nil
+	}
+	if result.Session.NativeID == authCtx.nativeID {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "fork returned source native id")
+		return nil
+	}
+	meta := s.piSessionFromSidecar(deviceID, authCtx, result.Session)
+	if meta == nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "sidecar returned invalid session")
+		return nil
+	}
+	meta.Active = true
+	if err := s.upsertPiSession(meta); err != nil {
+		zap.L().Error("failed to upsert pi session on fork", zap.Error(err))
+		return &errPiCompensateSessionCreate{
+			nativeID: result.Session.NativeID,
+			status:   http.StatusInternalServerError,
+			code:     "session_persist_failed",
+			message:  "could not persist session",
+		}
+	}
+	s.invalidatePiCatalogProject(deviceID, authCtx.projectPath)
+	public := toPublicSession(meta)
+	public.AccessRole = s.piSessionAccessRole(user, meta)
+	writeJSON(w, http.StatusOK, map[string]any{"session": public, "text": result.Text})
+	return nil
+}
+
+func (s *Server) respondSessionClone(w http.ResponseWriter, deviceID string, user User, authCtx piAuthContext, body json.RawMessage) error {
+	var result protocol.PiSessionResult
+	if err := decodeSidecarResponse(&result, body); err != nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid session.clone response")
+		return nil
+	}
+	if err := result.Session.Validate(); err != nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "sidecar returned invalid clone result")
+		return nil
+	}
+	if result.Session.NativeID == authCtx.nativeID {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "clone returned source native id")
+		return nil
+	}
+	meta := s.piSessionFromSidecar(deviceID, authCtx, result.Session)
+	if meta == nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "sidecar returned invalid session")
+		return nil
+	}
+	meta.Active = true
+	if err := s.upsertPiSession(meta); err != nil {
+		zap.L().Error("failed to upsert pi session on clone", zap.Error(err))
+		return &errPiCompensateSessionCreate{
+			nativeID: result.Session.NativeID,
+			status:   http.StatusInternalServerError,
+			code:     "session_persist_failed",
+			message:  "could not persist session",
+		}
+	}
+	s.invalidatePiCatalogProject(deviceID, authCtx.projectPath)
 	public := toPublicSession(meta)
 	public.AccessRole = s.piSessionAccessRole(user, meta)
 	writeJSON(w, http.StatusOK, map[string]any{"session": public})

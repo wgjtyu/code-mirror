@@ -94,6 +94,7 @@ export type {
     SidecarOperation,
     PiProjectResult,
     PiSessionResult,
+    PiSessionForkResult,
     PiSessionStatusRef,
     Frame,
     PiModelResult,
@@ -108,6 +109,8 @@ export type {
 } from './types.js'
 export { activeKey } from './util.js'
 export { normalizeTextMessages } from './chat-messages.js'
+export { forkEntryIDForMessage, publicMessageID, userMessageText } from './chat-messages.js'
+export { SessionBranchError } from './errors.js'
 export { sanitizeModels } from './models.js'
 export { selectChatDeltaBase } from './chat-delta.js'
 export { SidecarSessionCatalog } from './session-catalog.js'

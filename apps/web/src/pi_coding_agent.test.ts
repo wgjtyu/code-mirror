@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
+  clonePiSession,
   closePiSession,
   compactPiChat,
   createPiSession,
+  forkPiSession,
   getPiSession,
   isValidPiOperation,
   isValidPiSessionId,
@@ -29,6 +31,8 @@ export const _piRequestDiscriminated = {
   sessionCreate: (): PiCodingAgentRequest => ({ operation: "session.create", projectId: "p" }),
   sessionGet: (): PiCodingAgentRequest => ({ operation: "session.get", sessionId: "s" }),
   sessionClose: (): PiCodingAgentRequest => ({ operation: "session.close", sessionId: "s" }),
+  sessionFork: (): PiCodingAgentRequest => ({ operation: "session.fork", sessionId: "s", messageId: "pim_1" }),
+  sessionClone: (): PiCodingAgentRequest => ({ operation: "session.clone", sessionId: "s" }),
   sessionNameRegenerate: (): PiCodingAgentRequest => ({ operation: "session.name.regenerate", sessionId: "s" }),
   chatCompact: (): PiCodingAgentRequest => ({ operation: "chat.compact", sessionId: "s" }),
   modelList: (): PiCodingAgentRequest => ({ operation: "model.list", sessionId: "s" }),
@@ -257,6 +261,31 @@ describe("piCodingAgent api", () => {
     const result = await listPiProjects("dev_1")
     expect(result).toEqual([])
   })
+
+  it("forkPiSession sends only the source session and message ids", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ session: { id: "native_fork" }, text: "retry this" }), { status: 200 }),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    const result = await forkPiSession("dev_1", "native_source", "pim_1")
+    expect(result.session.id).toBe("native_fork")
+    expect(result.text).toBe("retry this")
+    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
+    const body = JSON.parse(String(call[1].body))
+    expect(body).toEqual({ operation: "session.fork", sessionId: "native_source", messageId: "pim_1" })
+  })
+
+  it("clonePiSession sends only the source session id", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ session: { id: "native_clone" } }), { status: 200 }),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    const result = await clonePiSession("dev_1", "native_source")
+    expect(result.id).toBe("native_clone")
+    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
+    const body = JSON.parse(String(call[1].body))
+    expect(body).toEqual({ operation: "session.clone", sessionId: "native_source" })
+  })
 })
 
 describe("isValidPiSessionId", () => {
@@ -275,7 +304,7 @@ describe("isValidPiSessionId", () => {
 
 describe("isValidPiOperation", () => {
   it("accepts closed set", () => {
-    for (const op of ["project.list", "session.list", "session.create", "session.get", "session.close", "session.name.regenerate", "chat.history", "chat.prompt", "chat.cancel", "chat.compact", "model.list", "model.set", "approval.list", "approval.respond", "approval.clear", "approval.history"]) {
+    for (const op of ["project.list", "session.list", "session.create", "session.get", "session.close", "session.fork", "session.clone", "session.name.regenerate", "chat.history", "chat.prompt", "chat.cancel", "chat.compact", "model.list", "model.set", "approval.list", "approval.respond", "approval.clear", "approval.history"]) {
       expect(isValidPiOperation(op)).toBe(true)
     }
   })

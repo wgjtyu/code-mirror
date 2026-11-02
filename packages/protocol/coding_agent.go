@@ -19,6 +19,8 @@ const (
 	PiOpSessionGet            = "session.get"
 	PiOpSessionClose          = "session.close"
 	PiOpSessionDelete         = "session.delete"
+	PiOpSessionFork           = "session.fork"
+	PiOpSessionClone          = "session.clone"
 	PiOpSessionNameRegenerate = "session.name.regenerate"
 	PiOpChatHistory           = "chat.history"
 	PiOpChatPrompt            = "chat.prompt"
@@ -292,6 +294,23 @@ type PiSessionListResults struct {
 
 type PiSessionResult struct {
 	Session PiSession `json:"session"`
+}
+
+// PiSessionForkResult 返回新分支会话和原用户消息文本。text 用于 Web 预填
+// 输入框；它不会改变源会话。
+type PiSessionForkResult struct {
+	Session PiSession `json:"session"`
+	Text    string    `json:"text"`
+}
+
+func (r PiSessionForkResult) Validate() error {
+	if err := r.Session.Validate(); err != nil {
+		return err
+	}
+	if len(r.Text) > MaxPiPromptBytes || strings.Contains(r.Text, "\x00") {
+		return fmt.Errorf("invalid fork text")
+	}
+	return nil
 }
 
 type PiSessionCloseResult struct {
@@ -618,7 +637,10 @@ type PiChatEvent struct {
 	PrevEventID uint64 `json:"prevEventId"`
 }
 
-func validPiChatMessageID(id string) bool {
+// ValidPiChatMessageID reports whether id is a public Pi chat message id. The
+// same rule bounds incremental history anchors, fork message ids, and removal
+// ids on every wire boundary.
+func ValidPiChatMessageID(id string) bool {
 	return id != "" && len(id) <= MaxPiChatMessageIDBytes && !strings.ContainsAny(id, "\x00\n\r\t /\\")
 }
 
@@ -635,12 +657,12 @@ func (e PiChatEvent) Validate() error {
 	if e.Type == "chat.resync" && (len(e.Messages) != 0 || len(e.Removals) != 0) {
 		return fmt.Errorf("invalid pi chat resync event")
 	}
-	if e.BaseMessageID != "" && !validPiChatMessageID(e.BaseMessageID) {
+	if e.BaseMessageID != "" && !ValidPiChatMessageID(e.BaseMessageID) {
 		return fmt.Errorf("invalid pi chat base message id")
 	}
 	removals := make(map[string]bool, len(e.Removals))
 	for _, id := range e.Removals {
-		if !validPiChatMessageID(id) || removals[id] {
+		if !ValidPiChatMessageID(id) || removals[id] {
 			return fmt.Errorf("invalid pi chat removal id")
 		}
 		removals[id] = true
@@ -1664,6 +1686,8 @@ type PiAgentCommand struct {
 	Limit         int    `json:"limit,omitempty"`
 	// AfterMessageID 只用于 chat.history：只返回该消息之后的消息。
 	AfterMessageID string `json:"afterMessageId,omitempty"`
+	// MessageID 只用于 session.fork：源会话中可 fork 的公开聊天消息 id。
+	MessageID string `json:"messageId,omitempty"`
 }
 
 func (c PiAgentCommand) Validate() error {
@@ -1695,7 +1719,7 @@ func (c PiAgentCommand) Validate() error {
 		if strings.ContainsAny(c.Title, "\x00\n\r\t") {
 			return fmt.Errorf("title contains invalid characters")
 		}
-	case PiOpSessionGet, PiOpSessionClose, PiOpSessionDelete, PiOpSessionNameRegenerate, PiOpChatCancel, PiOpChatCompact, PiOpModelList, PiOpApprovalList, PiOpApprovalClear:
+	case PiOpSessionGet, PiOpSessionClose, PiOpSessionDelete, PiOpSessionClone, PiOpSessionNameRegenerate, PiOpChatCancel, PiOpChatCompact, PiOpModelList, PiOpApprovalList, PiOpApprovalClear:
 		if c.Cwd == "" || c.NativeID == "" {
 			return fmt.Errorf("cwd and nativeId required")
 		}
@@ -1707,6 +1731,19 @@ func (c PiAgentCommand) Validate() error {
 		}
 		if c.Title != "" || c.Prompt != "" || c.ProviderID != "" || c.ModelID != "" {
 			return fmt.Errorf("title not allowed")
+		}
+	case PiOpSessionFork:
+		if c.Cwd == "" || c.NativeID == "" || c.MessageID == "" {
+			return fmt.Errorf("cwd, nativeId and messageId required")
+		}
+		if len(c.NativeID) > MaxPiNativeIDBytes || strings.ContainsAny(c.NativeID, "\x00\n\r\t /\\") {
+			return fmt.Errorf("nativeId contains invalid characters")
+		}
+		if c.Title != "" || c.Prompt != "" || c.ProviderID != "" || c.ModelID != "" {
+			return fmt.Errorf("invalid session.fork scope")
+		}
+		if !ValidPiChatMessageID(c.MessageID) {
+			return fmt.Errorf("invalid messageId")
 		}
 	case PiOpChatHistory:
 		if c.Cwd == "" || c.NativeID == "" {
@@ -1781,6 +1818,9 @@ func (c PiAgentCommand) Validate() error {
 	}
 	if c.Operation != PiOpChatHistory && c.AfterMessageID != "" {
 		return fmt.Errorf("afterMessageId not allowed")
+	}
+	if c.Operation != PiOpSessionFork && c.MessageID != "" {
+		return fmt.Errorf("messageId not allowed")
 	}
 	if c.Cwd != "" && !isCleanWirePath(c.Cwd) {
 		return fmt.Errorf("cwd must be absolute and clean")

@@ -129,6 +129,37 @@ func (a *fakePiAgent) handle(ws *websocket.Conn) {
 				"persisted": false, "active": true,
 			}})
 			resp.Body = b
+		case protocol.PiOpSessionFork:
+			native := "019ffbb8-507a-7037-8a91-fork" + strings.ReplaceAll(time.Now().Format("20060102150405.999"), ".", "")
+			a.mu.Lock()
+			if a.created == nil {
+				a.created = make(map[string]string)
+			}
+			a.created[native] = cmd.Cwd
+			a.mu.Unlock()
+			b, _ := json.Marshal(map[string]any{
+				"session": map[string]any{
+					"nativeId": native, "cwd": cmd.Cwd, "title": "Forked", "messageCount": 2,
+					"createdAt": time.Now().UTC().Format(time.RFC3339Nano), "modifiedAt": time.Now().UTC().Format(time.RFC3339Nano),
+					"persisted": true, "active": true,
+				},
+				"text": "original prompt",
+			})
+			resp.Body = b
+		case protocol.PiOpSessionClone:
+			native := "019ffbb8-507a-7037-8a91-clone" + strings.ReplaceAll(time.Now().Format("20060102150405.999"), ".", "")
+			a.mu.Lock()
+			if a.created == nil {
+				a.created = make(map[string]string)
+			}
+			a.created[native] = cmd.Cwd
+			a.mu.Unlock()
+			b, _ := json.Marshal(map[string]any{"session": map[string]any{
+				"nativeId": native, "cwd": cmd.Cwd, "title": "Cloned", "messageCount": 4,
+				"createdAt": time.Now().UTC().Format(time.RFC3339Nano), "modifiedAt": time.Now().UTC().Format(time.RFC3339Nano),
+				"persisted": true, "active": true,
+			}})
+			resp.Body = b
 		case protocol.PiOpSessionGet, protocol.PiOpSessionNameRegenerate:
 			var cwd string
 			a.mu.Lock()
@@ -613,6 +644,132 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 	}
 }
 
+func TestEndToEndPiSessionForkAndClone(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	dev := createTestPiDevice(t, server)
+	adminCookie := login(t, server)
+
+	fakeAgent := newFakePiAgent()
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsHeaders := http.Header{}
+	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
+	wsCtx, wsCancel := context.WithCancel(context.Background())
+	defer wsCancel()
+	wsConn, _, err := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{HTTPHeader: wsHeaders})
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+	go fakeAgent.handle(wsConn)
+	waitForTunnel(t, server, dev.ID)
+
+	projectRec := httptest.NewRecorder()
+	projectReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"project.list"}`))
+	projectReq.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(projectRec, projectReq)
+	if projectRec.Code != http.StatusOK {
+		t.Fatalf("project.list status = %d, body: %s", projectRec.Code, projectRec.Body.String())
+	}
+	var projectResp struct {
+		Projects []struct {
+			ID string `json:"id"`
+		} `json:"projects"`
+	}
+	if err := json.NewDecoder(projectRec.Body).Decode(&projectResp); err != nil || len(projectResp.Projects) == 0 {
+		t.Fatalf("decode projects: %v", err)
+	}
+	projectID := projectResp.Projects[0].ID
+
+	createRec := httptest.NewRecorder()
+	createReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.create","projectId":"`+projectID+`"}`))
+	createReq.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("session.create status = %d, body: %s", createRec.Code, createRec.Body.String())
+	}
+	var createResp struct {
+		Session struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	if err := json.NewDecoder(createRec.Body).Decode(&createResp); err != nil || createResp.Session.ID == "" {
+		t.Fatalf("decode create: %v", err)
+	}
+	sourceID := createResp.Session.ID
+
+	forkRec := httptest.NewRecorder()
+	forkReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.fork","sessionId":"`+sourceID+`","messageId":"pim_abc"}`))
+	forkReq.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(forkRec, forkReq)
+	if forkRec.Code != http.StatusOK {
+		t.Fatalf("session.fork status = %d, body: %s", forkRec.Code, forkRec.Body.String())
+	}
+	var forkResp struct {
+		Session struct {
+			ID         string `json:"id"`
+			AccessRole string `json:"accessRole"`
+		} `json:"session"`
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(forkRec.Body).Decode(&forkResp); err != nil {
+		t.Fatalf("decode fork: %v", err)
+	}
+	if forkResp.Session.ID == "" || forkResp.Session.ID == sourceID {
+		t.Fatalf("fork session id = %q, source = %q", forkResp.Session.ID, sourceID)
+	}
+	if forkResp.Text != "original prompt" || forkResp.Session.AccessRole != "owner" {
+		t.Fatalf("fork response = %+v", forkResp)
+	}
+	forkEnvs := fakeAgent.envelopesWithOperation(protocol.PiOpSessionFork)
+	if len(forkEnvs) != 1 {
+		t.Fatalf("session.fork tunnel calls = %d, want 1", len(forkEnvs))
+	}
+	var forkCmd protocol.PiAgentCommand
+	if err := json.Unmarshal(forkEnvs[0].Body, &forkCmd); err != nil {
+		t.Fatalf("parse fork cmd: %v", err)
+	}
+	if forkCmd.NativeID != sourceID || forkCmd.MessageID != "pim_abc" {
+		t.Fatalf("fork cmd = %+v", forkCmd)
+	}
+	var forkRows int
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE id = ? AND active = 1", forkResp.Session.ID).Scan(&forkRows); err != nil || forkRows != 1 {
+		t.Fatalf("fork session row count=%d err=%v", forkRows, err)
+	}
+
+	cloneRec := httptest.NewRecorder()
+	cloneReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.clone","sessionId":"`+sourceID+`"}`))
+	cloneReq.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(cloneRec, cloneReq)
+	if cloneRec.Code != http.StatusOK {
+		t.Fatalf("session.clone status = %d, body: %s", cloneRec.Code, cloneRec.Body.String())
+	}
+	var cloneResp struct {
+		Session struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	if err := json.NewDecoder(cloneRec.Body).Decode(&cloneResp); err != nil {
+		t.Fatalf("decode clone: %v", err)
+	}
+	if cloneResp.Session.ID == "" || cloneResp.Session.ID == sourceID {
+		t.Fatalf("clone session id = %q, source = %q", cloneResp.Session.ID, sourceID)
+	}
+	cloneEnvs := fakeAgent.envelopesWithOperation(protocol.PiOpSessionClone)
+	if len(cloneEnvs) != 1 {
+		t.Fatalf("session.clone tunnel calls = %d, want 1", len(cloneEnvs))
+	}
+	var cloneCmd protocol.PiAgentCommand
+	if err := json.Unmarshal(cloneEnvs[0].Body, &cloneCmd); err != nil {
+		t.Fatalf("parse clone cmd: %v", err)
+	}
+	if cloneCmd.NativeID != sourceID {
+		t.Fatalf("clone cmd = %+v", cloneCmd)
+	}
+}
+
 func TestEndToEndCreateUpsertFailureIssuesBestEffortClose(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	dev := createTestPiDevice(t, server)
@@ -898,6 +1055,8 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 		body      string
 	}{
 		{protocol.PiOpSessionNameRegenerate, `{"operation":"session.name.regenerate","sessionId":"` + seededSessionID + `"}`},
+		{protocol.PiOpSessionFork, `{"operation":"session.fork","sessionId":"` + seededSessionID + `","messageId":"pim_abc"}`},
+		{protocol.PiOpSessionClone, `{"operation":"session.clone","sessionId":"` + seededSessionID + `"}`},
 		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"` + seededSessionID + `","approvalId":"pia_read","decision":"once"}`},
 		{protocol.PiOpApprovalClear, `{"operation":"approval.clear","sessionId":"` + seededSessionID + `"}`},
 		{protocol.PiOpApprovalHistory, `{"operation":"approval.history","sessionId":"` + seededSessionID + `","offset":0,"limit":10}`},
@@ -914,6 +1073,21 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 		if got := len(strictAgent.envelopesWithOperation(mutation.operation)); got != before {
 			t.Fatalf("viewer %s reached tunnel: before=%d after=%d", mutation.operation, before, got)
 		}
+	}
+
+	// 会话 operator 授权不足以创建项目级新会话；fork 还要求项目 operator。
+	operatorMember := createUser(t, server, adminCookie, `{"username":"forkoperator","password":"password123","role":"member"}`)
+	operatorCookie := loginWithCredentials(t, server, "forkoperator", "password123", http.StatusOK)
+	shareResourceForTest(t, server, adminCookie, resourceTypeSession, seededSessionID, operatorMember.ID, resourceRoleOperator)
+	operatorForkRec := httptest.NewRecorder()
+	operatorForkReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.fork","sessionId":"`+seededSessionID+`","messageId":"pim_abc"}`))
+	operatorForkReq.AddCookie(operatorCookie)
+	server.Handler().ServeHTTP(operatorForkRec, operatorForkReq)
+	if operatorForkRec.Code != http.StatusForbidden && operatorForkRec.Code != http.StatusNotFound {
+		t.Fatalf("session operator fork status = %d, want denial: %s", operatorForkRec.Code, operatorForkRec.Body.String())
+	}
+	if got := len(strictAgent.envelopesWithOperation(protocol.PiOpSessionFork)); got != 0 {
+		t.Fatalf("session operator fork reached tunnel %d time(s)", got)
 	}
 
 	viewerSetRec := httptest.NewRecorder()

@@ -1,6 +1,6 @@
 import { notifications } from "@mantine/notifications";
 import { useRef, useState } from "react";
-import { CreateCloudNotification, PiThinkingLevel, Session, cancelPiChat, compactPiChat, createPiSession, isValidPiSessionId, logFrontend, piProjectIdFromWorkspaceKey, regeneratePiSessionName, setPiModel } from "./api";
+import { CreateCloudNotification, PiThinkingLevel, Session, cancelPiChat, clonePiSession, compactPiChat, createPiSession, forkPiSession, isValidPiSessionId, logFrontend, piProjectIdFromWorkspaceKey, regeneratePiSessionName, setPiModel } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage, normalizeCreatedSession } from "./appHelpers";
 import { parseModelKey } from "./modelUtils";
@@ -145,6 +145,97 @@ export function useSessionCommands({
     }
   }
 
+  // adoptBranchedSession 把 fork/clone 返回的新会话加入当前缓存并选中它。
+  // 调用方必须先确认用户、设备和项目仍与请求发起时一致。
+  function adoptBranchedSession(nextSession: Session, requestDeviceId: string, requestDirectory: string, promptText?: string) {
+    if (!nextSession.id) return;
+    const store = useWebStore.getState();
+    // 新会话可能还没出现在权威资源列表里，先标记为已创建，避免 404 清理。
+    store.markCreatedSession(requestDeviceId, nextSession.id);
+    rememberSessionProjects([nextSession], requestDirectory);
+    const nextSessions = [nextSession, ...sessions.filter((session) => session.id !== nextSession.id)];
+    setSessions(nextSessions);
+    setProjectSessionCache(
+      `${requestDeviceId}:${requestDirectory}`,
+      nextSessions,
+      nextSession.id,
+      store.hasOlderSessionsByProjectKey[`${requestDeviceId}:${requestDirectory}`] || false,
+    );
+    bindSelectedSession(requestDeviceId, nextSession.id);
+    setSessionStatus("unknown");
+    setOlderMessagesAvailable(nextSession.id, false);
+    if (promptText !== undefined) setPromptDraft(nextSession.id, promptText);
+    onSessionCreated?.(nextSession);
+  }
+
+  async function forkSession(messageId: string) {
+    const requestDeviceId = selectedDeviceId;
+    const requestSessionId = selectedSessionId;
+    const requestUserId = currentUserId;
+    const requestGeneration = identityRef.current.generation;
+    const requestDirectory = sessions.find((session) => session.id === requestSessionId)?.directory || activeDirectory || projectPathInput.trim();
+    if (!requestDeviceId || !isValidPiSessionId(requestSessionId) || !requestDirectory || !messageId || selectedSessionViewOnly || busyAction !== null) return;
+    setBusyAction("forkSession");
+    setError("");
+    try {
+      const data = await forkPiSession(requestDeviceId, requestSessionId, messageId);
+      const current = useWebStore.getState();
+      if (identityRef.current.userId !== requestUserId
+        || identityRef.current.generation !== requestGeneration
+        || current.selectedDeviceId !== requestDeviceId
+        || current.selectedSessionId !== requestSessionId
+        || current.activeProjectPath !== requestDirectory) return;
+      const nextSession = normalizeCreatedSession(data, requestDirectory);
+      if (!nextSession.id) throw new Error("forked session response missing id");
+      adoptBranchedSession(nextSession, requestDeviceId, requestDirectory, data.text);
+      notifications.show({ title: "Session forked", message: nextSession.title || "New session created", color: "green" });
+      void logFrontend("info", "frontend Pi session forked", { deviceID: requestDeviceId, sessionID: requestSessionId, newSessionID: nextSession.id });
+    } catch (err) {
+      const current = useWebStore.getState();
+      if (identityRef.current.userId === requestUserId
+        && identityRef.current.generation === requestGeneration
+        && current.selectedDeviceId === requestDeviceId
+        && current.selectedSessionId === requestSessionId) setError(errorMessage(err));
+      void logFrontend("warn", "frontend Pi session fork failed", { deviceID: requestDeviceId, sessionID: requestSessionId, error: errorMessage(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function cloneSession() {
+    const requestDeviceId = selectedDeviceId;
+    const requestSessionId = selectedSessionId;
+    const requestUserId = currentUserId;
+    const requestGeneration = identityRef.current.generation;
+    const requestDirectory = sessions.find((session) => session.id === requestSessionId)?.directory || activeDirectory || projectPathInput.trim();
+    if (!requestDeviceId || !isValidPiSessionId(requestSessionId) || !requestDirectory || selectedSessionViewOnly || busyAction !== null) return;
+    setBusyAction("cloneSession");
+    setError("");
+    try {
+      const data = await clonePiSession(requestDeviceId, requestSessionId);
+      const current = useWebStore.getState();
+      if (identityRef.current.userId !== requestUserId
+        || identityRef.current.generation !== requestGeneration
+        || current.selectedDeviceId !== requestDeviceId
+        || current.selectedSessionId !== requestSessionId
+        || current.activeProjectPath !== requestDirectory) return;
+      const nextSession = normalizeCreatedSession(data, requestDirectory);
+      if (!nextSession.id) throw new Error("cloned session response missing id");
+      adoptBranchedSession(nextSession, requestDeviceId, requestDirectory);
+      notifications.show({ title: "Session cloned", message: nextSession.title || "New session created", color: "green" });
+      void logFrontend("info", "frontend Pi session cloned", { deviceID: requestDeviceId, sessionID: requestSessionId, newSessionID: nextSession.id });
+    } catch (err) {
+      const current = useWebStore.getState();
+      if (identityRef.current.userId === requestUserId
+        && identityRef.current.generation === requestGeneration
+        && current.selectedDeviceId === requestDeviceId
+        && current.selectedSessionId === requestSessionId) setError(errorMessage(err));
+      void logFrontend("warn", "frontend Pi session clone failed", { deviceID: requestDeviceId, sessionID: requestSessionId, error: errorMessage(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   async function regenerateSessionTitle(session: Session) {
     if (!selectedDeviceId || !session.id || regeneratingSessionIdsRef.current.has(session.id)) return;
     const requestDirectory = session.directory || activeDirectory || projectPathInput.trim();
@@ -284,8 +375,10 @@ export function useSessionCommands({
   return {
     abortSelectedSession,
     changeSessionModel,
+    cloneSession,
     compactSelectedSession,
     createSession,
+    forkSession,
     piModelChangePending: piModelChangesRef.current.has(selectedIdentity),
     regenerateSessionTitle,
     regeneratingSessionIds,

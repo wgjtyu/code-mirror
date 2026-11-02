@@ -1105,6 +1105,11 @@ func TestPiApprovalCommandsAreStrictlyScoped(t *testing.T) {
 	}
 
 	for name, command := range map[string]PiAgentCommand{
+		"fork missing message":     {Operation: PiOpSessionFork, Cwd: "/work/project", NativeID: "native_1"},
+		"fork bad message":         {Operation: PiOpSessionFork, Cwd: "/work/project", NativeID: "native_1", MessageID: "bad message"},
+		"fork prompt":              {Operation: PiOpSessionFork, Cwd: "/work/project", NativeID: "native_1", MessageID: "pim_1", Prompt: "hidden"},
+		"clone message":            {Operation: PiOpSessionClone, Cwd: "/work/project", NativeID: "native_1", MessageID: "pim_1"},
+		"clone missing native":     {Operation: PiOpSessionClone, Cwd: "/work/project"},
 		"list missing cwd":         {Operation: PiOpApprovalList, NativeID: "native_1"},
 		"clear missing native":     {Operation: PiOpApprovalClear, Cwd: "/work/project"},
 		"respond missing id":       {Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1", Decision: PiApprovalDecisionOnce},
@@ -1129,6 +1134,8 @@ func TestPiApprovalCommandsAreStrictlyScoped(t *testing.T) {
 		{Operation: PiOpSessionGet, Cwd: "/work/project", NativeID: "native_1"},
 		{Operation: PiOpSessionClose, Cwd: "/work/project", NativeID: "native_1"},
 		{Operation: PiOpSessionDelete, Cwd: "/work/project", NativeID: "native_1"},
+		{Operation: PiOpSessionFork, Cwd: "/work/project", NativeID: "native_1", MessageID: "pim_1"},
+		{Operation: PiOpSessionClone, Cwd: "/work/project", NativeID: "native_1"},
 		{Operation: PiOpChatHistory, Cwd: "/work/project", NativeID: "native_1"},
 		{Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1", Prompt: "hello"},
 		{Operation: PiOpChatCancel, Cwd: "/work/project", NativeID: "native_1"},
@@ -1177,5 +1184,30 @@ func TestValidPiSessionID(t *testing.T) {
 		if ValidPiSessionID(id) {
 			t.Errorf("ValidPiSessionID(%q) = true, want false", id)
 		}
+	}
+}
+
+func TestPiSessionForkResultValidation(t *testing.T) {
+	session := PiSession{
+		NativeID: "forked_1", Cwd: "/work/project", Title: "Fork", MessageCount: 2,
+		CreatedAt: "2026-01-01T00:00:00Z", ModifiedAt: "2026-01-01T00:00:00Z",
+		Persisted: true, Active: true,
+	}
+	valid := PiSessionForkResult{Session: session, Text: "retry this"}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid fork result rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(*PiSessionForkResult){
+		"invalid session": func(result *PiSessionForkResult) { result.Session.NativeID = "" },
+		"nul text":        func(result *PiSessionForkResult) { result.Text = "bad\x00text" },
+		"oversized text":  func(result *PiSessionForkResult) { result.Text = strings.Repeat("x", MaxPiPromptBytes+1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := valid
+			mutate(&result)
+			if err := result.Validate(); err == nil {
+				t.Fatal("invalid fork result accepted")
+			}
+		})
 	}
 }

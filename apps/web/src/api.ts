@@ -1020,6 +1020,8 @@ export type PiCodingAgentOperation =
   | 'session.create'
   | 'session.get'
   | 'session.close'
+  | 'session.fork'
+  | 'session.clone'
   | 'session.name.regenerate'
   | 'chat.history'
   | 'chat.prompt'
@@ -1117,6 +1119,8 @@ export type PiCodingAgentRequest =
   | { operation: 'session.create'; projectId: string; title?: string }
   | { operation: 'session.get'; sessionId: string }
   | { operation: 'session.close'; sessionId: string }
+  | { operation: 'session.fork'; sessionId: string; messageId: string }
+  | { operation: 'session.clone'; sessionId: string }
   | { operation: 'session.name.regenerate'; sessionId: string }
   | { operation: 'chat.history'; sessionId: string; afterMessageId?: string }
   | { operation: 'chat.prompt'; sessionId: string; prompt: string }
@@ -1248,6 +1252,35 @@ export async function closePiSession(
     { operation: 'session.close', sessionId },
     options,
   );
+}
+
+export async function forkPiSession(
+  deviceId: string,
+  sessionId: string,
+  messageId: string,
+  options: RequestSignalOptions = {},
+): Promise<{ session: PiSession; text: string }> {
+  const data = await piCodingAgentSend<{ session: PiSession; text: string }>(
+    deviceId,
+    { operation: 'session.fork', sessionId, messageId },
+    options,
+  );
+  useWebStore.getState().rememberPiRouting(deviceId, [data.session]);
+  return data;
+}
+
+export async function clonePiSession(
+  deviceId: string,
+  sessionId: string,
+  options: RequestSignalOptions = {},
+): Promise<PiSession> {
+  const data = await piCodingAgentSend<{ session: PiSession }>(
+    deviceId,
+    { operation: 'session.clone', sessionId },
+    options,
+  );
+  useWebStore.getState().rememberPiRouting(deviceId, [data.session]);
+  return data.session;
 }
 
 export async function regeneratePiSessionName(
@@ -1451,6 +1484,8 @@ export function isValidPiOperation(value: unknown): value is PiCodingAgentOperat
     value === 'session.create' ||
     value === 'session.get' ||
     value === 'session.close' ||
+    value === 'session.fork' ||
+    value === 'session.clone' ||
     value === 'session.name.regenerate' ||
     value === 'chat.history' ||
     value === 'chat.prompt' ||

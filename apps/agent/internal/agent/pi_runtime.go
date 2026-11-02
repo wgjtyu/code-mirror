@@ -2734,7 +2734,7 @@ func validateCodingAgentEnvelopeScope(request protocol.Envelope, cmd protocol.Pi
 		if request.ProjectPath != "" || request.ProjectID != "" {
 			return fmt.Errorf("project.list must not carry project path/ID")
 		}
-	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionDelete, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear, protocol.PiOpApprovalHistory:
+	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionDelete, protocol.PiOpSessionFork, protocol.PiOpSessionClone, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear, protocol.PiOpApprovalHistory:
 		if request.ProjectID == "" {
 			return fmt.Errorf("%s requires projectId", cmd.Operation)
 		}
@@ -2762,8 +2762,10 @@ func (r *PiRuntime) buildSidecarParams(cmd protocol.PiAgentCommand) (json.RawMes
 			params["title"] = cmd.Title
 		}
 		return json.Marshal(params)
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionDelete, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionDelete, protocol.PiOpSessionClone, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList:
 		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID})
+	case protocol.PiOpSessionFork:
+		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID, "messageId": cmd.MessageID})
 	case protocol.PiOpChatHistory:
 		params := map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID}
 		if cmd.AfterMessageID != "" {
@@ -2802,6 +2804,14 @@ func (r *PiRuntime) validateAndBuildEnvelope(id string, requestProjectPath strin
 	if frame.Status == http.StatusConflict && !frame.Ok && cmd.Operation == protocol.PiOpChatCompact {
 		if code, ok := allowlistedCompactError(frame.Body); ok {
 			resp.Status = http.StatusConflict
+			resp.OK = false
+			resp.Error = code
+			return resp, nil
+		}
+	}
+	if !frame.Ok && (cmd.Operation == protocol.PiOpSessionFork || cmd.Operation == protocol.PiOpSessionClone) {
+		if code, ok := allowlistedSessionBranchError(frame.Body); ok {
+			resp.Status = frame.Status
 			resp.OK = false
 			resp.Error = code
 			return resp, nil
@@ -2905,6 +2915,48 @@ func (r *PiRuntime) validateSidecarResponse(operation string, requestProjectPath
 			if !r.workspaceScopeOK(s.Cwd) {
 				return fmt.Errorf("session cwd not under roots")
 			}
+		}
+		return nil
+	case protocol.PiOpSessionFork:
+		if err := expectSingleKey(raw, "session", "text"); err != nil {
+			return err
+		}
+		var result protocol.PiSessionForkResult
+		if err := decodeJSONExact(&result, body); err != nil {
+			return err
+		}
+		if err := result.Validate(); err != nil {
+			return err
+		}
+		if expectedCwd != "" && result.Session.Cwd != expectedCwd {
+			return fmt.Errorf("fork session cwd %q does not match expected %q", result.Session.Cwd, expectedCwd)
+		}
+		if expectedNative != "" && result.Session.NativeID == expectedNative {
+			return fmt.Errorf("fork returned source nativeId %q", result.Session.NativeID)
+		}
+		if !r.workspaceScopeOK(result.Session.Cwd) {
+			return fmt.Errorf("fork session cwd not under roots")
+		}
+		return nil
+	case protocol.PiOpSessionClone:
+		if err := expectSingleKey(raw, "session"); err != nil {
+			return err
+		}
+		var s protocol.PiSession
+		if err := decodeJSONExact(&s, raw["session"]); err != nil {
+			return err
+		}
+		if err := s.Validate(); err != nil {
+			return err
+		}
+		if expectedCwd != "" && s.Cwd != expectedCwd {
+			return fmt.Errorf("clone session cwd %q does not match expected %q", s.Cwd, expectedCwd)
+		}
+		if expectedNative != "" && s.NativeID == expectedNative {
+			return fmt.Errorf("clone returned source nativeId %q", s.NativeID)
+		}
+		if !r.workspaceScopeOK(s.Cwd) {
+			return fmt.Errorf("clone session cwd not under roots")
 		}
 		return nil
 	case protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionNameRegenerate:
@@ -3062,6 +3114,26 @@ func allowlistedCompactError(body json.RawMessage) (string, bool) {
 		return "", false
 	}
 	return code, code == "session_busy" || code == "nothing_to_compact" || code == "compaction_canceled"
+}
+
+func allowlistedSessionBranchError(body json.RawMessage) (string, bool) {
+	if hasDuplicateJSONKeys(body) {
+		return "", false
+	}
+	var raw map[string]json.RawMessage
+	if err := decodeJSONExact(&raw, body); err != nil || len(raw) != 1 {
+		return "", false
+	}
+	var code string
+	if err := decodeJSONExact(&code, raw["error"]); err != nil {
+		return "", false
+	}
+	switch code {
+	case "session_busy", "session_not_persisted", "session_empty", "fork_message_not_found", "branch_failed":
+		return code, true
+	default:
+		return "", false
+	}
 }
 
 // workspaceScopeOK reports whether candidate is contained in the pinned,

@@ -1,7 +1,7 @@
 import { RefObject, useState } from "react";
 import { Link } from "react-router";
 import { ActionIcon, Badge, Box, Button, Card, Group, Popover, Progress, Stack, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
-import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconPlugConnected, IconPlugConnectedX, IconProgress, IconRefresh, IconPlayerStopFilled, IconTrash } from "@tabler/icons-react";
+import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconCopyPlus, IconPlugConnected, IconPlugConnectedX, IconProgress, IconRefresh, IconPlayerStopFilled, IconTrash } from "@tabler/icons-react";
 import { MessageBundle, ModelInfo, PiThinkingLevel, Session } from "./api";
 import { Composer } from "./Composer";
 import { MessageBlockSegment, MessageList } from "./MessageList";
@@ -17,7 +17,9 @@ import { formatLocalTime } from "./timeUtils";
 export function ChatPanel({
   busy,
   canPrintMessage,
+  clonePending = false,
   approvalHistory = [],
+  branchPending = false,
   contextCompactDisabled,
   contextCompactDisabledReason,
   contextCompactPending,
@@ -39,7 +41,9 @@ export function ChatPanel({
   modelPickerInspectable = false,
   modelSelectDisabled,
   olderMessagesLoading,
+  onCloneSession,
   onCompactContext,
+  onForkMessage,
   onModelPickerOpen,
   onLoadOlderMessages,
   onModelChange,
@@ -69,6 +73,7 @@ export function ChatPanel({
 }: {
   busy: boolean;
   canPrintMessage: (message: MessageBundle) => boolean;
+  clonePending?: boolean;
   approvalHistory?: InboxHistoryItem[];
   contextCompactDisabled: boolean;
   contextCompactDisabledReason?: string;
@@ -92,7 +97,10 @@ export function ChatPanel({
   modelPickerInspectable?: boolean;
   modelSelectDisabled: boolean;
   olderMessagesLoading: boolean;
+  onCloneSession?: () => void;
   onCompactContext: () => void;
+  onForkMessage?: (messageId: string) => void;
+  branchPending?: boolean;
   onModelPickerOpen?: () => void;
   onLoadOlderMessages: () => void;
   onModelChange: (modelKey: string | null, thinkingLevel?: PiThinkingLevel) => void;
@@ -238,6 +246,26 @@ export function ChatPanel({
                 sessionId={selectedSession.id}
               />
             )}
+            {onCloneSession && selectedSession?.id && selectedSession.messageCount !== 0 && (
+              <Tooltip
+                label={clonePending ? "Cloning session…" : "Clone session"}
+                openDelay={300}
+                withArrow
+              >
+                <ActionIcon
+                  size="sm"
+                  variant="subtle"
+                  color="gray"
+                  className="session-clone-action"
+                  aria-label={`Clone session ${selectedSession.title || selectedSession.id}`}
+                  disabled={clonePending || branchPending || stopSessionDisabled}
+                  loading={clonePending}
+                  onClick={onCloneSession}
+                >
+                  <IconCopyPlus size={15} stroke={2} />
+                </ActionIcon>
+              </Tooltip>
+            )}
             {onDeleteSession && selectedSession?.id && !stopSessionDisabled && (
               <Tooltip
                 label={
@@ -275,11 +303,13 @@ export function ChatPanel({
       <MessageList
         autoLoadOlderDisabled={Boolean(messagesRefreshing)}
         canPrintMessage={canPrintMessage}
+        branchPending={branchPending}
         loading={messagesLoading}
         messages={safeMessages}
         historyNotice={piTextOnly ? "Pi history snapshot. Earlier messages and some tool details may not be available." : undefined}
         hasOlderMessages={hasOlderMessages}
         olderMessagesLoading={olderMessagesLoading}
+        onForkMessage={onForkMessage}
         onLoadOlderMessages={onLoadOlderMessages}
         onPrintMessage={onPrintMessage}
         onScrollToBottom={onScrollMessagesToEnd}

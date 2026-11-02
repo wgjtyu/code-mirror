@@ -1,7 +1,7 @@
 import type { ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActionIcon, Badge, Card, Group, Loader, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
-import { IconArrowDown, IconCheck, IconCopy, IconPrinter } from "@tabler/icons-react";
+import { IconArrowDown, IconCheck, IconCopy, IconGitFork, IconPrinter } from "@tabler/icons-react";
 import type { MessageBundle } from "./api";
 import { canonicalPartOrder } from "./messageReducers";
 import { messageTimeValue, printableMessageMarkdown } from "./messageUtils";
@@ -14,12 +14,14 @@ const SCROLL_TO_BOTTOM_THRESHOLD = 160;
 
 function MessageListBase({
   canPrintMessage,
+  branchPending = false,
   loading,
   messages,
     historyNotice,
   hasOlderMessages = false,
   autoLoadOlderDisabled = false,
   olderMessagesLoading = false,
+  onForkMessage,
   onLoadOlderMessages,
   onPrintMessage,
   onScrollToBottom,
@@ -68,8 +70,10 @@ function MessageListBase({
             {historyNotice && !loading && safeMessages.length > 0 && <Text size="xs" c="dimmed" mb="sm">{historyNotice}</Text>}
         <MessageFeed
           canPrintMessage={canPrintMessage}
+          branchPending={branchPending}
           loading={loading}
           messages={safeMessages}
+          onForkMessage={onForkMessage}
           onPrintMessage={onPrintMessage}
           renderBlocks={renderBlocks}
           renderContextKey={renderContextKey}
@@ -99,12 +103,14 @@ function MessageListBase({
 
 export type MessageListProps = {
   canPrintMessage?: (message: MessageBundle) => boolean;
+  branchPending?: boolean;
   loading: boolean;
   messages: MessageBundle[];
     historyNotice?: string;
   hasOlderMessages?: boolean;
   autoLoadOlderDisabled?: boolean;
   olderMessagesLoading?: boolean;
+  onForkMessage?: (messageId: string) => void;
   onLoadOlderMessages?: () => void;
   onPrintMessage?: (message: MessageBundle, contentHTML: string) => void;
   onScrollToBottom?: () => void;
@@ -125,7 +131,8 @@ export type MessageListProps = {
  * whenever their own message or render context key changes.
  */
 export const MessageList = memo(MessageListBase, (previous, next) => (
-  previous.loading === next.loading
+  previous.branchPending === next.branchPending
+  && previous.loading === next.loading
   && previous.messages === next.messages
   && previous.historyNotice === next.historyNotice
   && previous.hasOlderMessages === next.hasOlderMessages
@@ -134,6 +141,7 @@ export const MessageList = memo(MessageListBase, (previous, next) => (
   && previous.viewportRef === next.viewportRef
   && previous.renderContextKey === next.renderContextKey
   && previous.canPrintMessage === next.canPrintMessage
+  && previous.onForkMessage === next.onForkMessage
   && previous.onPrintMessage === next.onPrintMessage
 ));
 
@@ -142,9 +150,11 @@ export function MessageFeed({
   className,
   emptyDescription,
   emptyTitle,
+  branchPending = false,
   loading,
   loadingLabel,
   messages,
+  onForkMessage,
   onPrintMessage,
   renderBlocks,
   renderContextKey = "",
@@ -173,7 +183,9 @@ export function MessageFeed({
         <MessageGroupCard
           key={group.id}
           canPrintMessage={canPrintMessage}
+          branchPending={branchPending}
           group={group}
+          onForkMessage={onForkMessage}
           onPrintMessage={onPrintMessage}
           renderBlocks={renderBlocks}
           renderContextKey={renderContextKey}
@@ -188,9 +200,11 @@ export type MessageFeedProps = {
   className?: string;
   emptyDescription?: string;
   emptyTitle?: string;
+  branchPending?: boolean;
   loading: boolean;
   loadingLabel?: string;
   messages: MessageBundle[];
+  onForkMessage?: (messageId: string) => void;
   onPrintMessage?: (message: MessageBundle, contentHTML: string) => void;
   renderBlocks: (messages: MessageBundle[]) => MessageBlockSegment[];
   renderContextKey?: string;
@@ -198,7 +212,9 @@ export type MessageFeedProps = {
 
 type MessageGroupCardProps = {
   canPrintMessage?: (message: MessageBundle) => boolean;
+  branchPending?: boolean;
   group: MessageGroup;
+  onForkMessage?: (messageId: string) => void;
   onPrintMessage?: (message: MessageBundle, contentHTML: string) => void;
   renderBlocks: (messages: MessageBundle[]) => MessageBlockSegment[];
   renderContextKey: string;
@@ -206,7 +222,9 @@ type MessageGroupCardProps = {
 
 function MessageGroupCardBase({
   canPrintMessage,
+  branchPending = false,
   group,
+  onForkMessage,
   onPrintMessage,
   renderBlocks,
 }: MessageGroupCardProps) {
@@ -225,6 +243,8 @@ function MessageGroupCardBase({
   const timestamp = formatMessageTimestamp(lastMessage.info.time);
   const markdown = printableMessageMarkdown(lastMessage);
   const canPrint = Boolean(onPrintMessage && (!canPrintMessage || canPrintMessage(lastMessage)));
+  // 只有用户消息可以作为 fork 起点；消息 id 就是公开聊天 id。
+  const canFork = group.role === "user" && Boolean(onForkMessage) && Boolean(lastMessage.info.id);
   return (
     <Card className={`message-card role-${group.role || "message"}`} data-message-id={lastMessage.info.id} withBorder>
       <Group justify="space-between" align="center" mb="xs">
@@ -238,8 +258,23 @@ function MessageGroupCardBase({
           </Stack>
         ))}
       </Stack>
-      {(markdown || canPrint) && (
+      {(markdown || canPrint || canFork) && (
         <Group justify="flex-end" gap="xs" mt="xs">
+          {canFork && (
+            <Tooltip label={branchPending ? "Branching session…" : "Fork from this message"} openDelay={400} withArrow>
+              <ActionIcon
+                aria-label="Fork session from this message"
+                className="message-fork-button"
+                disabled={branchPending}
+                size="sm"
+                variant="subtle"
+                color="gray"
+                onClick={() => onForkMessage?.(lastMessage.info.id)}
+              >
+                <IconGitFork size={15} stroke={1.8} />
+              </ActionIcon>
+            </Tooltip>
+          )}
           {markdown && (
             <Tooltip label={copied ? "Copied" : "Copy markdown"} openDelay={400} withArrow>
               <ActionIcon
@@ -291,6 +326,7 @@ const MessageGroupCard = memo(MessageGroupCardBase, (previous, next) => (
   previous.group === next.group
   && previous.renderContextKey === next.renderContextKey
   && previous.canPrintMessage === next.canPrintMessage
+  && previous.onForkMessage === next.onForkMessage
   && previous.onPrintMessage === next.onPrintMessage
 ));
 

@@ -41,6 +41,8 @@ type UseConsoleLayoutPropsOptions = {
   changeSessionModel: (modelKey: string | null, thinkingLevel?: PiThinkingLevel) => void;
   compactSelectedSession: () => Promise<void> | void;
   createSession: () => Promise<void> | void;
+  cloneSession: () => Promise<void> | void;
+  forkSession: (messageId: string) => Promise<void> | void;
   piModelChangePending: boolean;
   regenerateSessionTitle: (session: Session) => Promise<void> | void;
   regeneratingSessionIds: Set<string>;
@@ -150,6 +152,8 @@ export function buildConsoleLayoutProps({
   changeSessionModel,
   compactSelectedSession,
   createSession,
+  cloneSession,
+  forkSession,
   piModelChangePending,
   regenerateSessionTitle,
   regeneratingSessionIds,
@@ -294,6 +298,12 @@ export function buildConsoleLayoutProps({
     ? lastMessage.info.id
     : "";
 
+  // fork/clone 会在项目下创建新会话。只读、忙或正在执行其他动作时不展示入口。
+  const branchActionAllowed =
+    !selectedSessionViewOnly &&
+    (busyAction === null || busyAction === "forkSession" || busyAction === "cloneSession") &&
+    (sessionStatus === "idle" || sessionStatus === "unknown");
+
   return {
     isMobileConsole,
     mobileDeviceListProps,
@@ -355,6 +365,7 @@ export function buildConsoleLayoutProps({
     recentDeviceSessionsProps: { deviceId: selectedDeviceId, sessionResources, projectResources, eventState, onVisibleSessionKeysChange: handleVisibleSessionKeysChange },
     chatPanelProps: {
       busy: busyAction === "sendPrompt",
+      clonePending: busyAction === "cloneSession",
       approvalHistory: inboxHistory,
       contextUsage: selectedContextUsage,
       contextCompactDisabled:
@@ -371,7 +382,10 @@ export function buildConsoleLayoutProps({
               ? "Another action is in progress."
               : "",
       contextCompactPending: busyAction === "compactSession",
+      onCloneSession: branchActionAllowed ? () => void cloneSession() : undefined,
       onCompactContext: () => void compactSelectedSession(),
+      onForkMessage: branchActionAllowed ? (messageId: string) => void forkSession(messageId) : undefined,
+      branchPending: busyAction === "forkSession" || busyAction === "cloneSession",
       piContextWindow: selectedPiContextWindow,
       deviceId: selectedDeviceId,
       disabled:
@@ -379,6 +393,8 @@ export function buildConsoleLayoutProps({
         selectedSessionViewOnly ||
         piModelChangePending ||
         busyAction === "compactSession" ||
+        busyAction === "forkSession" ||
+        busyAction === "cloneSession" ||
         !prompt.trim(),
       eventState,
       handlePromptKeyDown,

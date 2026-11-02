@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { MAX_MODELS, PiBridge, SidecarSessionCatalog, activeKey, ToolBroker, createBrokerBackedTools, createChatModelsFileWatcher, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, discoverUserExtensionPaths, normalizeTextMessages, sanitizeModels, selectChatDeltaBase, staticChatModelsPath } from '../dist/main.js'
+import { MAX_MODELS, PiBridge, SidecarSessionCatalog, activeKey, ToolBroker, createBrokerBackedTools, createChatModelsFileWatcher, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, discoverUserExtensionPaths, forkEntryIDForMessage, normalizeTextMessages, publicMessageID, sanitizeModels, selectChatDeltaBase, staticChatModelsPath } from '../dist/main.js'
 
 test('user extension discovery accepts Pi layouts and ignores unrelated entries', () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-extension-discovery-'))
@@ -53,6 +53,27 @@ test('chat history keeps a message id stable while its content grows', () => {
   // 流式消息在每次更新时内容都会变；id 必须只由位置和身份决定。
   assert.equal(before[0].id, after[0].id)
   assert.notEqual(before[0].text, after[0].text)
+})
+
+test('fork entry lookup follows the compacted context order', () => {
+  const manager = {
+    buildContextEntries: () => [
+      { id: 'compact_1', parentId: null, type: 'compaction', summary: 'earlier context' },
+      { id: 'user_1', parentId: 'compact_1', type: 'message', message: { role: 'user', content: 'after compact', timestamp: 1000 } },
+      { id: 'custom_1', parentId: 'user_1', type: 'custom_message' },
+      { id: 'user_2', parentId: 'custom_1', type: 'message', message: { role: 'user', content: 'last question', timestamp: 3000 } },
+    ],
+  }
+  const messages = [
+    { role: 'compactionSummary', summary: 'earlier context', timestamp: 500 },
+    { role: 'user', content: 'after compact', timestamp: 1000 },
+    { role: 'user', content: 'extension note', timestamp: 2000 },
+    { role: 'user', content: 'last question', timestamp: 3000 },
+  ]
+  assert.equal(forkEntryIDForMessage(manager as never, messages, publicMessageID(1, 'user', 1000)), 'user_1')
+  assert.equal(forkEntryIDForMessage(manager as never, messages, publicMessageID(3, 'user', 3000)), 'user_2')
+  // 自定义消息不产生可 fork 的 message entry。
+  assert.equal(forkEntryIDForMessage(manager as never, messages, publicMessageID(2, 'user', 2000)), undefined)
 })
 
 test('chat delta base falls back to the newest message still in the window', () => {

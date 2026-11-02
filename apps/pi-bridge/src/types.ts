@@ -28,6 +28,8 @@ export type SidecarOperation =
   | 'session.get'
   | 'session.close'
   | 'session.delete'
+  | 'session.fork'
+  | 'session.clone'
   | 'session.name.regenerate'
   | 'chat.history'
   | 'chat.prompt'
@@ -59,6 +61,13 @@ export interface PiSessionResult {
   modifiedAt: string
   persisted: boolean
   active: boolean
+}
+
+// PiSessionForkResult 返回新分支会话和原用户消息文本。text 由 Web 预填输入框，
+// 不改变源会话。
+export interface PiSessionForkResult {
+  session: PiSessionResult
+  text: string
 }
 
 export interface PiSessionStatusRef {
@@ -195,16 +204,31 @@ export interface PiContextUsageSnapshot {
     contextWindow: number
 }
 
+export interface SessionEntryLike {
+  id: string
+  parentId: string | null
+  type: string
+  summary?: string
+  message?: { role?: string; content?: unknown; timestamp?: number }
+}
+
 export interface SessionManagerInstance {
   list(cwd: string): Promise<SessionInfo[]>
   getSessionId(): string
   getCwd(): string
   getSessionFile?(): string | undefined
+  getSessionDir?(): string
+  getSessionName?(): string | undefined
+  getLeafId?(): string | null
+  getEntry?(id: string): SessionEntryLike | undefined
+  buildContextEntries?(): SessionEntryLike[]
+  createBranchedSession?(leafId: string): string | undefined
+  newSession?(options?: { parentSession?: string }): string | undefined
   appendSessionInfo(name: string): string
 }
 
 export interface SessionManagerStatic {
-  create(cwd: string): SessionManagerInstance
+  create(cwd: string, sessionDir?: string): SessionManagerInstance
   open(path: string, sessionDir?: string, cwdOverride?: string): SessionManagerInstance
   list(cwd: string): Promise<SessionInfo[]>
   listAll(onProgress?: (loaded: number, total: number) => void): Promise<SessionInfo[]>

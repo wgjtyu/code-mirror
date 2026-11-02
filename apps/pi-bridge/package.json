@@ -9,7 +9,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json --noEmit && esbuild src/main.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=dist/main.js",
     "pretest": "pnpm run build",
-    "test": "node --test test/bridge.test.ts test/chat.test.ts test/live_updates.test.ts test/smoke_real_sdk.test.ts test/pi_catalog_real_sdk.test.ts test/catalog.test.ts",
+    "test": "node --test test/bridge.test.ts test/branch.test.ts test/chat.test.ts test/live_updates.test.ts test/smoke_real_sdk.test.ts test/pi_catalog_real_sdk.test.ts test/catalog.test.ts",
     "test:protocol": "node --test test/bridge.test.ts",
     "test:catalog": "node --test test/catalog.test.ts"
   },
