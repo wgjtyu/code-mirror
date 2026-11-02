@@ -154,6 +154,9 @@ export function App() {
   } = useAuth();
   const isMobileConsole = useMediaQuery(
     "(max-width: 48em), (max-height: 500px) and (pointer: coarse)",
+    undefined,
+    // 首帧同步读取媒体查询，避免移动端短暂按桌面布局挂载审批弹窗。
+    { getInitialValueInEffect: false },
   );
   const navigate = useNavigate();
   const [accessResourcesReady, setAccessResourcesReady] = useState(false);

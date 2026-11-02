@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { ActionIcon, AppShell, Box, Button, FloatingIndicator, Group, Menu, Switch, Text, Title, Tooltip } from "@mantine/core";
 import { deviceListDevicesPath, deviceListPath, isDeviceListDevicesSearch, recentSessionsPath, projectListPath, parseRoute } from "./routes";
@@ -98,6 +98,11 @@ export function ConsoleHeader({
   const [openInboxInteraction, setOpenInboxInteraction] = useState<InboxInteraction | null>(null);
   const [openInboxHistory, setOpenInboxHistory] = useState<InboxHistoryItem | null>(null);
   const location = useLocation();
+  useEffect(() => {
+    if (!mobile) return;
+    setOpenInboxInteraction(null);
+    setOpenInboxHistory(null);
+  }, [mobile]);
   const showMobileBack = mobile && mobileBackVisible;
   const headerTitle = mobile ? mobileTitle : "Code Mirror";
   const route = parseRoute(location.pathname);
@@ -115,8 +120,8 @@ export function ConsoleHeader({
     sessionTitles,
     onRespondPiApproval,
     canRespondPiApproval,
-    onOpenInteraction: setOpenInboxInteraction,
-    onOpenHistory: setOpenInboxHistory,
+    onOpenInteraction: mobile ? undefined : setOpenInboxInteraction,
+    onOpenHistory: mobile ? undefined : setOpenInboxHistory,
   };
   const sharedProps = {
     deviceNames,
@@ -283,16 +288,20 @@ export function ConsoleHeader({
           </Group>
         )}
       </Box>
-      <InboxManualApprovalDialog
-        interaction={openInboxInteraction}
-        inboxProps={inboxProps}
-        onClose={() => setOpenInboxInteraction(null)}
-      />
-      <InboxHistoryApprovalDialog
-        entry={openInboxHistory}
-        inboxProps={inboxProps}
-        onClose={() => setOpenInboxHistory(null)}
-      />
+      {!mobile && (
+        <>
+          <InboxManualApprovalDialog
+            interaction={openInboxInteraction}
+            inboxProps={inboxProps}
+            onClose={() => setOpenInboxInteraction(null)}
+          />
+          <InboxHistoryApprovalDialog
+            entry={openInboxHistory}
+            inboxProps={inboxProps}
+            onClose={() => setOpenInboxHistory(null)}
+          />
+        </>
+      )}
     </AppShell.Header>
   );
 }
