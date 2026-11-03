@@ -32,6 +32,10 @@ const MAX_DIRECT_LEASE_MS = 12 * 60 * 60_000;
 export const DIRECT_MAX_STUN_URLS = 8;
 const STUN_PROBE_TIMEOUT_MS = 2_000;
 const STUN_PROBE_CACHE_MS = 5 * 60_000;
+// ICE_REFLEXIVE_GRACE_MS 是收到第一个反射候选后的宽限。实测完整收集在 0.35 s
+// 左右完成，但个别 STUN 服务器偶发无响应会让 gatheringState 长期停在 gathering。
+// 拿到公网映射后再等这一小段就发 offer，不再等 complete（ADR-0147）。
+const ICE_REFLEXIVE_GRACE_MS = 400;
 
 export type DirectEnvelope = {
   id?: string;
@@ -360,6 +364,8 @@ class Transport {
       if (!this.isCurrent(generation)) return;
       await pc.setLocalDescription(offer);
       if (!this.isCurrent(generation)) return;
+      // 收集阶段从这里开始，失败要归到 ice_gather，不能算在 STUN 探测上。
+      failStage = "ice_gather";
       await this.waitICE(pc, controller.signal);
       if (!this.isCurrent(generation)) return;
       stages.iceMs = elapsed();
@@ -805,25 +811,12 @@ class Transport {
   }
 
   private waitICE(pc: RTCPeerConnection, signal: AbortSignal) {
-    return new Promise<void>((resolve, reject) => {
-      if (pc.iceGatheringState === "complete") return resolve();
-      const abort = () => {
+    return waitForICEGathering(pc, signal, {
+      set: (callback, delay) => this.setTimer(callback, delay),
+      clear: (timer) => {
         clearTimeout(timer);
         this.timers.delete(timer);
-        reject(new DirectTransportUnavailableError());
-      };
-      const timer = this.setTimer(() => {
-        signal.removeEventListener("abort", abort);
-        reject(new DirectTransportUnavailableError("ICE gathering timed out"));
-      }, CONNECT_TIMEOUT_MS);
-      signal.addEventListener("abort", abort, { once: true });
-      pc.onicegatheringstatechange = () => {
-        if (pc.iceGatheringState !== "complete") return;
-        clearTimeout(timer);
-        this.timers.delete(timer);
-        signal.removeEventListener("abort", abort);
-        resolve();
-      };
+      },
     });
   }
 
@@ -851,6 +844,77 @@ class Transport {
 }
 
 class DirectConfigUnavailableError extends DirectTransportUnavailableError {}
+
+// ICEGatheringSource 是收集等待需要的最小 PeerConnection 接口。
+export type ICEGatheringSource = Pick<EventTarget, "addEventListener" | "removeEventListener"> & {
+  readonly iceGatheringState: RTCIceGatheringState;
+};
+
+// DirectTimerScheduler 让收集等待可以注入定时器，便于单测。
+export type DirectTimerScheduler = {
+  set: (callback: () => void, delay: number) => ReturnType<typeof setTimeout>;
+  clear: (timer: ReturnType<typeof setTimeout>) => void;
+};
+
+// waitForICEGathering 等到“可以发 offer”为止，不等 gatheringState 变成
+// complete。规则：
+//   1. 已经在 complete 立即返回。
+//   2. 收到第一个 srflx/prflx 后再等 ICE_REFLEXIVE_GRACE_MS 就返回。
+//   3. 两者都没有则等满 CONNECT_TIMEOUT_MS 后报错。
+// 一个无响应的 STUN 服务器会让 complete 长期不到来，实测 60% 的建立尝试死在
+// 这里（ADR-0147）。只收到 host 候选时仍然继续等，因为纯 host 的 offer 跨网
+// 络没有意义。
+export function waitForICEGathering(
+  source: ICEGatheringSource,
+  signal: AbortSignal,
+  timers: DirectTimerScheduler,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (source.iceGatheringState === "complete") {
+      resolve();
+      return;
+    }
+    if (signal.aborted) {
+      reject(new DirectTransportUnavailableError());
+      return;
+    }
+    let settled = false;
+    let reflexive = false;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (deadline) timers.clear(deadline);
+      if (grace) timers.clear(grace);
+      source.removeEventListener("icecandidate", onCandidate);
+      source.removeEventListener("icegatheringstatechange", onStateChange);
+      signal.removeEventListener("abort", onAbort);
+      if (error) reject(error);
+      else resolve();
+    };
+    const onAbort = () => finish(new DirectTransportUnavailableError());
+    const onStateChange = () => {
+      if (source.iceGatheringState === "complete") finish();
+    };
+    const onCandidate = (event: Event) => {
+      const type = (event as RTCPeerConnectionIceEvent).candidate?.type;
+      if (type !== "srflx" && type !== "prflx") return;
+      if (reflexive) return;
+      reflexive = true;
+      // 已拿到公网映射，不再等剩余服务器。
+      if (deadline) {
+        timers.clear(deadline);
+        deadline = undefined;
+      }
+      grace = timers.set(() => finish(), ICE_REFLEXIVE_GRACE_MS);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    source.addEventListener("icecandidate", onCandidate);
+    source.addEventListener("icegatheringstatechange", onStateChange);
+    deadline = timers.set(() => finish(new DirectTransportUnavailableError("ICE gathering timed out")), CONNECT_TIMEOUT_MS);
+  });
+}
 
 // 探测缓存以 URL 列表为键，后台修改列表后旧缓存自然失效。
 const stunProbeCache = new Map<string, { urls: string[]; expiresAt: number }>();
