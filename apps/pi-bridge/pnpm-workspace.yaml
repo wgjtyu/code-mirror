@@ -1,6 +1,7 @@
 # pnpm 12 要求显式声明带构建脚本的依赖，未声明时安装会以 ERR_PNPM_IGNORED_BUILDS 失败。
-# 这两项是 Pi SDK 的传递依赖，其脚本只做版本提示，可以安全跳过。
+# 以下依赖的脚本只做版本提示或二进制校验，可以安全跳过。
 # 显式设为 false 与 scripts/build-pi-bridge.sh 的 --ignore-scripts 行为保持一致。
 allowBuilds:
   '@google/genai': false
+  esbuild: false
   protobufjs: false
