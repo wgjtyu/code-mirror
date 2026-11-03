@@ -289,8 +289,13 @@ export interface ToolRuntimeRef {
   sessionId?: string
 }
 
+export interface BrokerToolResult {
+  output: string
+  note: string
+}
+
 export interface PendingToolRequest {
-  resolve(output: string): void
+  resolve(result: BrokerToolResult): void
   reject(error: Error): void
   removeAbortListener(): void
 }

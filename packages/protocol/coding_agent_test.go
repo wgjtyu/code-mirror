@@ -1097,11 +1097,18 @@ func TestPiApprovalCommandsAreStrictlyScoped(t *testing.T) {
 	for _, decision := range []string{PiApprovalDecisionOnce, PiApprovalDecisionSession, PiApprovalDecisionReject} {
 		command := PiAgentCommand{
 			Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1",
-			ApprovalID: "pia_request_1", Decision: decision,
+			ApprovalID: "pia_request_1", Decision: decision, Note: "Please keep the change limited.",
 		}
 		if err := command.Validate(); err != nil {
 			t.Errorf("valid decision %q rejected: %v", decision, err)
 		}
+	}
+	boundaryNote := PiAgentCommand{
+		Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1",
+		ApprovalID: "pia_request_1", Decision: PiApprovalDecisionOnce, Note: strings.Repeat("n", MaxPiApprovalNoteBytes),
+	}
+	if err := boundaryNote.Validate(); err != nil {
+		t.Fatalf("boundary note rejected: %v", err)
 	}
 
 	for name, command := range map[string]PiAgentCommand{
@@ -1119,6 +1126,9 @@ func TestPiApprovalCommandsAreStrictlyScoped(t *testing.T) {
 		"respond relative cwd":     {Operation: PiOpApprovalRespond, Cwd: "work/project", NativeID: "native_1", ApprovalID: "pia_1", Decision: PiApprovalDecisionOnce},
 		"respond prompt":           {Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1", ApprovalID: "pia_1", Decision: PiApprovalDecisionOnce, Prompt: "hidden"},
 		"respond model":            {Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1", ApprovalID: "pia_1", Decision: PiApprovalDecisionOnce, ProviderID: "local"},
+		"respond note too long":    {Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1", ApprovalID: "pia_1", Decision: PiApprovalDecisionOnce, Note: strings.Repeat("n", MaxPiApprovalNoteBytes+1)},
+		"respond note nul":         {Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1", ApprovalID: "pia_1", Decision: PiApprovalDecisionOnce, Note: "bad\x00note"},
+		"list note":                {Operation: PiOpApprovalList, Cwd: "/work/project", NativeID: "native_1", Note: "hidden"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := command.Validate(); err == nil {
@@ -1146,7 +1156,7 @@ func TestPiApprovalCommandsAreStrictlyScoped(t *testing.T) {
 		if err := command.Validate(); err != nil {
 			t.Fatalf("existing valid %s changed: %v", command.Operation, err)
 		}
-		command.ApprovalID, command.Decision = "pia_1", PiApprovalDecisionOnce
+		command.ApprovalID, command.Decision, command.Note = "pia_1", PiApprovalDecisionOnce, "hidden"
 		if err := command.Validate(); err == nil {
 			t.Errorf("%s accepted approval-only fields", command.Operation)
 		}

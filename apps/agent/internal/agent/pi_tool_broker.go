@@ -70,13 +70,19 @@ type piToolSessionScope struct {
 	info     os.FileInfo
 }
 
+// piApprovalAnswer 是用户审批结果。附言只用于本次工具结果，不进入授权范围。
+type piApprovalAnswer struct {
+	decision string
+	note     string
+}
+
 type piPendingApproval struct {
 	approval     protocol.PiApproval
 	cwd          string
 	toolID       string
 	scope        string
 	workspaceID  string
-	decision     chan string
+	decision     chan piApprovalAnswer
 	responseDone chan struct{}
 }
 
@@ -326,13 +332,13 @@ func (r *PiRuntime) handleToolRequest(req piToolRequest, pgen piGen) {
 	}
 	if len(r.toolRequests) >= piMaxActiveToolRequests {
 		r.mu.Unlock()
-		go r.writeToolResult(pgen.gen, req.ID, "", "tool_broker_busy")
+		go r.writeToolResult(pgen.gen, req.ID, "", "", "tool_broker_busy")
 		return
 	}
 	_, ok := r.sessionScopes[newPiApprovalSessionKey(req.SessionID, req.CWD)]
 	if !ok {
 		r.mu.Unlock()
-		go r.writeToolResult(pgen.gen, req.ID, "", "tool_broker_unavailable")
+		go r.writeToolResult(pgen.gen, req.ID, "", "", "tool_broker_unavailable")
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -352,9 +358,10 @@ func (r *PiRuntime) handleToolCancel(id string, gen int64) {
 
 func (r *PiRuntime) runToolRequest(ctx context.Context, req piToolRequest, gen int64) {
 	started := time.Now()
-	output, code, detail := r.authorizeAndExecuteTool(ctx, req)
+	note := ""
+	output, code, detail := r.authorizeAndExecuteTool(ctx, req, &note)
 	if ctx.Err() != nil {
-		output, code, detail = "", "tool_canceled", ctx.Err().Error()
+		output, note, code, detail = "", "", "tool_canceled", ctx.Err().Error()
 	}
 	r.emitSensitiveToolDiagnostic(req, output, code, detail, started)
 	r.mu.Lock()
@@ -367,11 +374,11 @@ func (r *PiRuntime) runToolRequest(ctx context.Context, req piToolRequest, gen i
 	current := r.procGen == gen && r.state == PiStateReady
 	r.mu.Unlock()
 	if current {
-		r.writeToolResult(gen, req.ID, output, code)
+		r.writeToolResult(gen, req.ID, output, note, code)
 	}
 }
 
-func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolRequest) (output, code, detail string) {
+func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolRequest, note *string) (output, code, detail string) {
 	r.mu.Lock()
 	scope, ok := r.sessionScopes[newPiApprovalSessionKey(req.SessionID, req.CWD)]
 	stable := ok && r.toolSessionStableLocked(scope)
@@ -462,16 +469,20 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 			}
 		}
 		if !allowed {
-			decision, waitErr := r.waitForToolApproval(ctx, req, scope.identity, approvalScope, target.target, reviewerFeedback)
+			answer, waitErr := r.waitForToolApproval(ctx, req, scope.identity, approvalScope, target.target, reviewerFeedback)
 			if waitErr != nil {
 				if errors.Is(waitErr, context.Canceled) {
 					return "", "tool_canceled", waitErr.Error()
 				}
 				return "", "tool_broker_busy", waitErr.Error()
 			}
-			if decision == protocol.PiApprovalDecisionReject {
+			if answer.decision == protocol.PiApprovalDecisionReject {
+				// 拒绝附言通过独立的 note 字段返回。bridge 会把它附加到固定错误码
+				// 之后，模型因此能看到用户拒绝的原因。
+				*note = answer.note
 				return "", "approval_rejected", "approval was rejected"
 			}
+			*note = answer.note
 		}
 	}
 	if ctx.Err() != nil {
@@ -822,11 +833,11 @@ func piApprovalAuditStatus(code string) string {
 	}
 }
 
-func (r *PiRuntime) waitForToolApproval(ctx context.Context, req piToolRequest, workspaceID, scope, target, reviewerFeedback string) (string, error) {
+func (r *PiRuntime) waitForToolApproval(ctx context.Context, req piToolRequest, workspaceID, scope, target, reviewerFeedback string) (piApprovalAnswer, error) {
 	now := time.Now().UTC()
 	id, err := randomPiID(protocol.PiApprovalIDPrefix)
 	if err != nil {
-		return "", err
+		return piApprovalAnswer{}, err
 	}
 	approval := protocol.PiApproval{ID: id, SessionID: req.SessionID, Tool: req.Tool, ReviewerFeedback: reviewerFeedback, CreatedAt: now.Format(time.RFC3339Nano)}
 	if req.Tool == protocol.PiApprovalToolBash {
@@ -835,13 +846,13 @@ func (r *PiRuntime) waitForToolApproval(ctx context.Context, req piToolRequest, 
 		approval.Path = target
 	}
 	if err := approval.Validate(); err != nil {
-		return "", err
+		return piApprovalAnswer{}, err
 	}
-	pending := &piPendingApproval{approval: approval, cwd: req.CWD, toolID: req.ID, scope: scope, workspaceID: workspaceID, decision: make(chan string, 1), responseDone: make(chan struct{})}
+	pending := &piPendingApproval{approval: approval, cwd: req.CWD, toolID: req.ID, scope: scope, workspaceID: workspaceID, decision: make(chan piApprovalAnswer, 1), responseDone: make(chan struct{})}
 	r.mu.Lock()
 	if len(r.approvals) >= piMaxActiveToolRequests {
 		r.mu.Unlock()
-		return "", errors.New("too many approvals")
+		return piApprovalAnswer{}, errors.New("too many approvals")
 	}
 	r.approvals[id] = pending
 	r.emitApprovalSnapshotLocked(req.SessionID, req.CWD)
@@ -852,11 +863,11 @@ func (r *PiRuntime) waitForToolApproval(ctx context.Context, req piToolRequest, 
 		r.piNotify.EmitApprovalPending(req.CWD, req.SessionID, id)
 	}
 	select {
-	case decision := <-pending.decision:
-		return decision, nil
+	case answer := <-pending.decision:
+		return answer, nil
 	case <-ctx.Done():
 		r.removePendingApproval(id, pending)
-		return "", context.Canceled
+		return piApprovalAnswer{}, context.Canceled
 	}
 }
 
@@ -928,7 +939,7 @@ func (r *PiRuntime) handleApprovalCommand(request protocol.Envelope, cmd protoco
 		response.Status, response.OK = http.StatusOK, true
 		response.Body, _ = json.Marshal(result)
 	case protocol.PiOpApprovalRespond:
-		status, err := r.respondApproval(cmd.NativeID, cmd.Cwd, cmd.ApprovalID, cmd.Decision)
+		status, err := r.respondApproval(cmd.NativeID, cmd.Cwd, cmd.ApprovalID, cmd.Decision, cmd.Note)
 		response.Status = status
 		response.OK = err == nil
 		if err != nil {
@@ -980,7 +991,10 @@ func (r *PiRuntime) approvalListLocked(sessionID, cwd string) protocol.PiApprova
 	return protocol.PiApprovalListResult{Approvals: approvals, Cursor: protocol.PiApprovalCursor{Epoch: cursor.epoch, Sequence: cursor.sequence}}
 }
 
-func (r *PiRuntime) respondApproval(sessionID, cwd, id, decision string) (int, error) {
+func (r *PiRuntime) respondApproval(sessionID, cwd, id, decision, note string) (int, error) {
+	if err := protocol.ValidatePiApprovalNote(note); err != nil {
+		return http.StatusBadRequest, err
+	}
 	r.mu.Lock()
 	if tombstone, ok := r.approvalDecisions[id]; ok {
 		r.mu.Unlock()
@@ -1021,7 +1035,7 @@ func (r *PiRuntime) respondApproval(sessionID, cwd, id, decision string) (int, e
 	}
 	delete(r.approvals, id)
 	r.addApprovalTombstoneLocked(id, piApprovalDecisionTombstone{sessionID: sessionID, cwd: cwd, decision: decision})
-	pending.decision <- decision
+	pending.decision <- piApprovalAnswer{decision: decision, note: note}
 	close(pending.responseDone)
 	r.emitApprovalSnapshotLocked(sessionID, cwd)
 	r.emitApprovalIndexSnapshotLocked()
@@ -1271,7 +1285,7 @@ func (r *PiRuntime) abortToolRequestsLocked() {
 	clear(r.sessionScopes)
 	for id, pending := range r.approvals {
 		delete(r.approvals, id)
-		pending.decision <- protocol.PiApprovalDecisionReject
+		pending.decision <- piApprovalAnswer{decision: protocol.PiApprovalDecisionReject}
 		close(pending.responseDone)
 		changed[newPiApprovalSessionKey(pending.approval.SessionID, pending.cwd)] = struct{}{}
 	}
@@ -1281,14 +1295,15 @@ func (r *PiRuntime) abortToolRequestsLocked() {
 	r.emitApprovalIndexSnapshotLocked()
 }
 
-func (r *PiRuntime) writeToolResult(gen int64, id, output, code string) {
+func (r *PiRuntime) writeToolResult(gen int64, id, output, note, code string) {
 	result := struct {
 		Type   string `json:"type"`
 		ID     string `json:"id"`
 		OK     bool   `json:"ok"`
 		Output string `json:"output,omitempty"`
+		Note   string `json:"note,omitempty"`
 		Error  string `json:"error,omitempty"`
-	}{Type: "tool_result", ID: id, OK: code == "", Output: output, Error: code}
+	}{Type: "tool_result", ID: id, OK: code == "", Output: output, Note: note, Error: code}
 	data, err := json.Marshal(result)
 	if err != nil {
 		return

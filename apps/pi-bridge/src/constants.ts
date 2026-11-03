@@ -64,6 +64,8 @@ export const MAX_TOOL_CALLS_PER_MESSAGE = 32
 export const MAX_TOOL_INPUT_BYTES = 16 << 10
 
 export const MAX_TOOL_OUTPUT_BYTES = 32 << 10
+// 与 protocol.MaxPiApprovalNoteBytes 保持一致。
+export const MAX_TOOL_NOTE_BYTES = 1024
 
 export const MAX_TOOL_COMMAND_BYTES = 4096
 

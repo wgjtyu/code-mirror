@@ -158,8 +158,14 @@ compatibility data and absolute workspace paths remain local. Session IDs are
 the public native Pi IDs described in ADR-0131. The `read`, `grep`, `find`, and
 `ls` tools are confined to the current workspace. Workspace-contained `write` and `edit` operations execute through
 the Agent broker; external files and every shell command require a Web Inbox
-approval. User extensions from `~/.pi/agent/extensions` are loaded with their
-normal local authority; project extensions, settings/package extension sources,
+approval. An approval decision can carry an optional user note. A note on a
+rejection becomes text after the `approval_rejected` error; a note on an allow
+is returned as a separate tool-result text block after execution. Notes apply
+only to that tool call, are bounded to 1024 bytes, and are excluded from the
+local approval audit. See
+[ADR-0146](ADR/0146.pi-approval-user-note.md). User extensions from
+`~/.pi/agent/extensions` are loaded with their normal local authority; project
+extensions, settings/package extension sources,
 attachments, skills, prompt templates, themes, and unbrokered built-in mutation
 or shell tools remain disabled. Extensions can still perform local actions with
 their own full process authority. Standard Pi context files are loaded for each

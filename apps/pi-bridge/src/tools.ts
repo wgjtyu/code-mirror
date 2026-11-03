@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { BROKER_TOOL_NAMES, CHAT_TOOL_NAMES, DEFAULT_BASH_TIMEOUT_SECONDS, MAX_PENDING_TOOL_REQUESTS, MAX_TOOL_CONTENT_BYTES, MAX_TOOL_FILE_BYTES, MAX_TOOL_OUTPUT_BYTES, MILLISECONDS_PER_SECOND, MIN_BASH_TIMEOUT_SECONDS, READ_ONLY_TOOL_NAMES, SAFE_BROKER_RESULT_ERROR_CODES } from './constants.js'
+import { BROKER_TOOL_NAMES, CHAT_TOOL_NAMES, DEFAULT_BASH_TIMEOUT_SECONDS, MAX_PENDING_TOOL_REQUESTS, MAX_TOOL_CONTENT_BYTES, MAX_TOOL_FILE_BYTES, MAX_TOOL_NOTE_BYTES, MAX_TOOL_OUTPUT_BYTES, MILLISECONDS_PER_SECOND, MIN_BASH_TIMEOUT_SECONDS, READ_ONLY_TOOL_NAMES, SAFE_BROKER_RESULT_ERROR_CODES } from './constants.js'
 import { asRecord, hasExactKeys, hasOnlyKeys } from './util.js'
 import { writeFrame } from './frame-writer.js'
-import type { BrokerToolInput, BrokerToolName, FixedToolErrorCode, PendingToolRequest, ReadOnlyToolLike, SdkModule, ToolCancelFrame, ToolRequestFrame, ToolRuntimeRef } from './types.js'
+import type { BrokerToolInput, BrokerToolName, BrokerToolResult, FixedToolErrorCode, PendingToolRequest, ReadOnlyToolLike, SdkModule, ToolCancelFrame, ToolRequestFrame, ToolRuntimeRef } from './types.js'
 
 export function fixedToolError(code: FixedToolErrorCode, output = ''): Error {
   // 失败结果可以携带已脱敏的工具输出。模型必须同时看到错误码和输出，
@@ -23,7 +23,7 @@ export class ToolBroker {
     return this.pending.size
   }
 
-  request(tool: BrokerToolName, rawInput: Record<string, unknown>, runtime: ToolRuntimeRef, cwd: string, signal?: AbortSignal): Promise<string> {
+  request(tool: BrokerToolName, rawInput: Record<string, unknown>, runtime: ToolRuntimeRef, cwd: string, signal?: AbortSignal): Promise<BrokerToolResult> {
     const input = validateBrokerToolInput(tool, rawInput)
     const sessionId = runtime.sessionId
     if (!sessionId || sessionId.includes('\x00') || Buffer.byteLength(sessionId, 'utf8') > 256) throw fixedToolError('tool_broker_unavailable')
@@ -36,7 +36,7 @@ export class ToolBroker {
       id = `pitr_${randomBytes(24).toString('base64url')}`
     } while (this.pending.has(id))
 
-    return new Promise<string>((resolve, reject) => {
+    return new Promise<BrokerToolResult>((resolve, reject) => {
       let abortListener: (() => void) | undefined
       const removeAbortListener = () => {
         if (abortListener) signal?.removeEventListener('abort', abortListener)
@@ -78,19 +78,21 @@ export class ToolBroker {
     const pending = id ? this.pending.get(id) : undefined
     // 失败帧也允许 output：Agent 会返回失败前的部分输出与退出状态。
     const expectedKeys = record?.ok === true
-      ? ['type', 'id', 'ok', ...(record?.output === undefined ? [] : ['output'])]
-      : ['type', 'id', 'ok', ...(record?.error === undefined ? [] : ['error']), ...(record?.output === undefined ? [] : ['output'])]
+      ? ['type', 'id', 'ok', ...(record?.output === undefined ? [] : ['output']), ...(record?.note === undefined ? [] : ['note'])]
+      : ['type', 'id', 'ok', ...(record?.error === undefined ? [] : ['error']), ...(record?.output === undefined ? [] : ['output']), ...(record?.note === undefined ? [] : ['note'])]
     if (!record || !hasExactKeys(record, expectedKeys)) {
       if (pending) this.rejectMalformed(id, pending)
       return 'malformed'
     }
     const validID = /^pitr_[A-Za-z0-9_-]+$/.test(id) && Buffer.byteLength(id, 'utf8') <= 128
     const validOutput = record.output === undefined || (typeof record.output === 'string' && !record.output.includes('\x00') && Buffer.byteLength(record.output, 'utf8') <= MAX_TOOL_OUTPUT_BYTES)
+    const validNote = record.note === undefined || (typeof record.note === 'string' && !record.note.includes('\x00') && Buffer.byteLength(record.note, 'utf8') <= MAX_TOOL_NOTE_BYTES)
     const validError = record.error === undefined || (typeof record.error === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(record.error))
     const validShape = record.type === 'tool_result'
       && validID
       && typeof record.ok === 'boolean'
       && validOutput
+      && validNote
       && validError
       && (record.ok ? record.error === undefined : true)
     if (!validShape) {
@@ -100,11 +102,12 @@ export class ToolBroker {
     if (!pending) return 'unknown'
     this.pending.delete(id)
     pending.removeAbortListener()
-    if (record.ok) pending.resolve((record.output as string | undefined) ?? '')
+    const note = typeof record.note === 'string' ? record.note : ''
+    if (record.ok) pending.resolve({ output: (record.output as string | undefined) ?? '', note })
     else {
         const code = typeof record.error === 'string' && SAFE_BROKER_RESULT_ERROR_CODES.has(record.error) ? record.error as FixedToolErrorCode : 'tool_failed'
         const output = typeof record.output === 'string' ? record.output : ''
-        pending.reject(fixedToolError(code, output))
+        pending.reject(fixedToolError(code, [output, note].filter(Boolean).join('\n\n')))
     }
     return 'settled'
   }
@@ -195,8 +198,10 @@ export function createBrokerBackedTools(sdk: SdkModule, cwd: string, broker: Too
       promptSnippet: prompt[toolName].snippet,
       promptGuidelines: prompt[toolName].guidelines,
       async execute(_toolCallId: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-        const output = await broker.request(toolName, params, runtime, cwd, signal)
-        return { content: [{ type: 'text', text: output }], details: undefined }
+        const result = await broker.request(toolName, params, runtime, cwd, signal)
+        const content: Array<{ type: 'text'; text: string }> = [{ type: 'text', text: result.output }]
+        if (result.note) content.push({ type: 'text', text: `User note on this approval:\n${result.note}` })
+        return { content, details: undefined }
       },
     }
   })

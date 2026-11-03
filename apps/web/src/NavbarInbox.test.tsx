@@ -38,6 +38,7 @@ describe("NavbarInboxContent", () => {
     expect(screen.queryByText(approval.command!)).not.toBeInTheDocument();
     expect(screen.queryByText(approval.reviewerFeedback!)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Note for the model (optional)")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Review request" })).toBeInTheDocument();
   });
 
@@ -159,7 +160,64 @@ describe("InboxSingleInteraction", () => {
     expect(screen.getByRole("button", { name: "Allow for session" })).toHaveAttribute("aria-keyshortcuts", "2");
 
     fireEvent.keyDown(window, { key: "2" });
-    expect(onRespond).toHaveBeenCalledWith(approval, "session");
+    expect(onRespond).toHaveBeenCalledWith(approval, "session", undefined);
+  });
+
+  it("sends the optional note with the decision", async () => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn();
+    renderInbox(
+      <InboxSingleInteraction
+        piApproval={approval}
+        approvingPiApprovalAction={null}
+        projectResources={[]}
+        sessionProjectIndex={{}}
+        onRespondPiApproval={onRespond}
+      />,
+    );
+
+    const note = "Keep the replacement short.";
+    await user.type(screen.getByLabelText("Note for the model (optional)"), note);
+    await user.click(screen.getByRole("button", { name: "Allow once" }));
+    expect(onRespond).toHaveBeenCalledWith(approval, "once", note);
+  });
+
+  it("includes the note when a keyboard shortcut submits", async () => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn();
+    renderInbox(
+      <InboxSingleInteraction
+        piApproval={approval}
+        approvingPiApprovalAction={null}
+        projectResources={[]}
+        sessionProjectIndex={{}}
+        onRespondPiApproval={onRespond}
+      />,
+    );
+
+    await user.type(screen.getByLabelText("Note for the model (optional)"), "Use the safer path.");
+    fireEvent.keyDown(window, { key: "3" });
+    expect(onRespond).toHaveBeenCalledWith(approval, "reject", "Use the safer path.");
+  });
+
+  it("blocks decisions when the note exceeds the byte limit", () => {
+    const onRespond = vi.fn();
+    renderInbox(
+      <InboxSingleInteraction
+        piApproval={approval}
+        approvingPiApprovalAction={null}
+        projectResources={[]}
+        sessionProjectIndex={{}}
+        onRespondPiApproval={onRespond}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Note for the model (optional)"), { target: { value: "审".repeat(400) } });
+    expect(screen.getByText("Note must be 1024 bytes or less.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
+    fireEvent.keyDown(window, { key: "1" });
+    expect(onRespond).not.toHaveBeenCalled();
   });
 
   it("does not respond while a decision is in flight", () => {

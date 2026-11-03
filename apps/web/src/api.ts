@@ -1129,7 +1129,7 @@ export type PiCodingAgentRequest =
   | { operation: 'model.list'; sessionId: string }
   | { operation: 'model.set'; sessionId: string; providerId: string; modelId: string; thinkingLevel: PiThinkingLevel }
   | { operation: 'approval.list'; sessionId: string }
-  | { operation: 'approval.respond'; sessionId: string; approvalId: string; decision: PiApprovalDecision }
+  | { operation: 'approval.respond'; sessionId: string; approvalId: string; decision: PiApprovalDecision; note?: string }
   | { operation: 'approval.clear'; sessionId: string }
   | { operation: 'approval.history'; sessionId: string; offset: number; limit: number };
 
@@ -1344,6 +1344,7 @@ function piDirectAgentCommand(request: PiCodingAgentRequest, level: DirectLevel,
     case "approval.respond":
       cmd.approvalId = request.approvalId;
       cmd.decision = request.decision;
+      if (request.note) cmd.note = request.note;
       break;
     case "approval.history":
       cmd.offset = request.offset;
@@ -1375,8 +1376,9 @@ export async function listPiApprovals(deviceId: string, sessionId: string, optio
   return parsed;
 }
 
-export async function respondPiApproval(deviceId: string, sessionId: string, approvalId: string, decision: PiApprovalDecision, options: RequestSignalOptions = {}): Promise<void> {
-  const data = await piCodingAgentSend<unknown>(deviceId, { operation: 'approval.respond', sessionId, approvalId, decision }, options);
+export async function respondPiApproval(deviceId: string, sessionId: string, approvalId: string, decision: PiApprovalDecision, note?: string, options: RequestSignalOptions = {}): Promise<void> {
+  const trimmedNote = note?.trim() || undefined;
+  const data = await piCodingAgentSend<unknown>(deviceId, { operation: 'approval.respond', sessionId, approvalId, decision, ...(trimmedNote ? { note: trimmedNote } : {}) }, options);
   if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).length !== 2 || (data as { ok?: unknown }).ok !== true || (data as { approvalId?: unknown }).approvalId !== approvalId) {
     throw new Error('coding-agent approval.respond response is malformed');
   }

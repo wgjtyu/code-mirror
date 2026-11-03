@@ -110,6 +110,12 @@ when available, one hybrid device:
     then change both the timeout and reviewer model while a Pi chat is open and
     confirm the next approval uses the new settings after saving without
     restarting the tunnel, reconnecting the device, or interrupting the chat.
+18. Approve one external operation with a note and confirm the next model turn
+    sees the note in the tool result. Reject another operation with a note and
+    confirm the tool error contains both `approval_rejected` and the note. Confirm
+    an oversized note disables every decision button, and that a session approval
+    does not add the note to later automatically allowed calls. Deploy Cloud,
+    then Agent, then Web; an old Agent rejects the new `note` field.
 
 The release playbook fails if the update URL is missing or invalid. The Agent checks for a newer release after startup and verifies the downloaded executable before replacement.
 

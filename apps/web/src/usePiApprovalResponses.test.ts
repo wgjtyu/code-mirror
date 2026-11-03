@@ -39,7 +39,7 @@ describe("usePiApprovalResponses", () => {
     vi.mocked(respondPiApproval).mockResolvedValueOnce(undefined);
     const { result } = setup();
     await act(() => result.current.respondToPiApproval(approval, "session"));
-    expect(respondPiApproval).toHaveBeenCalledWith("dev_1", "native_1", "pia_1", "session");
+    expect(respondPiApproval).toHaveBeenCalledWith("dev_1", "native_1", "pia_1", "session", undefined);
     expect(useWebStore.getState().pendingPiApprovals).toEqual([]);
     expect(useWebStore.getState().inboxHistory[0]).toMatchObject({
       kind: "pi-approval",
@@ -57,6 +57,13 @@ describe("usePiApprovalResponses", () => {
     vi.mocked(respondPiApproval).mockRejectedValueOnce(new RequestError("stale", 404));
     await act(() => result.current.respondToPiApproval(approval, "once"));
     expect(useWebStore.getState().pendingPiApprovals).toEqual([]);
+  });
+
+  it("passes the note with the decision", async () => {
+    vi.mocked(respondPiApproval).mockResolvedValueOnce(undefined);
+    const { result } = setup();
+    await act(() => result.current.respondToPiApproval(approval, "reject", "  Explain the failure first.  "));
+    expect(respondPiApproval).toHaveBeenCalledWith("dev_1", "native_1", "pia_1", "reject", "  Explain the failure first.  ");
   });
 
   it("repairs conflicts from approval.list and exposes clear-session approvals", async () => {

@@ -165,6 +165,10 @@ func TestCodingAgentRequestDecodeViolations(t *testing.T) {
 		{"approval.respond invalid decision", `{"operation":"approval.respond","sessionId":"native_abc","approvalId":"pia_1","decision":"always"}`, http.StatusBadRequest},
 		{"approval.respond with command", `{"operation":"approval.respond","sessionId":"native_abc","approvalId":"pia_1","decision":"once","command":"rm -rf /"}`, http.StatusBadRequest},
 		{"approval.respond duplicate decision", `{"operation":"approval.respond","sessionId":"native_abc","approvalId":"pia_1","decision":"once","decision":"reject"}`, http.StatusBadRequest},
+		{"approval.respond oversized note", `{"operation":"approval.respond","sessionId":"native_abc","approvalId":"pia_1","decision":"once","note":"` + strings.Repeat("n", protocol.MaxPiApprovalNoteBytes+1) + `"}`, http.StatusBadRequest},
+		{"approval.respond note nul", `{"operation":"approval.respond","sessionId":"native_abc","approvalId":"pia_1","decision":"once","note":"bad\u0000note"}`, http.StatusBadRequest},
+		{"approval.respond null note", `{"operation":"approval.respond","sessionId":"native_abc","approvalId":"pia_1","decision":"once","note":null}`, http.StatusBadRequest},
+		{"approval.list with note", `{"operation":"approval.list","sessionId":"native_abc","note":"hidden"}`, http.StatusBadRequest},
 		{"approval.clear missing sessionId", `{"operation":"approval.clear"}`, http.StatusBadRequest},
 		{"approval.clear unknown sessionId", `{"operation":"approval.clear","sessionId":"native_1"}`, http.StatusNotFound},
 		{"approval.clear with approvalId", `{"operation":"approval.clear","sessionId":"native_abc","approvalId":"pia_1"}`, http.StatusBadRequest},
@@ -214,6 +218,7 @@ func TestDecodePiApprovalRequestsAcceptsCanonicalDecisions(t *testing.T) {
 		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"native_session","approvalId":"pia_1","decision":"once"}`},
 		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"native_session","approvalId":"pia_1","decision":"session"}`},
 		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"native_session","approvalId":"pia_1","decision":"reject"}`},
+		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"native_session","approvalId":"pia_1","decision":"once","note":"Keep the change limited."}`},
 	}
 	for _, test := range cases {
 		request := httptest.NewRequest(http.MethodPost, "/coding-agent", strings.NewReader(test.body))
@@ -221,6 +226,20 @@ func TestDecodePiApprovalRequestsAcceptsCanonicalDecisions(t *testing.T) {
 		if err != nil || operation != test.operation {
 			t.Errorf("decode %s: operation=%q err=%v", test.body, operation, err)
 		}
+	}
+}
+
+func TestBuildAgentCommandPreservesApprovalNote(t *testing.T) {
+	server := newTestServerWithDB(t)
+	command, err := server.buildAgentCommand(protocol.PiOpApprovalRespond, piAuthContext{
+		projectPath: "/work/project",
+		nativeID:    "native_1",
+	}, json.RawMessage(`{"operation":"approval.respond","sessionId":"native_1","approvalId":"pia_1","decision":"reject","note":"Explain the failure first."}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command.Note != "Explain the failure first." || command.ApprovalID != "pia_1" || command.Decision != protocol.PiApprovalDecisionReject {
+		t.Fatalf("approval command = %+v", command)
 	}
 }
 

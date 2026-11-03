@@ -167,6 +167,7 @@ type piApprovalRespondRequest struct {
 	SessionID  string `json:"sessionId"`
 	ApprovalID string `json:"approvalId"`
 	Decision   string `json:"decision"`
+	Note       string `json:"note,omitempty"`
 }
 
 type piApprovalHistoryRequest struct {
@@ -597,7 +598,7 @@ var piOperationKeys = map[string]struct {
 	},
 	protocol.PiOpApprovalRespond: {
 		mandatory: map[string]bool{"operation": true, "sessionId": true, "approvalId": true, "decision": true},
-		optional:  map[string]bool{}, noNull: map[string]bool{},
+		optional:  map[string]bool{"note": true}, noNull: map[string]bool{"note": true},
 	},
 	protocol.PiOpApprovalClear: {
 		mandatory: map[string]bool{"operation": true, "sessionId": true},
@@ -682,6 +683,9 @@ func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
 			}
 			if respond.Decision != protocol.PiApprovalDecisionOnce && respond.Decision != protocol.PiApprovalDecisionSession && respond.Decision != protocol.PiApprovalDecisionReject {
 				return "", nil, errors.New("invalid approval decision")
+			}
+			if err := protocol.ValidatePiApprovalNote(respond.Note); err != nil {
+				return "", nil, err
 			}
 		} else if operation == protocol.PiOpApprovalHistory {
 			history := dst.(*piApprovalHistoryRequest)
@@ -1113,7 +1117,7 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 		if err := decodeJSONStrict(&req, body); err != nil {
 			return cmd, err
 		}
-		cmd.Cwd, cmd.NativeID, cmd.ApprovalID, cmd.Decision = authCtx.projectPath, authCtx.nativeID, req.ApprovalID, req.Decision
+		cmd.Cwd, cmd.NativeID, cmd.ApprovalID, cmd.Decision, cmd.Note = authCtx.projectPath, authCtx.nativeID, req.ApprovalID, req.Decision, req.Note
 		return cmd, nil
 	default:
 		return cmd, errors.New("unknown operation")

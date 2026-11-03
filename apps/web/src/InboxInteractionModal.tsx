@@ -18,7 +18,7 @@ export type InboxInteractionModalProps = {
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   sessionTitles?: Record<string, string>;
   pendingQueueCount: number;
-  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
+  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision, note?: string) => void;
   onLater: () => void;
   dismissDisabled?: boolean;
   readOnly?: boolean;

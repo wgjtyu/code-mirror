@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { ActionIcon, Alert, Badge, Box, Button, Card, Code, Group, Kbd, Popover, ScrollArea, Stack, Text } from "@mantine/core";
+import { ActionIcon, Alert, Badge, Box, Button, Card, Code, Group, Kbd, Popover, ScrollArea, Stack, Text, Textarea } from "@mantine/core";
 import { IconChevronRight, IconInbox } from "@tabler/icons-react";
 import { isEditableTarget } from "./appHelpers";
 import { ProjectResource, type PiApprovalDecision } from "./api";
@@ -12,6 +12,11 @@ import { interactionBusyKeyMatches, interactionCompositeKeyForItem } from "./int
 import type { InboxInteraction } from "./inboxPresentation";
 
 const INBOX_HISTORY_PAGE_SIZE = 50;
+const PI_APPROVAL_NOTE_MAX_BYTES = 1024;
+
+function approvalNoteBytes(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
 
 export type NavbarInboxContentProps = {
   count: number;
@@ -21,7 +26,7 @@ export type NavbarInboxContentProps = {
   approvingPiApprovalAction?: ApprovingPiApprovalAction;
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   sessionTitles?: Record<string, string>;
-  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
+  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision, note?: string) => void;
   canRespondPiApproval?: (approval: PendingPiApproval) => boolean;
   // 点击待审批条目时请求上层打开审批弹窗；不传时列表不提供点击入口。
   onOpenInteraction?: (interaction: InboxInteraction) => void;
@@ -133,12 +138,16 @@ export function InboxSingleInteraction({
   projectResources?: readonly ProjectResource[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   sessionTitles?: Record<string, string>;
-  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
+  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision, note?: string) => void;
   emptyState?: string;
   readOnly?: boolean;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const submittedRef = useRef(false);
+  const [note, setNote] = useState("");
+  const noteError = approvalNoteBytes(note) > PI_APPROVAL_NOTE_MAX_BYTES
+    ? `Note must be ${PI_APPROVAL_NOTE_MAX_BYTES} bytes or less.`
+    : undefined;
   const projectResourcesByDirectory = useMemo(
     () => new Map(projectResources.map((project) => [project.directory, project])),
     [projectResources],
@@ -146,6 +155,7 @@ export function InboxSingleInteraction({
 
   useEffect(() => {
     submittedRef.current = false;
+    setNote("");
   }, [piApproval?.deviceId, piApproval?.id]);
 
   useEffect(() => {
@@ -164,7 +174,7 @@ export function InboxSingleInteraction({
       if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.key !== "1" && event.key !== "2" && event.key !== "3") return;
       if (event.target instanceof Element && isEditableTarget(event.target)) return;
-      if (submittedRef.current) return;
+      if (submittedRef.current || noteError) return;
 
       const overlaySelector = "[role='dialog']:not([aria-hidden='true']), [role='menu']:not([aria-hidden='true']), [data-mantine-modal-root]:not([aria-hidden='true'])";
       const overlays = Array.from(document.querySelectorAll(overlaySelector));
@@ -175,12 +185,12 @@ export function InboxSingleInteraction({
       submittedRef.current = true;
       event.preventDefault();
       event.stopPropagation();
-      onRespondPiApproval?.(piApproval, decision);
+      onRespondPiApproval?.(piApproval, decision, note.trim() || undefined);
     }
 
     window.addEventListener("keydown", handleKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
-  }, [piApproval, readOnly, approvingPiApprovalAction, onRespondPiApproval]);
+  }, [piApproval, readOnly, approvingPiApprovalAction, onRespondPiApproval, note, noteError]);
 
   if (!piApproval) {
     return (
@@ -196,6 +206,9 @@ export function InboxSingleInteraction({
         approval={piApproval}
         busyDecision={interactionBusyKeyMatches(approvingPiApprovalAction?.interactionKey || approvingPiApprovalAction?.id, "pi-approval", piApproval) ? approvingPiApprovalAction?.decision : undefined}
         context={interactionDisplayContext(piApproval, sessionProjectIndex, projectResourcesByDirectory, sessionTitles)}
+        note={note}
+        noteError={noteError}
+        onNoteChange={setNote}
         onRespond={onRespondPiApproval}
         readOnly={readOnly}
         showSensitiveDetails
@@ -327,11 +340,14 @@ type InteractionDisplayContext = {
   sessionName: string;
 };
 
-function PiPermissionCard({ approval, busyDecision, context, onRespond, onOpen, readOnly = false, showSensitiveDetails = false, showShortcuts = false }: {
+function PiPermissionCard({ approval, busyDecision, context, note = "", noteError, onNoteChange, onRespond, onOpen, readOnly = false, showSensitiveDetails = false, showShortcuts = false }: {
   approval: PendingPiApproval;
   busyDecision?: PiApprovalDecision;
   context: InteractionDisplayContext;
-  onRespond?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
+  note?: string;
+  noteError?: string;
+  onNoteChange?: (value: string) => void;
+  onRespond?: (approval: PendingPiApproval, decision: PiApprovalDecision, note?: string) => void;
   onOpen?: () => void;
   readOnly?: boolean;
   showSensitiveDetails?: boolean;
@@ -342,7 +358,10 @@ function PiPermissionCard({ approval, busyDecision, context, onRespond, onOpen, 
       busyResponse={busyDecision}
       context={context}
       createdAt={Date.parse(approval.createdAt)}
-      onRespond={(decision) => onRespond?.(approval, decision as PiApprovalDecision)}
+      note={note}
+      noteError={noteError}
+      onNoteChange={onNoteChange}
+      onRespond={(decision) => onRespond?.(approval, decision as PiApprovalDecision, note.trim() || undefined)}
       onOpen={onOpen}
       readOnly={readOnly}
       secondDecision="session"
@@ -369,11 +388,14 @@ function PiPermissionCard({ approval, busyDecision, context, onRespond, onOpen, 
   );
 }
 
-function PermissionCardLayout({ busyResponse, children, context, createdAt, onRespond, onOpen, readOnly, secondDecision, secondLabel, showProjectPath = true, showShortcuts, source, title, type }: {
+function PermissionCardLayout({ busyResponse, children, context, createdAt, note = "", noteError, onNoteChange, onRespond, onOpen, readOnly, secondDecision, secondLabel, showProjectPath = true, showShortcuts, source, title, type }: {
   busyResponse?: PiApprovalDecision;
   children?: ReactNode;
   context: InteractionDisplayContext;
   createdAt: number;
+  note?: string;
+  noteError?: string;
+  onNoteChange?: (value: string) => void;
   onRespond: (decision: PiApprovalDecision) => void;
   onOpen?: () => void;
   readOnly: boolean;
@@ -420,18 +442,33 @@ function PermissionCardLayout({ busyResponse, children, context, createdAt, onRe
           <Text size="xs" c="dimmed">{formatCalendarTime(createdAt)}</Text>
         </Group>
         {children}
+        {!readOnly && onNoteChange && (
+          <Textarea
+            mt="sm"
+            label="Note for the model (optional)"
+            description={`${approvalNoteBytes(note)}/${PI_APPROVAL_NOTE_MAX_BYTES} bytes. Sent with this decision only.`}
+            value={note}
+            onChange={(event) => onNoteChange(event.currentTarget.value)}
+            error={noteError}
+            autosize
+            minRows={2}
+            maxRows={4}
+            maxLength={PI_APPROVAL_NOTE_MAX_BYTES}
+            disabled={Boolean(busyResponse)}
+          />
+        )}
       </div>
       {!readOnly && (
         <Box className="permission-actions" role="group" aria-label="Permission response">
-          <Button className="permission-action permission-action--once" size="sm" radius="xl" color="green" loading={busyResponse === "once"} disabled={Boolean(busyResponse && busyResponse !== "once")} onClick={() => onRespond("once")} aria-keyshortcuts={showShortcuts ? "1" : undefined}>
+          <Button className="permission-action permission-action--once" size="sm" radius="xl" color="green" loading={busyResponse === "once"} disabled={Boolean(noteError) || Boolean(busyResponse && busyResponse !== "once")} onClick={() => onRespond("once")} aria-keyshortcuts={showShortcuts ? "1" : undefined}>
             <span className="permission-action-label">Allow once</span>
             {showShortcuts && <Kbd className="permission-action-key" aria-hidden="true">1</Kbd>}
           </Button>
-          <Button className="permission-action permission-action--always" size="sm" radius="xl" color="blue" variant="light" loading={busyResponse === secondDecision} disabled={Boolean(busyResponse && busyResponse !== secondDecision)} onClick={() => onRespond(secondDecision)} aria-keyshortcuts={showShortcuts ? "2" : undefined}>
+          <Button className="permission-action permission-action--always" size="sm" radius="xl" color="blue" variant="light" loading={busyResponse === secondDecision} disabled={Boolean(noteError) || Boolean(busyResponse && busyResponse !== secondDecision)} onClick={() => onRespond(secondDecision)} aria-keyshortcuts={showShortcuts ? "2" : undefined}>
             <span className="permission-action-label">{secondLabel}</span>
             {showShortcuts && <Kbd className="permission-action-key" aria-hidden="true">2</Kbd>}
           </Button>
-          <Button className="permission-action permission-action--reject" size="sm" radius="xl" color="red" variant="light" loading={busyResponse === "reject"} disabled={Boolean(busyResponse && busyResponse !== "reject")} onClick={() => onRespond("reject")} aria-keyshortcuts={showShortcuts ? "3" : undefined}>
+          <Button className="permission-action permission-action--reject" size="sm" radius="xl" color="red" variant="light" loading={busyResponse === "reject"} disabled={Boolean(noteError) || Boolean(busyResponse && busyResponse !== "reject")} onClick={() => onRespond("reject")} aria-keyshortcuts={showShortcuts ? "3" : undefined}>
             <span className="permission-action-label">Reject</span>
             {showShortcuts && <Kbd className="permission-action-key" aria-hidden="true">3</Kbd>}
           </Button>

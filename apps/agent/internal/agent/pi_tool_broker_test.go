@@ -43,6 +43,7 @@ type testPiToolResult struct {
 	ID     string `json:"id"`
 	OK     bool   `json:"ok"`
 	Output string `json:"output"`
+	Note   string `json:"note"`
 	Error  string `json:"error"`
 }
 
@@ -220,7 +221,7 @@ func TestPiApprovalIndexReplacesOnAddRespondAndCancelWithoutExpiry(t *testing.T)
 	rt.mu.Unlock()
 
 	request := piToolRequest{ID: "pitr_index", SessionID: "native-index", CWD: "/work/project", Tool: protocol.PiApprovalToolRead}
-	result := make(chan string, 1)
+	result := make(chan piApprovalAnswer, 1)
 	go func() {
 		decision, _ := rt.waitForToolApproval(context.Background(), request, "workspace", "/outside/file", "/outside/file", "")
 		result <- decision
@@ -233,14 +234,14 @@ func TestPiApprovalIndexReplacesOnAddRespondAndCancelWithoutExpiry(t *testing.T)
 	if approval.ExpiresAt != "" {
 		t.Fatalf("human approval unexpectedly expires at %q", approval.ExpiresAt)
 	}
-	if status, err := rt.respondApproval(request.SessionID, request.CWD, approval.ID, protocol.PiApprovalDecisionOnce); err != nil || status != 200 {
+	if status, err := rt.respondApproval(request.SessionID, request.CWD, approval.ID, protocol.PiApprovalDecisionOnce, ""); err != nil || status != 200 {
 		t.Fatal("approval response failed")
 	}
 	responded := nextPiApprovalIndex(t, events)
 	if len(responded.Refs) != 0 || responded.Sequence <= added.Sequence {
 		t.Fatal("response replacement did not clear pending scope")
 	}
-	if decision := <-result; decision != protocol.PiApprovalDecisionOnce {
+	if answer := <-result; answer.decision != protocol.PiApprovalDecisionOnce {
 		t.Fatal("approval decision was not delivered")
 	}
 
@@ -266,8 +267,8 @@ func TestPiApprovalIndexReplacesOnAddRespondAndCancelWithoutExpiry(t *testing.T)
 	if len(canceled.Refs) != 0 || canceled.Sequence <= createdAgain.Sequence {
 		t.Fatal("cancellation replacement did not clear pending scope")
 	}
-	if decision := <-result; decision != "" {
-		t.Fatalf("canceled approval delivered decision %q", decision)
+	if answer := <-result; answer.decision != "" {
+		t.Fatalf("canceled approval delivered decision %q", answer.decision)
 	}
 }
 
@@ -299,7 +300,7 @@ func TestPiToolBrokerExternalOnceSessionRejectAndPersistence(t *testing.T) {
 
 	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_once", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: external, Content: "once"}})
 	once := waitPiApproval(t, rt)
-	if status, err := rt.respondApproval("session-test", root, once.ID, protocol.PiApprovalDecisionOnce); err != nil || status != 200 {
+	if status, err := rt.respondApproval("session-test", root, once.ID, protocol.PiApprovalDecisionOnce, ""); err != nil || status != 200 {
 		t.Fatalf("respond once = %d, %v", status, err)
 	}
 	if result := nextPiToolResult(t, sink); !result.OK {
@@ -311,7 +312,7 @@ func TestPiToolBrokerExternalOnceSessionRejectAndPersistence(t *testing.T) {
 	if session.ID == once.ID {
 		t.Fatal("once approval was reused")
 	}
-	if status, err := rt.respondApproval("session-test", root, session.ID, protocol.PiApprovalDecisionSession); err != nil || status != 200 {
+	if status, err := rt.respondApproval("session-test", root, session.ID, protocol.PiApprovalDecisionSession, ""); err != nil || status != 200 {
 		t.Fatalf("respond session = %d, %v", status, err)
 	}
 	if result := nextPiToolResult(t, sink); !result.OK {
@@ -321,7 +322,7 @@ func TestPiToolBrokerExternalOnceSessionRejectAndPersistence(t *testing.T) {
 	rejectPath := filepath.Join(t.TempDir(), "rejected.txt")
 	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_reject", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: rejectPath, Content: "no"}})
 	reject := waitPiApproval(t, rt)
-	if status, err := rt.respondApproval("session-test", root, reject.ID, protocol.PiApprovalDecisionReject); err != nil || status != 200 {
+	if status, err := rt.respondApproval("session-test", root, reject.ID, protocol.PiApprovalDecisionReject, ""); err != nil || status != 200 {
 		t.Fatalf("respond reject = %d, %v", status, err)
 	}
 	if result := nextPiToolResult(t, sink); result.OK || result.Error != "approval_rejected" {
@@ -352,6 +353,70 @@ func TestPiToolBrokerExternalOnceSessionRejectAndPersistence(t *testing.T) {
 	}
 	if automatic == nil || automatic.DecisionSource != protocol.PiApprovalSourceSessionRule || automatic.Decision != protocol.PiApprovalDecisionSession || automatic.Status != protocol.PiApprovalStatusSucceeded {
 		t.Fatalf("session-rule audit = %+v", automatic)
+	}
+}
+
+func TestPiToolBrokerApprovalNoteReachesToolResult(t *testing.T) {
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+	note := "Keep the output short."
+
+	external := filepath.Join(t.TempDir(), "allowed-with-note.txt")
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_note_allow", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: external, Content: "allowed"}})
+	allowed := waitPiApproval(t, rt)
+	if status, err := rt.respondApproval("session-test", root, allowed.ID, protocol.PiApprovalDecisionOnce, note); err != nil || status != 200 {
+		t.Fatalf("respond with note = %d, %v", status, err)
+	}
+	result := nextPiToolResult(t, sink)
+	if !result.OK || result.Output != "ok" || result.Note != note {
+		t.Fatalf("allowed result = %#v", result)
+	}
+
+	rejected := filepath.Join(t.TempDir(), "rejected-with-note.txt")
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_note_reject", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: rejected, Content: "rejected"}})
+	reject := waitPiApproval(t, rt)
+	if status, err := rt.respondApproval("session-test", root, reject.ID, protocol.PiApprovalDecisionReject, note); err != nil || status != 200 {
+		t.Fatalf("reject with note = %d, %v", status, err)
+	}
+	result = nextPiToolResult(t, sink)
+	if result.OK || result.Error != "approval_rejected" || result.Output != "" || result.Note != note {
+		t.Fatalf("rejected result = %#v", result)
+	}
+	if _, err := os.Stat(rejected); !os.IsNotExist(err) {
+		t.Fatalf("rejected target exists: %v", err)
+	}
+
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_note_too_long", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: external, Content: "invalid note"}})
+	pending := waitPiApproval(t, rt)
+	if status, err := rt.respondApproval("session-test", root, pending.ID, protocol.PiApprovalDecisionOnce, strings.Repeat("n", protocol.MaxPiApprovalNoteBytes+1)); err == nil || status != http.StatusBadRequest {
+		t.Fatalf("oversized note = %d, %v", status, err)
+	}
+	if status, err := rt.respondApproval("session-test", root, pending.ID, protocol.PiApprovalDecisionOnce, ""); err != nil || status != 200 {
+		t.Fatalf("respond after invalid note = %d, %v", status, err)
+	}
+	if result := nextPiToolResult(t, sink); !result.OK {
+		t.Fatalf("result after invalid note = %#v", result)
+	}
+}
+
+func TestPiToolBrokerSessionNoteAppliesOnlyToCurrentCall(t *testing.T) {
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+	external := filepath.Join(t.TempDir(), "session-note.txt")
+	note := "This note applies to the first call only."
+
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_session_note_first", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: external, Content: "first"}})
+	approval := waitPiApproval(t, rt)
+	if status, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionSession, note); err != nil || status != 200 {
+		t.Fatalf("respond session with note = %d, %v", status, err)
+	}
+	if result := nextPiToolResult(t, sink); !result.OK || result.Note != note {
+		t.Fatalf("session first result = %#v", result)
+	}
+
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_session_note_second", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: external, Content: "second"}})
+	if result := nextPiToolResult(t, sink); !result.OK || result.Note != "" {
+		t.Fatalf("session second result = %#v", result)
 	}
 }
 
@@ -415,7 +480,7 @@ func TestPiToolBrokerLLMReviewerUnavailableEscalatesToUser(t *testing.T) {
 	if approval.ReviewerFeedback != "" {
 		t.Fatalf("reviewer error leaked as model feedback: %q", approval.ReviewerFeedback)
 	}
-	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce, ""); err != nil {
 		t.Fatal(err)
 	}
 	if result := nextPiToolResult(t, sink); !result.OK {
@@ -458,7 +523,7 @@ func TestPiToolBrokerLLMReviewerInvalidResponseIsRecorded(t *testing.T) {
 	if approval.ReviewerFeedback != "" {
 		t.Fatalf("reviewer error leaked as model feedback: %q", approval.ReviewerFeedback)
 	}
-	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionReject); err != nil {
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionReject, ""); err != nil {
 		t.Fatal(err)
 	}
 	if result := nextPiToolResult(t, sink); result.OK || result.Error != "approval_rejected" {
@@ -520,7 +585,7 @@ func TestPiToolBrokerLLMReviewerUsesConfiguredTimeout(t *testing.T) {
 	if canceled := nextPiToolResult(t, sink); canceled.Type != "cancel" {
 		t.Fatalf("review timeout cancel = %#v", canceled)
 	}
-	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionReject); err != nil {
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionReject, ""); err != nil {
 		t.Fatal(err)
 	}
 	if result := nextPiToolResult(t, sink); result.OK || result.Error != "approval_rejected" {
@@ -564,7 +629,7 @@ func TestPiToolBrokerLLMReviewerEscalatesWithFeedback(t *testing.T) {
 	if approval.ReviewerFeedback != feedback {
 		t.Fatalf("reviewer feedback = %q, want %q", approval.ReviewerFeedback, feedback)
 	}
-	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce, ""); err != nil {
 		t.Fatal(err)
 	}
 	if result := nextPiToolResult(t, sink); !result.OK {
@@ -612,7 +677,7 @@ func TestPiToolBrokerLegacyLLMRejectEscalatesToUser(t *testing.T) {
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("target exists before user decision: %v", err)
 	}
-	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionReject); err != nil {
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionReject, ""); err != nil {
 		t.Fatal(err)
 	}
 	if result := nextPiToolResult(t, sink); result.OK || result.Error != "approval_rejected" {
@@ -641,7 +706,7 @@ func TestPiToolBrokerCreatesNestedExternalWrite(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "nested", "deeper", "file.txt")
 	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_nested_external", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: target, Content: "external"}})
 	approval := waitPiApproval(t, rt)
-	if status, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil || status != 200 {
+	if status, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce, ""); err != nil || status != 200 {
 		t.Fatalf("respond once = %d, %v", status, err)
 	}
 	if result := nextPiToolResult(t, sink); !result.OK {
@@ -674,7 +739,7 @@ func TestPiToolBrokerRelativePathsOutsideWorkspaceUseApproval(t *testing.T) {
 	if readApproval.Path != target {
 		t.Fatalf("read approval path = %q, want %q", readApproval.Path, target)
 	}
-	if status, err := rt.respondApproval("session-test", root, readApproval.ID, protocol.PiApprovalDecisionOnce); err != nil || status != 200 {
+	if status, err := rt.respondApproval("session-test", root, readApproval.ID, protocol.PiApprovalDecisionOnce, ""); err != nil || status != 200 {
 		t.Fatalf("approve relative read = %d, %v", status, err)
 	}
 	if result := nextPiToolResult(t, sink); !result.OK || result.Output != "outside" {
@@ -686,7 +751,7 @@ func TestPiToolBrokerRelativePathsOutsideWorkspaceUseApproval(t *testing.T) {
 	if editApproval.Path != target {
 		t.Fatalf("edit approval path = %q, want %q", editApproval.Path, target)
 	}
-	if status, err := rt.respondApproval("session-test", root, editApproval.ID, protocol.PiApprovalDecisionOnce); err != nil || status != 200 {
+	if status, err := rt.respondApproval("session-test", root, editApproval.ID, protocol.PiApprovalDecisionOnce, ""); err != nil || status != 200 {
 		t.Fatalf("approve relative edit = %d, %v", status, err)
 	}
 	if result := nextPiToolResult(t, sink); !result.OK {
@@ -702,7 +767,7 @@ func TestPiToolBrokerRelativePathsOutsideWorkspaceUseApproval(t *testing.T) {
 	if writeApproval.Path != created {
 		t.Fatalf("write approval path = %q, want %q", writeApproval.Path, created)
 	}
-	if status, err := rt.respondApproval("session-test", root, writeApproval.ID, protocol.PiApprovalDecisionOnce); err != nil || status != 200 {
+	if status, err := rt.respondApproval("session-test", root, writeApproval.ID, protocol.PiApprovalDecisionOnce, ""); err != nil || status != 200 {
 		t.Fatalf("approve relative write = %d, %v", status, err)
 	}
 	if result := nextPiToolResult(t, sink); !result.OK {
@@ -724,7 +789,7 @@ func TestPiToolBrokerBashPendingAndCancel(t *testing.T) {
 	if approval.Tool != protocol.PiApprovalToolBash || approval.Command != "pwd" {
 		t.Fatalf("bash approval = %#v", approval)
 	}
-	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce, ""); err != nil {
 		t.Fatal(err)
 	}
 	result := nextPiToolResult(t, sink)
@@ -762,7 +827,7 @@ func TestPiToolBrokerShellTimeoutClassification(t *testing.T) {
 	timeoutMS := 25
 	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_timeout", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "sleep 5", Timeout: &timeoutMS}})
 	approval := waitPiApproval(t, rt)
-	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce, ""); err != nil {
 		t.Fatal(err)
 	}
 	if result := nextPiToolResult(t, sink); result.OK || result.Error != "tool_timed_out" {
@@ -771,7 +836,7 @@ func TestPiToolBrokerShellTimeoutClassification(t *testing.T) {
 
 	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_running_cancel", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "printf started > started; sleep 5"}})
 	approval = waitPiApproval(t, rt)
-	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce, ""); err != nil {
 		t.Fatal(err)
 	}
 	started := filepath.Join(root, "started")
@@ -799,7 +864,7 @@ func TestPiToolBrokerShellExitKeepsOutput(t *testing.T) {
 	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
 	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_exit", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "printf 'partial-out'; exit 3"}})
 	approval := waitPiApproval(t, rt)
-	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce, ""); err != nil {
 		t.Fatal(err)
 	}
 	result := nextPiToolResult(t, sink)
@@ -821,7 +886,7 @@ func TestPiToolBrokerShellTimeoutKeepsOutput(t *testing.T) {
 	timeoutMS := 50
 	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_timeout_output", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "printf 'before-timeout'; sleep 5", Timeout: &timeoutMS}})
 	approval := waitPiApproval(t, rt)
-	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce, ""); err != nil {
 		t.Fatal(err)
 	}
 	result := nextPiToolResult(t, sink)
@@ -843,7 +908,7 @@ func TestPiToolBrokerShellTimeoutStartsAfterApproval(t *testing.T) {
 	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_approval_delay", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "printf approved", Timeout: &timeoutMS}})
 	approval := waitPiApproval(t, rt)
 	time.Sleep(2 * time.Duration(timeoutMS) * time.Millisecond)
-	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce, ""); err != nil {
 		t.Fatal(err)
 	}
 	if result := nextPiToolResult(t, sink); !result.OK || result.Output != "approved" {
@@ -1212,7 +1277,7 @@ func TestPiToolBrokerLLMReviewerAppliesLiveWithoutRestart(t *testing.T) {
 	// Without a reviewer the first command needs a person.
 	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_live_before", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "printf before"}})
 	approval := waitPiApproval(t, rt)
-	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce, ""); err != nil {
 		t.Fatal(err)
 	}
 	if result := nextPiToolResult(t, sink); !result.OK || result.Output != "before" {

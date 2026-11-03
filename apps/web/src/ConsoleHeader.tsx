@@ -70,7 +70,7 @@ export function ConsoleHeader({
   onOpenSharedProject: (project: ProjectResource) => void;
   onOpenSharedSession: (session: SessionResource) => void;
   onRequestNotifications: () => void;
-  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
+  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision, note?: string) => void;
   onSettings: () => void;
   onMobileBack?: () => void;
   mobileBackVisible?: boolean;

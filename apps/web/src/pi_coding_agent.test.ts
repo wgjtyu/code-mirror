@@ -206,6 +206,7 @@ describe("piCodingAgent api", () => {
     const responses = [
       { approvals: [], cursor: { epoch: "abcdefghijklmnop", sequence: 0 } },
       { ok: true, approvalId: "pia_1" },
+      { ok: true, approvalId: "pia_2" },
       { cleared: true },
     ]
     const fetchMock = vi.fn(async () => new Response(JSON.stringify(responses.shift()), { status: 200 }))
@@ -213,12 +214,14 @@ describe("piCodingAgent api", () => {
 
     await listPiApprovals("dev_1", "native_1")
     await respondPiApproval("dev_1", "native_1", "pia_1", "session")
+    await respondPiApproval("dev_1", "native_1", "pia_2", "reject", "  Explain the failure first.  ")
     await clearPiApprovals("dev_1", "native_1")
 
     const calls = fetchMock.mock.calls as unknown as Array<[RequestInfo, RequestInit]>
     expect(calls.map((call) => JSON.parse(String(call[1].body)))).toEqual([
       { operation: "approval.list", sessionId: "native_1" },
       { operation: "approval.respond", sessionId: "native_1", approvalId: "pia_1", decision: "session" },
+      { operation: "approval.respond", sessionId: "native_1", approvalId: "pia_2", decision: "reject", note: "Explain the failure first." },
       { operation: "approval.clear", sessionId: "native_1" },
     ])
   })

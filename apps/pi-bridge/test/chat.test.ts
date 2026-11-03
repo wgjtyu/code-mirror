@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { MAX_MODELS, PiBridge, SidecarSessionCatalog, activeKey, ToolBroker, createBrokerBackedTools, createChatModelsFileWatcher, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, discoverUserExtensionPaths, forkEntryIDForMessage, normalizeTextMessages, publicMessageID, sanitizeModels, selectChatDeltaBase, staticChatModelsPath } from '../dist/main.js'
+import { MAX_MODELS, MAX_TOOL_NOTE_BYTES, PiBridge, SidecarSessionCatalog, activeKey, ToolBroker, createBrokerBackedTools, createChatModelsFileWatcher, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, discoverUserExtensionPaths, forkEntryIDForMessage, normalizeTextMessages, publicMessageID, sanitizeModels, selectChatDeltaBase, staticChatModelsPath } from '../dist/main.js'
 
 test('user extension discovery accepts Pi layouts and ignores unrelated entries', () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-extension-discovery-'))
@@ -381,6 +381,47 @@ test('broker keeps failure output with the error code', async () => {
     const malformed = broker.request('bash', { command: 'false' }, { sessionId: 'pi_session' }, '/work/proj')
     assert.equal(broker.handleResult({ type: 'tool_result', id: frames.at(-1)!.id, ok: false, error: 'tool_failed', output: 'x', extra: true }), 'malformed')
     await assert.rejects(malformed, /^Error: tool_failed$/)
+    broker.shutdown()
+})
+
+test('broker keeps the approval note separate from tool output', async () => {
+    const frames: Array<Record<string, unknown>> = []
+    const broker = new ToolBroker((frame) => { frames.push(frame) })
+    const pending = broker.request('read', { path: 'file' }, { sessionId: 'pi_session' }, '/work/proj')
+    assert.equal(broker.handleResult({ type: 'tool_result', id: frames.at(-1)!.id, ok: true, output: 'file content', note: 'Keep the change small.' }), 'settled')
+    assert.deepEqual(await pending, { output: 'file content', note: 'Keep the change small.' })
+
+    const rejected = broker.request('bash', { command: 'false' }, { sessionId: 'pi_session' }, '/work/proj')
+    assert.equal(broker.handleResult({ type: 'tool_result', id: frames.at(-1)!.id, ok: false, error: 'approval_rejected', note: 'Use the read tool instead.' }), 'settled')
+    await assert.rejects(rejected, /^Error: approval_rejected\n\nUse the read tool instead\.$/)
+
+    const oversized = broker.request('read', { path: 'file' }, { sessionId: 'pi_session' }, '/work/proj')
+    assert.equal(broker.handleResult({ type: 'tool_result', id: frames.at(-1)!.id, ok: true, output: 'file content', note: 'n'.repeat(MAX_TOOL_NOTE_BYTES + 1) }), 'malformed')
+    await assert.rejects(oversized, /^Error: tool_failed$/)
+
+    const nul = broker.request('read', { path: 'file' }, { sessionId: 'pi_session' }, '/work/proj')
+    assert.equal(broker.handleResult({ type: 'tool_result', id: frames.at(-1)!.id, ok: true, output: 'file content', note: 'bad\x00note' }), 'malformed')
+    await assert.rejects(nul, /^Error: tool_failed$/)
+    broker.shutdown()
+})
+
+test('broker-backed tools expose the note as a second text block', async () => {
+    const sdk = await import('@earendil-works/pi-coding-agent')
+    const frames: Array<Record<string, unknown>> = []
+    const broker = new ToolBroker((frame) => { frames.push(frame) })
+    const tools = createBrokerBackedTools(sdk as never, '/work/proj', broker, { sessionId: 'pi_session' }) as Array<{
+        name: string
+        execute(id: string, input: Record<string, unknown>): Promise<unknown>
+    }>
+    const pending = tools.find((tool) => tool.name === 'read')!.execute('native', { path: 'file' })
+    assert.equal(broker.handleResult({ type: 'tool_result', id: frames.at(-1)!.id, ok: true, output: 'file content', note: 'Keep the change small.' }), 'settled')
+    assert.deepEqual(await pending, {
+        content: [
+            { type: 'text', text: 'file content' },
+            { type: 'text', text: 'User note on this approval:\nKeep the change small.' },
+        ],
+        details: undefined,
+    })
     broker.shutdown()
 })
 

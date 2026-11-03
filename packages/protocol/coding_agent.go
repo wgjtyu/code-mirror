@@ -121,6 +121,9 @@ const (
 	MaxPiApprovalPathBytes     = 4096
 	MaxPiApprovalCommandBytes  = 8192
 	MaxPiApprovalFeedbackBytes = 1024
+	// MaxPiApprovalNoteBytes 限制用户审批附言的字节数。附言会进入工具结果，
+	// 因此需要和 reviewer feedback 一样保持有界。
+	MaxPiApprovalNoteBytes     = 1024
 	MaxPiApprovalSnapshotBytes = 2 << 20
 	MaxPiApprovals             = 1000
 	MaxPiApprovalIndexCWDBytes = 4096
@@ -815,6 +818,14 @@ func validatePiApprovalSessionID(sessionID string) error {
 func validatePiApprovalDecision(decision string) error {
 	if decision != PiApprovalDecisionOnce && decision != PiApprovalDecisionSession && decision != PiApprovalDecisionReject {
 		return fmt.Errorf("invalid pi approval decision")
+	}
+	return nil
+}
+
+// ValidatePiApprovalNote 校验用户附言。附言是纯文本，不是授权范围。
+func ValidatePiApprovalNote(note string) error {
+	if len(note) > MaxPiApprovalNoteBytes || strings.Contains(note, "\x00") {
+		return fmt.Errorf("invalid pi approval note")
 	}
 	return nil
 }
@@ -1682,8 +1693,11 @@ type PiAgentCommand struct {
 	ThinkingLevel string `json:"thinkingLevel,omitempty"`
 	ApprovalID    string `json:"approvalId,omitempty"`
 	Decision      string `json:"decision,omitempty"`
-	Offset        int    `json:"offset,omitempty"`
-	Limit         int    `json:"limit,omitempty"`
+	// Note 是用户审批附言，只用于 approval.respond。它随工具结果返回给模型，
+	// 不改变审批范围，也不进入 session 授权。
+	Note   string `json:"note,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
 	// AfterMessageID 只用于 chat.history：只返回该消息之后的消息。
 	AfterMessageID string `json:"afterMessageId,omitempty"`
 	// MessageID 只用于 session.fork：源会话中可 fork 的公开聊天消息 id。
@@ -1804,13 +1818,16 @@ func (c PiAgentCommand) Validate() error {
 		if err := validatePiApprovalDecision(c.Decision); err != nil {
 			return err
 		}
+		if err := ValidatePiApprovalNote(c.Note); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unsupported operation: %s", c.Operation)
 	}
 	if c.Operation != PiOpModelSet && (c.ProviderID != "" || c.ModelID != "" || c.ThinkingLevel != "") {
 		return fmt.Errorf("model fields not allowed")
 	}
-	if c.Operation != PiOpApprovalRespond && (c.ApprovalID != "" || c.Decision != "") {
+	if c.Operation != PiOpApprovalRespond && (c.ApprovalID != "" || c.Decision != "" || c.Note != "") {
 		return fmt.Errorf("approval fields not allowed")
 	}
 	if c.Operation != PiOpApprovalHistory && (c.Offset != 0 || c.Limit != 0) {
