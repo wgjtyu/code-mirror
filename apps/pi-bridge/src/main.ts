@@ -68,6 +68,11 @@ export {
     MAX_PENDING_OUTPUT_FRAMES,
     MAX_CHAT_TEXT_BYTES,
     MAX_CHAT_THINKING_BYTES,
+    MAX_PROMPT_ATTACHMENTS,
+    MAX_PROMPT_ATTACHMENT_BYTES,
+    MAX_PROMPT_ATTACHMENT_FILE_BYTES,
+    MAX_PROMPT_ATTACHMENT_TEXT_BYTES,
+    MAX_PROMPT_ATTACHMENT_NAME_BYTES,
     MAX_MODELS,
     MAX_PROVIDER_ID_BYTES,
     MAX_MODEL_ID_BYTES,
@@ -103,6 +108,8 @@ export type {
     PiModelRef,
     PiToolCallResult,
     PiContextUsageSnapshot,
+    PiPromptAttachment,
+    PiPromptImage,
     ToolRuntimeRef,
     PiChatMessageError,
     PiChatMessage,
@@ -110,6 +117,7 @@ export type {
 } from './types.js'
 export { activeKey } from './util.js'
 export { normalizeTextMessages } from './chat-messages.js'
+export { parsePromptAttachments, preparePromptAttachments } from './prompt-attachments.js'
 export { forkEntryIDForMessage, publicMessageID, userMessageText } from './chat-messages.js'
 export { SessionBranchError } from './errors.js'
 export { sanitizeModels } from './models.js'

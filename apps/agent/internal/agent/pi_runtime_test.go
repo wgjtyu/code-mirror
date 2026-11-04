@@ -1432,6 +1432,34 @@ func TestPiRuntimeChatCompactResponseAndErrors(t *testing.T) {
 	}
 }
 
+func TestCodingAgentPromptSidecarParamsForwardBoundedAttachments(t *testing.T) {
+	rt := newTestRuntime(t, Config{})
+	plain, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpChatPrompt, Cwd: "/work/proj", NativeID: "native_1", Prompt: "hello"})
+	if err != nil || string(plain) != `{"cwd":"/work/proj","prompt":"hello","sessionId":"native_1"}` {
+		t.Fatalf("plain prompt params = %s err=%v", plain, err)
+	}
+	attachment := protocol.PiPromptAttachment{Name: "note.txt", MIME: protocol.PiAttachmentMIMETextPlain, DataBase64: "aGVsbG8="}
+	withAttachment, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpChatPrompt, Cwd: "/work/proj", NativeID: "native_1", Prompt: "hello", Attachments: []protocol.PiPromptAttachment{attachment}})
+	if err != nil {
+		t.Fatalf("attachment prompt params: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(withAttachment, &got); err != nil {
+		t.Fatalf("decode attachment params: %v", err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("attachment prompt params keys = %v", got)
+	}
+	attachments, ok := got["attachments"].([]any)
+	if !ok || len(attachments) != 1 {
+		t.Fatalf("attachments = %#v", got["attachments"])
+	}
+	first, ok := attachments[0].(map[string]any)
+	if !ok || first["name"] != "note.txt" || first["mime"] != protocol.PiAttachmentMIMETextPlain || first["dataBase64"] != "aGVsbG8=" {
+		t.Fatalf("attachment payload = %#v", attachments[0])
+	}
+}
+
 func TestCodingAgentModelSidecarParamsContainOnlyAuthoritativeScope(t *testing.T) {
 	rt := newTestRuntime(t, Config{})
 	regenerate, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpSessionNameRegenerate, Cwd: "/work/proj", NativeID: "native_1"})

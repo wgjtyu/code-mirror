@@ -2238,6 +2238,100 @@ body {
   border-color: rgb(var(--cm-rgb-blue-400) / 0.42) !important;
 }
 
+.composer-attachment-row {
+  align-items: center;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 2px 4px;
+  overflow: hidden;
+}
+
+.composer-attachment-row .composer-image-button {
+  order: 0;
+  flex: 0 0 32px;
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  border-radius: 10px !important;
+}
+
+.composer-attachments {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: 2px 0;
+}
+
+.composer-attachment {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  max-width: 210px;
+  min-width: 0;
+  padding: 3px 4px 3px 5px;
+  border: 1px solid rgb(var(--cm-rgb-blue-border) / 0.6);
+  border-radius: 9px;
+  background: rgb(var(--cm-rgb-surface-alt) / 0.72);
+}
+
+.composer-attachment-thumb {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+.composer-attachment-icon {
+  flex: 0 0 auto;
+  color: var(--cm-blue-strong);
+}
+
+.composer-attachment-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.1;
+}
+
+.composer-attachment-name {
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-attachment-size {
+  line-height: 1.1;
+}
+
+.composer-attachment-remove {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgb(var(--cm-rgb-muted-2) / 0.9);
+  cursor: pointer;
+}
+
+.composer-attachment-remove:hover {
+  background: rgb(var(--cm-rgb-blue-tint) / 0.8);
+  color: var(--cm-blue-strong);
+}
+
+.composer-attachment-error {
+  margin-top: 2px;
+  padding: 0 4px;
+}
+
 .composer-action-icon {
   flex: 0 0 auto;
   width: 20px !important;
@@ -4425,6 +4519,14 @@ button.tool-card-summary:hover {
 
   .composer-main {
     width: 100%;
+  }
+
+  .composer-attachment {
+    max-width: 170px;
+  }
+
+  .composer-attachment-name {
+    max-width: 96px;
   }
 
   .composer-side-controls {

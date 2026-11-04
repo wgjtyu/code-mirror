@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -189,24 +190,31 @@ func TestPiSessionValidate(t *testing.T) {
 	}
 }
 
-func TestPiChatCommandsAreTextOnlyAndScoped(t *testing.T) {
+func TestPiChatCommandsAreTextOrAttachmentScoped(t *testing.T) {
 	valid := PiAgentCommand{Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1", Prompt: "hello"}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid prompt rejected: %v", err)
+	}
+	attachmentOnly := PiAgentCommand{Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1", Attachments: []PiPromptAttachment{{Name: "note.txt", MIME: PiAttachmentMIMETextPlain, DataBase64: base64.StdEncoding.EncodeToString([]byte("hello"))}}}
+	if err := attachmentOnly.Validate(); err != nil {
+		t.Fatalf("attachment-only prompt rejected: %v", err)
 	}
 	compact := PiAgentCommand{Operation: PiOpChatCompact, Cwd: "/work/project", NativeID: "native_1"}
 	if err := compact.Validate(); err != nil {
 		t.Fatalf("valid compact rejected: %v", err)
 	}
 	for name, command := range map[string]PiAgentCommand{
-		"compact prompt":             {Operation: PiOpChatCompact, Cwd: "/work/project", NativeID: "native_1", Prompt: "no"},
-		"compact title":              {Operation: PiOpChatCompact, Cwd: "/work/project", NativeID: "native_1", Title: "no"},
-		"compact missing session":    {Operation: PiOpChatCompact, Cwd: "/work/project"},
-		"empty prompt":               {Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1"},
-		"provider field unavailable": {Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1", Prompt: "\x00"},
-		"history prompt":             {Operation: PiOpChatHistory, Cwd: "/work/project", NativeID: "native_1", Prompt: "no"},
-		"cancel title":               {Operation: PiOpChatCancel, Cwd: "/work/project", NativeID: "native_1", Title: "no"},
-		"relative cwd":               {Operation: PiOpChatPrompt, Cwd: "project", NativeID: "native_1", Prompt: "hello"},
+		"compact prompt":              {Operation: PiOpChatCompact, Cwd: "/work/project", NativeID: "native_1", Prompt: "no"},
+		"compact title":               {Operation: PiOpChatCompact, Cwd: "/work/project", NativeID: "native_1", Title: "no"},
+		"compact missing session":     {Operation: PiOpChatCompact, Cwd: "/work/project"},
+		"empty prompt":                {Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1"},
+		"provider field unavailable":  {Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1", Prompt: "\x00"},
+		"history prompt":              {Operation: PiOpChatHistory, Cwd: "/work/project", NativeID: "native_1", Prompt: "no"},
+		"cancel title":                {Operation: PiOpChatCancel, Cwd: "/work/project", NativeID: "native_1", Title: "no"},
+		"relative cwd":                {Operation: PiOpChatPrompt, Cwd: "project", NativeID: "native_1", Prompt: "hello"},
+		"attachments on compact":      {Operation: PiOpChatCompact, Cwd: "/work/project", NativeID: "native_1", Attachments: attachmentOnly.Attachments},
+		"empty attachment name":       {Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1", Attachments: []PiPromptAttachment{{Name: "", MIME: PiAttachmentMIMETextPlain, DataBase64: "aGVsbG8="}}},
+		"unsupported attachment mime": {Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1", Attachments: []PiPromptAttachment{{Name: "a.pdf", MIME: "application/pdf", DataBase64: "aGVsbG8="}}},
 	} {
 		if err := command.Validate(); err == nil {
 			t.Errorf("%s: expected validation error", name)

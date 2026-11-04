@@ -126,10 +126,12 @@ with Pi-owned approvals; version 7 added bounded pre-ready startup-stage
 diagnostics, and version 6 added workspace-contained read-only tools. The
 protocol also supports the session catalog, text chat, bounded sequenced chat
 events, manual context compaction through `chat.compact`, and native model
-catalog and selection operations. Agents still accept versions 4 through 12
-with their reported capabilities disabled or reduced. Do
-not configure the npm `pi`
-CLI, `pi.cmd`, or another CLI wrapper as the bridge.
+catalog and selection operations. A `chat.prompt` can carry up to four images
+or UTF-8 text files, bounded per file and in total; the bridge turns images into
+Pi image content and text files into `<file>` blocks. Other binary files are
+rejected. Agents still accept versions 4 through 12 with their reported
+capabilities disabled or reduced. Do not configure the npm `pi` CLI, `pi.cmd`,
+or another CLI wrapper as the bridge.
 
 Active Pi chat runtimes reconcile idle SDK state with externally modified
 session files while live event subscribers exist. See

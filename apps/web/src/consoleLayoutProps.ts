@@ -1,5 +1,6 @@
 import { RefObject } from "react";
 import { ContextUsage } from "./contextUsage";
+import type { PromptAttachment } from "./promptAttachments";
 import { BusyAction } from "./appTypes";
 import {
   Device,
@@ -106,7 +107,9 @@ type UseConsoleLayoutPropsOptions = {
   projectResourcesByDirectory: Record<string, ProjectResource>;
   projectsRefreshing: boolean;
   prompt: string;
+  promptAttachments: PromptAttachment[];
   promptInputRef: RefObject<HTMLTextAreaElement | null>;
+  onPromptAttachmentsChange: (attachments: PromptAttachment[]) => void;
   recentIdleProjectPaths: Set<string>;
   recentIdleSessionIds: Set<string>;
   refreshDevices: () => Promise<void>;
@@ -211,7 +214,9 @@ export function buildConsoleLayoutProps({
   projectResourcesByDirectory,
   projectsRefreshing,
   prompt,
+  promptAttachments,
   promptInputRef,
+  onPromptAttachmentsChange,
   recentIdleProjectPaths,
   recentIdleSessionIds,
   refreshDevices,
@@ -395,7 +400,7 @@ export function buildConsoleLayoutProps({
         busyAction === "compactSession" ||
         busyAction === "forkSession" ||
         busyAction === "cloneSession" ||
-        !prompt.trim(),
+        (!prompt.trim() && promptAttachments.length === 0),
       eventState,
       handlePromptKeyDown,
       messageBlocks: (messages: MessageBundle[]) =>
@@ -446,7 +451,9 @@ export function buildConsoleLayoutProps({
       deletePendingSessionIds,
       projectId: sessionProjectId,
       prompt,
+      promptAttachments,
       promptInputRef,
+      onPromptAttachmentsChange,
       readOnlyNotice: selectedSessionViewOnly
         ? "You have view-only access to this session."
         : "",

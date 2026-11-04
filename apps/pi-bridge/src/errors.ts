@@ -6,6 +6,13 @@ export class ModelOperationError extends Error {
   }
 }
 
+// PromptAttachmentError 只公开固定错误码。附件内容不进入错误文本。
+export class PromptAttachmentError extends Error {
+  constructor(readonly code: 'invalid_chat_attachment' | 'chat_attachment_too_large' | 'chat_attachment_not_text' | 'invalid_chat_image' | 'invalid_chat_prompt', message?: string, readonly status = 400) {
+    super(message ?? code)
+  }
+}
+
 // ChatCompactError 只公开固定错误码，避免把 provider 或 SDK 的原始错误带给 Cloud。
 export class ChatCompactError extends Error {
   constructor(readonly code: 'session_busy' | 'nothing_to_compact' | 'compaction_canceled' | 'compact_unsupported' | 'compact_failed', readonly status: number) {

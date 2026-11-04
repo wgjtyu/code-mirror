@@ -20,7 +20,10 @@ import (
 )
 
 const (
-	piMaxRequestBody = 1 << 20
+	// piMaxRequestBody covers text prompts plus bounded attachments. The sidecar
+	// line limit is 8 MiB + 64 KiB, and protocol.MaxPiPromptAttachmentBytes keeps
+	// the base64 payload below it.
+	piMaxRequestBody = 8 << 20
 	// maxPiListItems bounds the number of items Cloud accepts in a single
 	// project.list or session.list response from a Pi sidecar. The body bound
 	// (MaxSessionCatalogBodyBytes) limits raw bytes; this bounds decoded
@@ -149,9 +152,10 @@ type piChatHistoryRequest struct {
 }
 
 type piChatPromptRequest struct {
-	Operation string `json:"operation"`
-	SessionID string `json:"sessionId"`
-	Prompt    string `json:"prompt"`
+	Operation   string                        `json:"operation"`
+	SessionID   string                        `json:"sessionId"`
+	Prompt      string                        `json:"prompt,omitempty"`
+	Attachments []protocol.PiPromptAttachment `json:"attachments,omitempty"`
 }
 
 type piModelSetRequest struct {
@@ -573,8 +577,8 @@ var piOperationKeys = map[string]struct {
 		noNull:    map[string]bool{"afterMessageId": true},
 	},
 	protocol.PiOpChatPrompt: {
-		mandatory: map[string]bool{"operation": true, "sessionId": true, "prompt": true},
-		optional:  map[string]bool{}, noNull: map[string]bool{},
+		mandatory: map[string]bool{"operation": true, "sessionId": true},
+		optional:  map[string]bool{"prompt": true, "attachments": true}, noNull: map[string]bool{"prompt": true, "attachments": true},
 	},
 	protocol.PiOpChatCancel: {
 		mandatory: map[string]bool{"operation": true, "sessionId": true},
@@ -950,8 +954,13 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 				return ctx, err
 			}
 			req.SessionID = prompt.SessionID
-			if len(prompt.Prompt) == 0 || len(prompt.Prompt) > protocol.MaxPiPromptBytes || strings.Contains(prompt.Prompt, "\x00") {
+			// 纯附件提示合法；空文本加空附件仍然拒绝。附件校验在授权前完成，
+			// 畸形数据不会进入隧道。
+			if (len(prompt.Prompt) == 0 && len(prompt.Attachments) == 0) || len(prompt.Prompt) > protocol.MaxPiPromptBytes || strings.Contains(prompt.Prompt, "\x00") {
 				return ctx, piForbidden("invalid prompt")
+			}
+			if err := protocol.ValidatePiPromptAttachments(prompt.Attachments); err != nil {
+				return ctx, piForbidden("invalid attachments")
 			}
 		} else if operation == protocol.PiOpModelSet {
 			var setModel piModelSetRequest
@@ -1097,6 +1106,7 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 			return cmd, err
 		}
 		cmd.Cwd, cmd.NativeID, cmd.Prompt = authCtx.projectPath, authCtx.nativeID, req.Prompt
+		cmd.Attachments = req.Attachments
 		return cmd, nil
 	case protocol.PiOpModelSet:
 		var req piModelSetRequest

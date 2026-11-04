@@ -25,6 +25,18 @@ export const MAX_PENDING_OUTPUT_FRAMES = 128
 
 export const MAX_CHAT_TEXT_BYTES = 32 << 10
 
+// Prompt attachments mirror the Go protocol bounds. The bridge repeats them so
+// a stale Agent cannot bypass the relay checks.
+export const MAX_PROMPT_ATTACHMENTS = 4
+
+export const MAX_PROMPT_ATTACHMENT_BYTES = 4 << 20
+
+export const MAX_PROMPT_ATTACHMENT_FILE_BYTES = 2 << 20
+
+export const MAX_PROMPT_ATTACHMENT_TEXT_BYTES = 128 << 10
+
+export const MAX_PROMPT_ATTACHMENT_NAME_BYTES = 255
+
 // thinking 正文与聊天文本共用 32 KiB 上限，与 Go 协议包的 MaxPiThinkingBytes 对齐。
 export const MAX_CHAT_THINKING_BYTES = 32 << 10
 

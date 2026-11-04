@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
 import { MAX_CHAT_HISTORY_DELTA_MESSAGES, MAX_CHAT_TEXT_BYTES } from './constants.js'
-import { ChatCompactError, ModelOperationError } from './errors.js'
+import { ChatCompactError, ModelOperationError, PromptAttachmentError } from './errors.js'
 import { normalizeTextMessages, outputTokensOf, tokenSpeed, visibleHistoryWindow } from './chat-messages.js'
 import { readContextUsage } from './context-usage.js'
 import { normalizeGeneratedSessionName, sessionFileSnapshot } from './session-metadata.js'
 import { activeKey, asRecord, nowIso, truncateUtf8 } from './util.js'
-import type { ActiveEntry, ChatSnapshot, PiChatMessage, PiSessionResult } from './types.js'
+import { preparePromptAttachments } from './prompt-attachments.js'
+import type { ActiveEntry, ChatSnapshot, PiChatMessage, PiPromptAttachment, PiSessionResult } from './types.js'
 
 // ChatCatalogContext 是聊天操作需要的会话存储能力。目录实现这些方法，
 // ChatOperations 不直接持有可变状态，便于独立测试和后续替换。
@@ -144,10 +145,12 @@ export class ChatOperations {
     }
 
 
-  async chatPrompt(params: { sessionId: string; cwd: string; prompt: string; signal?: AbortSignal; onAccepted?: () => void; onSettled?: () => void; onCompleted?: () => void }): Promise<{ accepted: true }> {
+  async chatPrompt(params: { sessionId: string; cwd: string; prompt: string; attachments?: PiPromptAttachment[]; signal?: AbortSignal; onAccepted?: () => void; onSettled?: () => void; onCompleted?: () => void }): Promise<{ accepted: true }> {
+    if (Buffer.byteLength(params.prompt, 'utf8') > MAX_CHAT_TEXT_BYTES || params.prompt.includes('\x00')) throw new PromptAttachmentError('invalid_chat_prompt', 'invalid chat prompt')
+    // 先校验附件再打开会话运行时，纯附件提示允许空文本。
+    const prepared = preparePromptAttachments(params.prompt, params.attachments ?? [])
     const entry = await this.catalog.chatEntry(params)
     if (params.signal?.aborted) throw new Error('chat prompt canceled')
-    if (Buffer.byteLength(params.prompt, 'utf8') > MAX_CHAT_TEXT_BYTES || params.prompt.includes('\x00')) throw new Error('invalid chat prompt')
     if (entry.chatRun) throw new Error('chat prompt already running')
     const prompt = entry.runtime.session.prompt
     if (!prompt) throw new Error('chat runtime does not support prompt')
@@ -159,8 +162,9 @@ export class ChatOperations {
     const accepted = new Promise<void>((resolve, reject) => { resolveAccepted = resolve; rejectAccepted = reject })
     const runtime = entry.runtime
     let completed = false
-    const run = Promise.resolve().then(() => prompt.call(runtime.session, params.prompt, {
+    const run = Promise.resolve().then(() => prompt.call(runtime.session, prepared.prompt, {
       expandPromptTemplates: false,
+      ...(prepared.images.length > 0 ? { images: prepared.images } : {}),
       preflightResult: (ok) => {
         if (!ok) {
           rejectAccepted(new Error('chat prompt rejected'))

@@ -64,8 +64,9 @@ func ValidPiSessionID(id string) bool {
 	return true
 }
 
-// Pi prompts are deliberately text-only. Credentials, attachments, and
-// arbitrary SDK options are not part of this wire contract. Read-only tool
+// Pi prompt text is bounded separately from prompt attachments. Credentials and
+// arbitrary SDK options are not part of this wire contract. Attachments use the
+// smaller allowlist and byte bounds in pi_prompt_attachments.go. Read-only tool
 // records may appear in responses, but clients cannot submit tool calls.
 const MaxPiPromptBytes = 32 << 10
 
@@ -1702,6 +1703,8 @@ type PiAgentCommand struct {
 	AfterMessageID string `json:"afterMessageId,omitempty"`
 	// MessageID 只用于 session.fork：源会话中可 fork 的公开聊天消息 id。
 	MessageID string `json:"messageId,omitempty"`
+	// Attachments 只用于 chat.prompt：Web 附带的图片或文本文件。
+	Attachments []PiPromptAttachment `json:"attachments,omitempty"`
 }
 
 func (c PiAgentCommand) Validate() error {
@@ -1776,11 +1779,14 @@ func (c PiAgentCommand) Validate() error {
 			return fmt.Errorf("invalid afterMessageId")
 		}
 	case PiOpChatPrompt:
-		if c.Cwd == "" || c.NativeID == "" || c.Prompt == "" {
-			return fmt.Errorf("cwd, nativeId and prompt required")
+		if c.Cwd == "" || c.NativeID == "" || (c.Prompt == "" && len(c.Attachments) == 0) {
+			return fmt.Errorf("cwd, nativeId and prompt or attachments required")
 		}
 		if c.Title != "" || len(c.Prompt) > MaxPiPromptBytes || strings.ContainsAny(c.Prompt, "\x00") {
 			return fmt.Errorf("invalid prompt")
+		}
+		if err := ValidatePiPromptAttachments(c.Attachments); err != nil {
+			return err
 		}
 		if len(c.NativeID) > MaxPiNativeIDBytes || strings.ContainsAny(c.NativeID, "\x00\n\r\t /\\") {
 			return fmt.Errorf("nativeId contains invalid characters")
@@ -1838,6 +1844,9 @@ func (c PiAgentCommand) Validate() error {
 	}
 	if c.Operation != PiOpSessionFork && c.MessageID != "" {
 		return fmt.Errorf("messageId not allowed")
+	}
+	if c.Operation != PiOpChatPrompt && len(c.Attachments) > 0 {
+		return fmt.Errorf("attachments not allowed")
 	}
 	if c.Cwd != "" && !isCleanWirePath(c.Cwd) {
 		return fmt.Errorf("cwd must be absolute and clean")

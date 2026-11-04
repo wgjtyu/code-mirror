@@ -91,6 +91,18 @@ export type ReadyStage = 'sdk_import' | 'sdk_validate' | 'model_runtime_create' 
 
 export type ReadyStageOutcome = 'started' | 'succeeded' | 'failed'
 
+export interface PiPromptAttachment {
+  name: string
+  mime: string
+  dataBase64: string
+}
+
+export interface PiPromptImage {
+  type: 'image'
+  data: string
+  mimeType: string
+}
+
 export interface AgentSessionRuntimeLike {
   session: {
     id?: string
@@ -110,7 +122,7 @@ export interface AgentSessionRuntimeLike {
     }
     setModel?(model: unknown): Promise<void>
     setThinkingLevel?(level: PiThinkingLevel): void
-    prompt?(text: string, options?: { expandPromptTemplates?: boolean; preflightResult?: (accepted: boolean) => void }): Promise<void>
+    prompt?(text: string, options?: { expandPromptTemplates?: boolean; images?: PiPromptImage[]; preflightResult?: (accepted: boolean) => void }): Promise<void>
     compact?(): Promise<unknown>
     abortCompaction?(): void
     isCompacting?: boolean

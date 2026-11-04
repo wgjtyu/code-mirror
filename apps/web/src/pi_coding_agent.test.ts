@@ -12,6 +12,7 @@ import {
   listPiApprovals,
   listPiApprovalHistory,
   listPiProjects,
+  promptPiChat,
   listPiSessions,
   regeneratePiSessionName,
   setPiModel,
@@ -35,6 +36,7 @@ export const _piRequestDiscriminated = {
   sessionClone: (): PiCodingAgentRequest => ({ operation: "session.clone", sessionId: "s" }),
   sessionNameRegenerate: (): PiCodingAgentRequest => ({ operation: "session.name.regenerate", sessionId: "s" }),
   chatCompact: (): PiCodingAgentRequest => ({ operation: "chat.compact", sessionId: "s" }),
+  chatPrompt: (): PiCodingAgentRequest => ({ operation: "chat.prompt", sessionId: "s", prompt: "", attachments: [{ name: "a.txt", mime: "text/plain", dataBase64: "aGVsbG8=" }] }),
   modelList: (): PiCodingAgentRequest => ({ operation: "model.list", sessionId: "s" }),
   modelSet: (): PiCodingAgentRequest => ({ operation: "model.set", sessionId: "s", providerId: "p", modelId: "m", thinkingLevel: "high" }),
   approvalList: (): PiCodingAgentRequest => ({ operation: "approval.list", sessionId: "s" }),
@@ -276,6 +278,20 @@ describe("piCodingAgent api", () => {
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
     const body = JSON.parse(String(call[1].body))
     expect(body).toEqual({ operation: "session.fork", sessionId: "native_source", messageId: "pim_1" })
+  })
+
+  it("promptPiChat sends prompt attachments as an optional array", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ accepted: true }), { status: 200 }))
+    vi.stubGlobal("fetch", fetchMock)
+    await promptPiChat("dev_1", "native_source", "look", [{ name: "a.txt", mime: "text/plain", dataBase64: "aGVsbG8=" }])
+    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
+    const body = JSON.parse(String(call[1].body))
+    expect(body).toEqual({ operation: "chat.prompt", sessionId: "native_source", prompt: "look", attachments: [{ name: "a.txt", mime: "text/plain", dataBase64: "aGVsbG8=" }] })
+
+    fetchMock.mockClear()
+    await promptPiChat("dev_1", "native_source", "look")
+    const plain = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit])[1].body))
+    expect(plain).toEqual({ operation: "chat.prompt", sessionId: "native_source", prompt: "look" })
   })
 
   it("clonePiSession sends only the source session id", async () => {

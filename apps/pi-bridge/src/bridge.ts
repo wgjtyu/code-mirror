@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { BROKER_TOOL_NAMES, CHAT_UPDATE_THROTTLE_MS, SIDE_PROTOCOL_VERSION, EXTERNAL_SESSION_POLL_MS, MAX_CHAT_HISTORY_DELTA_MESSAGES, MAX_CONCURRENT_SIDE_REQUESTS, MAX_QUEUED_SIDE_REQUESTS, MAX_SESSION_STATUS_INDEX_ENTRIES, SESSION_INDEX_SCAN_MS } from './constants.js'
-import { ApprovalReviewInvocationError, ApprovalReviewResponseError, ChatCompactError, ModelOperationError, SessionBranchError } from './errors.js'
-import { activeKey, badRequest, hasExactKeys, notAvailable, optionalStringParam, stringParam } from './util.js'
+import { ApprovalReviewInvocationError, ApprovalReviewResponseError, ChatCompactError, ModelOperationError, PromptAttachmentError, SessionBranchError } from './errors.js'
+import { activeKey, badRequest, hasExactKeys, hasOnlyKeys, notAvailable, optionalStringParam, stringParam } from './util.js'
 import type { OperationResult } from './util.js'
 import { readContextUsage } from './context-usage.js'
 import { selectChatDeltaBase } from './chat-delta.js'
@@ -10,6 +10,7 @@ import { validModelId, validProviderId, validThinkingLevel } from './models.js'
 import { SidecarSessionCatalog } from './session-catalog.js'
 import { writeFrame } from './frame-writer.js'
 import { validSideOperationLimits } from './limits.js'
+import { parsePromptAttachments } from './prompt-attachments.js'
 import type { BrokerToolName, ChatDelta, ChatDeltaState, ChatSnapshot, Frame, PiChatMessage, PiSessionResult, PiSessionStatusRef, PiSideOperationLimits, SidecarCapabilities } from './types.js'
 
 // cmdiag 前缀的诊断行由 Agent 转发到自身日志。它只包含 id、计数和原因，
@@ -271,16 +272,20 @@ export class PiBridge {
           }
         }
         case 'chat.prompt': {
+          if (!hasOnlyKeys(params, ['cwd', 'sessionId', 'prompt', 'attachments'])) return badRequest('invalid chat.prompt params')
           const sessionId = stringParam(params, 'sessionId')
           const cwd = stringParam(params, 'cwd')
           const prompt = stringParam(params, 'prompt')
-          if (!sessionId || !cwd || !prompt) return badRequest('cwd, sessionId and prompt are required')
+          const parsedAttachments = parsePromptAttachments(params.attachments)
+          if (parsedAttachments.error) return badRequest(parsedAttachments.error)
+          if (!sessionId || !cwd || (!prompt && parsedAttachments.attachments.length === 0)) return badRequest('cwd, sessionId and prompt or attachments are required')
           if (!this.caps.chat) return notAvailable('chat unavailable')
           this.closedSessions.delete(activeKey(cwd, sessionId))
           const result = await this.catalog.chatPrompt({
             sessionId,
             cwd,
             prompt,
+            attachments: parsedAttachments.attachments,
             signal,
             onAccepted: () => this.queueChatReplacement(sessionId, cwd, 'busy'),
             onSettled: () => this.queueChatReplacement(sessionId, cwd, 'idle'),
@@ -415,6 +420,7 @@ export class PiBridge {
     } catch (err) {
       if (err instanceof ModelOperationError) return { status: 409, ok: false, body: { error: err.code } }
       if (err instanceof ChatCompactError) return { status: err.status, ok: false, body: { error: err.code } }
+      if (err instanceof PromptAttachmentError) return { status: err.status, ok: false, body: { error: err.code } }
       if (err instanceof SessionBranchError) return { status: err.status, ok: false, body: { error: err.code } }
       if (err instanceof ApprovalReviewResponseError) return { status: 502, ok: false, body: { error: err.code } }
       if (err instanceof ApprovalReviewInvocationError) return { status: 502, ok: false, body: { error: err.code } }

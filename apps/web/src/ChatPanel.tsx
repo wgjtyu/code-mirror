@@ -4,6 +4,7 @@ import { ActionIcon, Box, Button, Card, Group, Progress, Stack, Text, ThemeIcon,
 import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconCopyPlus, IconPlugConnected, IconPlugConnectedX, IconProgress, IconRefresh, IconPlayerStopFilled, IconTrash } from "@tabler/icons-react";
 import { MessageBundle, ModelInfo, PiThinkingLevel, Session } from "./api";
 import { Composer } from "./Composer";
+import type { PromptAttachment } from "./promptAttachments";
 import { MessageBlockSegment, MessageList } from "./MessageList";
 import { ModelPickerModal } from "./ModelPickerModal";
 import { SessionApprovalHistoryModal } from "./SessionApprovalHistoryModal";
@@ -48,6 +49,7 @@ export function ChatPanel({
   onLoadOlderMessages,
   onModelChange,
   onPrintMessage,
+  onPromptAttachmentsChange,
   onPromptChange,
   onScrollMessagesToEnd,
   onViewedSelectedSession,
@@ -57,6 +59,7 @@ export function ChatPanel({
   onSubmit,
   projectId,
   prompt,
+  promptAttachments = [],
   promptInputRef,
   piContextWindow,
   readOnlyNotice,
@@ -105,6 +108,7 @@ export function ChatPanel({
   onLoadOlderMessages: () => void;
   onModelChange: (modelKey: string | null, thinkingLevel?: PiThinkingLevel) => void;
   onPrintMessage: (message: MessageBundle, contentHTML: string) => void;
+  onPromptAttachmentsChange: (attachments: PromptAttachment[]) => void;
   onPromptChange: (prompt: string) => void;
   onScrollMessagesToEnd: () => void;
   onViewedSelectedSession?: (reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") => void;
@@ -114,6 +118,7 @@ export function ChatPanel({
   onSubmit: (event: React.FormEvent) => void;
   projectId: string;
   prompt: string;
+  promptAttachments?: PromptAttachment[];
   promptInputRef: RefObject<HTMLTextAreaElement | null>;
   /** Pi bridge 报告的上下文窗口；tokens 未知时徽标仍可展示它。 */
   piContextWindow?: number;
@@ -305,9 +310,12 @@ export function ChatPanel({
       />
       {readOnlyNotice && <Text size="sm" c="dimmed" mt="sm">{readOnlyNotice}</Text>}
       <Composer
+        attachments={promptAttachments}
+        attachmentsDisabled={busy || Boolean(readOnlyNotice) || !selectedSession?.id}
         busy={busy}
         disabled={disabled}
         isMobile={isMobileConsole}
+        onAttachmentsChange={onPromptAttachmentsChange}
         onPromptBlur={() => onViewedSelectedSession?.("prompt-blur")}
         onPromptFocus={() => onViewedSelectedSession?.("prompt-focus")}
         onKeyDown={handlePromptKeyDown}

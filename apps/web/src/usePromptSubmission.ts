@@ -6,6 +6,7 @@ import { isSendShortcutEvent } from "./modelUtils";
 import { acceptPiPromptSubmission, beginPiPromptSubmission, endPiPromptSubmission, settlePiPromptSubmission } from "./piPromptTracking";
 import { fetchPiChatHistoryDelta } from "./piChatCache";
 import { type SendShortcut, useWebStore } from "./store";
+import type { PromptAttachment } from "./promptAttachments";
 
 export type UsePromptSubmissionOptions = {
   activeDirectory: string;
@@ -18,6 +19,8 @@ export type UsePromptSubmissionOptions = {
   isMobileConsole: boolean;
   projectPathInput: string;
   prompt: string;
+  promptAttachments: PromptAttachment[];
+  clearPromptAttachments: () => void;
   piModelChangePending?: boolean;
   resolveSessionTitle: (sessionID: string) => string;
   scrollMessagesToEnd: () => void;
@@ -45,6 +48,8 @@ export function usePromptSubmission({
   isMobileConsole,
   projectPathInput,
   prompt,
+  promptAttachments,
+  clearPromptAttachments,
   piModelChangePending = false,
   resolveSessionTitle,
   scrollMessagesToEnd,
@@ -128,7 +133,7 @@ export function usePromptSubmission({
     const piSession = isValidPiSessionId(selectedSessionId);
     if (!piSession) return;
     if (!selectedDeviceId || !selectedSessionId) return;
-    if (!currentPrompt.trim()) return;
+    if (!currentPrompt.trim() && promptAttachments.length === 0) return;
     if (selectedSessionViewOnly) return;
     if (piModelChangePending) return;
     if (piSession) {
@@ -152,6 +157,7 @@ export function usePromptSubmission({
     const requestRawDraft = currentPrompt;
     const requestRevision = promptRevisionBySessionRef.current.get(requestSessionId) || 0;
     const requestText = currentPrompt.trim();
+    const requestAttachments = promptAttachments.map(({ name, mime, dataBase64 }) => ({ name, mime, dataBase64 }));
     const identityIsCurrent = () => currentUserIdRef.current === requestUserId
       && useWebStore.getState().selectedDeviceId === requestDeviceId
       && useWebStore.getState().selectedSessionId === requestSessionId;
@@ -187,7 +193,7 @@ export function usePromptSubmission({
           // intent first so that baseline cannot flash Idle over a submitted run.
           if (identityIsCurrent()) setSessionStatus("busy");
           useWebStore.getState().setPiSessionRuntimeStatus(requestDeviceId, runtimeProjectPath, requestSessionId, "busy");
-          await promptPiChat(requestDeviceId, requestSessionId, requestText);
+          await promptPiChat(requestDeviceId, requestSessionId, requestText, requestAttachments);
         } catch (error) {
           endPiPromptSubmission(requestUserId, requestDeviceId, requestSessionId, submissionToken);
           if (currentUserIdRef.current === requestUserId) {
@@ -213,6 +219,7 @@ export function usePromptSubmission({
           void logFrontend("warn", "Pi prompt completion reconciliation failed", { message: errorMessage(error), sessionID: requestSessionId });
         });
         clearPromptDraft(requestSessionId);
+        clearPromptAttachments();
         if (identityIsCurrent()) {
           scrollMessagesToEnd();
           setSessionStatus("busy");

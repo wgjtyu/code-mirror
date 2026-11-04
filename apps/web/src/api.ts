@@ -1106,6 +1106,7 @@ export type PiModel = {
   maxOutputTokens?: number;
   reasoning?: boolean;
 };
+export type PiPromptAttachment = { name: string; mime: string; dataBase64: string };
 export type PiThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type PiModelSelection = { providerId: string; modelId: string; thinkingLevel?: PiThinkingLevel };
 export type PiModelCatalog = { models: PiModel[]; current: PiModelSelection | null };
@@ -1123,7 +1124,7 @@ export type PiCodingAgentRequest =
   | { operation: 'session.clone'; sessionId: string }
   | { operation: 'session.name.regenerate'; sessionId: string }
   | { operation: 'chat.history'; sessionId: string; afterMessageId?: string }
-  | { operation: 'chat.prompt'; sessionId: string; prompt: string }
+  | { operation: 'chat.prompt'; sessionId: string; prompt: string; attachments?: PiPromptAttachment[] }
   | { operation: 'chat.cancel'; sessionId: string }
   | { operation: 'chat.compact'; sessionId: string }
   | { operation: 'model.list'; sessionId: string }
@@ -1334,6 +1335,7 @@ function piDirectAgentCommand(request: PiCodingAgentRequest, level: DirectLevel,
       if (request.afterMessageId) cmd.afterMessageId = request.afterMessageId;
       break;
     case "chat.prompt":
+      // chat.prompt 始终走中继；附件可能超过直连帧上限，不能进入这里。
       cmd.prompt = request.prompt;
       break;
     case "model.set":
@@ -1355,8 +1357,13 @@ function piDirectAgentCommand(request: PiCodingAgentRequest, level: DirectLevel,
   return { payload: { method: "POST", path: "/cm/coding-agent", projectPath: routing.directory, projectID: routing.projectId, body: cmd }, isRead };
 }
 
-export async function promptPiChat(deviceId: string, sessionId: string, prompt: string, options: RequestSignalOptions = {}): Promise<void> {
-  await piCodingAgentSend<{ accepted: true }>(deviceId, { operation: 'chat.prompt', sessionId, prompt }, options);
+export async function promptPiChat(deviceId: string, sessionId: string, prompt: string, attachments: PiPromptAttachment[] = [], options: RequestSignalOptions = {}): Promise<void> {
+  await piCodingAgentSend<{ accepted: true }>(deviceId, {
+    operation: 'chat.prompt',
+    sessionId,
+    prompt,
+    ...(attachments.length > 0 ? { attachments } : {}),
+  }, options);
 }
 
 export async function cancelPiChat(deviceId: string, sessionId: string, options: RequestSignalOptions = {}): Promise<void> {

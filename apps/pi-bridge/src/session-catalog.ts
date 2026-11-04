@@ -9,7 +9,7 @@ import { SessionBranchError } from './errors.js'
 import { ChatOperations } from './chat-operations.js'
 import { ModelOperations } from './model-operations.js'
 import type { ApprovalReviewParams, ApprovalReviewResult } from './reviewer.js'
-import type { ActiveEntry, ChatSnapshot, AgentSessionRuntimeLike, PersistedSessionSummary, PiModelRef, PiModelResult, PiProjectResult, PiSessionForkResult, PiSessionResult, PiSessionStatusRef, PiThinkingLevel, SessionFileSnapshot, SessionInfo, SessionManagerInstance, SessionManagerStatic } from './types.js'
+import type { ActiveEntry, ChatSnapshot, AgentSessionRuntimeLike, PersistedSessionSummary, PiModelRef, PiModelResult, PiProjectResult, PiPromptAttachment, PiSessionForkResult, PiSessionResult, PiSessionStatusRef, PiThinkingLevel, SessionFileSnapshot, SessionInfo, SessionManagerInstance, SessionManagerStatic } from './types.js'
 
 export class SidecarSessionCatalog {
     private chatUpdateListener?: (sessionId: string, cwd: string) => void
@@ -1048,7 +1048,7 @@ export class SidecarSessionCatalog {
         return this.chat.chatHistory(params)
     }
 
-    chatPrompt(params: { sessionId: string; cwd: string; prompt: string; signal?: AbortSignal; onAccepted?: () => void; onSettled?: () => void; onCompleted?: () => void }): Promise<{ accepted: true }> {
+    chatPrompt(params: { sessionId: string; cwd: string; prompt: string; attachments?: PiPromptAttachment[]; signal?: AbortSignal; onAccepted?: () => void; onSettled?: () => void; onCompleted?: () => void }): Promise<{ accepted: true }> {
         return this.chat.chatPrompt(params)
     }
 

@@ -58,6 +58,7 @@ import { useStorageStats } from "./useStorageStats";
 import { useShareActions } from "./useShareActions";
 import { useNavigationActions } from "./useNavigationActions";
 import { usePromptSubmission } from "./usePromptSubmission";
+import type { PromptAttachment } from "./promptAttachments";
 import { useSessionCommands } from "./useSessionCommands";
 import { useMessagePrinting } from "./useMessagePrinting";
 import { useIdleSessionHandling } from "./useIdleSessionHandling";
@@ -142,6 +143,8 @@ export function matchesRoutedRoute(
   }
   return false;
 }
+
+const EMPTY_PROMPT_ATTACHMENTS: PromptAttachment[] = [];
 
 export function App() {
   const {
@@ -252,6 +255,24 @@ export function App() {
   const prompt = selectedSessionId
     ? promptDraftBySessionId[selectedSessionId] || ""
     : promptWithoutSession;
+  // 附件按会话保存，切换会话不会把上一会话的文件带到新会话。
+  const [promptAttachmentsBySessionId, setPromptAttachmentsBySessionId] = useState<Record<string, PromptAttachment[]>>({});
+  const promptAttachments = selectedSessionId
+    ? promptAttachmentsBySessionId[selectedSessionId] || EMPTY_PROMPT_ATTACHMENTS
+    : EMPTY_PROMPT_ATTACHMENTS;
+  const setPromptAttachments = (attachments: PromptAttachment[]) => {
+    const sessionId = selectedSessionId;
+    if (!sessionId) return;
+    setPromptAttachmentsBySessionId((current) => {
+      if (attachments.length === 0) {
+        if (!(sessionId in current)) return current;
+        const next = { ...current };
+        delete next[sessionId];
+        return next;
+      }
+      return { ...current, [sessionId]: attachments };
+    });
+  };
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const authForms = useAuthForms({
     auth,
@@ -299,6 +320,10 @@ export function App() {
   useEffect(() => {
     setCurrentUserId(currentUser?.id || "");
   }, [currentUser?.id, setCurrentUserId]);
+  useEffect(() => {
+    // 账号切换时丢弃未发送的附件，避免把上一账号的文件提交到新账号。
+    setPromptAttachmentsBySessionId({});
+  }, [currentUser?.id]);
   const openNotificationTargetRef = useRef<
     (target: NotificationTarget) => void
   >(() => undefined);
@@ -1212,6 +1237,8 @@ export function App() {
       isMobileConsole: Boolean(isMobileConsole),
       projectPathInput,
       prompt,
+      promptAttachments,
+      clearPromptAttachments: () => setPromptAttachments([]),
       piModelChangePending,
       resolveSessionTitle,
       scrollMessagesToEnd,
@@ -1599,7 +1626,9 @@ export function App() {
     projectResourcesByDirectory: derived.projectResourcesByDirectory,
     projectsRefreshing,
     prompt,
+    promptAttachments,
     promptInputRef,
+    onPromptAttachmentsChange: setPromptAttachments,
     recentIdleProjectPaths: derived.recentIdleProjectPaths,
     recentIdleSessionIds: derived.recentIdleSessionIds,
     refreshDevices,

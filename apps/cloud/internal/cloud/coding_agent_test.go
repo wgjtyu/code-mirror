@@ -142,6 +142,11 @@ func TestCodingAgentRequestDecodeViolations(t *testing.T) {
 		{"chat.compact missing sessionId", `{"operation":"chat.compact"}`, http.StatusBadRequest},
 		{"chat.compact null sessionId", `{"operation":"chat.compact","sessionId":null}`, http.StatusBadRequest},
 		{"chat.compact with prompt", `{"operation":"chat.compact","sessionId":"native_abc","prompt":"no"}`, http.StatusBadRequest},
+		{"chat.prompt null prompt", `{"operation":"chat.prompt","sessionId":"native_abc","prompt":null}`, http.StatusBadRequest},
+		{"chat.prompt null attachments", `{"operation":"chat.prompt","sessionId":"native_abc","prompt":"x","attachments":null}`, http.StatusBadRequest},
+		{"chat.prompt unknown attachment field", `{"operation":"chat.prompt","sessionId":"native_abc","prompt":"x","attachments":[{"name":"a.txt","mime":"text/plain","dataBase64":"aGVsbG8=","url":"file:///secret"}]}`, http.StatusBadRequest},
+		{"chat.prompt empty", `{"operation":"chat.prompt","sessionId":"native_abc"}`, http.StatusForbidden},
+		{"chat.prompt unsupported attachment", `{"operation":"chat.prompt","sessionId":"native_abc","prompt":"x","attachments":[{"name":"a.pdf","mime":"application/pdf","dataBase64":"aGVsbG8="}]}`, http.StatusForbidden},
 		{"chat.compact unknown sessionId", `{"operation":"chat.compact","sessionId":"native_1"}`, http.StatusNotFound},
 		{"model.list missing sessionId", `{"operation":"model.list"}`, http.StatusBadRequest},
 		{"model.list with providerId", `{"operation":"model.list","sessionId":"native_abc","providerId":"local"}`, http.StatusBadRequest},
@@ -225,6 +230,40 @@ func TestDecodePiApprovalRequestsAcceptsCanonicalDecisions(t *testing.T) {
 		operation, _, err := decodePiPublicRequest(request)
 		if err != nil || operation != test.operation {
 			t.Errorf("decode %s: operation=%q err=%v", test.body, operation, err)
+		}
+	}
+}
+
+func TestDecodeAndBuildPiChatPromptAttachments(t *testing.T) {
+	body := `{"operation":"chat.prompt","sessionId":"native_session","prompt":"look","attachments":[{"name":"note.txt","mime":"text/plain","dataBase64":"aGVsbG8="}]}`
+	request := httptest.NewRequest(http.MethodPost, "/coding-agent", strings.NewReader(body))
+	operation, _, err := decodePiPublicRequest(request)
+	if err != nil || operation != protocol.PiOpChatPrompt {
+		t.Fatalf("decode chat.prompt: operation=%q err=%v", operation, err)
+	}
+	server := newTestServerWithDB(t)
+	command, err := server.buildAgentCommand(protocol.PiOpChatPrompt, piAuthContext{projectPath: "/work/project", nativeID: "native_1"}, json.RawMessage(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command.Prompt != "look" || len(command.Attachments) != 1 || command.Attachments[0].Name != "note.txt" {
+		t.Fatalf("prompt command = %+v", command)
+	}
+	attachmentOnly := `{"operation":"chat.prompt","sessionId":"native_session","attachments":[{"name":"note.txt","mime":"text/plain","dataBase64":"aGVsbG8="}]}`
+	request = httptest.NewRequest(http.MethodPost, "/coding-agent", strings.NewReader(attachmentOnly))
+	if operation, _, err := decodePiPublicRequest(request); err != nil || operation != protocol.PiOpChatPrompt {
+		t.Fatalf("decode attachment-only prompt: operation=%q err=%v", operation, err)
+	}
+}
+
+func TestDecodePiChatPromptRejectsUnknownAttachmentFields(t *testing.T) {
+	for _, body := range []string{
+		`{"operation":"chat.prompt","sessionId":"native_session","prompt":"x","attachments":[{"name":"a.txt","mime":"text/plain","dataBase64":"aGVsbG8=","url":"file:///secret"}]}`,
+		`{"operation":"chat.prompt","sessionId":"native_session","prompt":"x","attachments":"none"}`,
+	} {
+		request := httptest.NewRequest(http.MethodPost, "/coding-agent", strings.NewReader(body))
+		if _, _, err := decodePiPublicRequest(request); err == nil {
+			t.Fatalf("accepted invalid attachments: %s", body)
 		}
 	}
 }
