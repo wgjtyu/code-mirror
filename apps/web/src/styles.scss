@@ -318,10 +318,48 @@ body {
 }
 
 .recent-session-card {
+  position: relative;
   display: block;
   min-width: 0;
   color: inherit;
   text-decoration: none;
+}
+
+.recent-session-open-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+}
+
+.recent-session-open-overlay:focus-visible {
+  outline: 2px solid var(--cm-blue);
+  outline-offset: -2px;
+}
+
+.recent-session-card-body {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  /* 正文空白区域继续交给整卡打开层，只让标题链接接收点击。 */
+  pointer-events: none;
+}
+
+.recent-session-title-link {
+  color: inherit;
+  text-decoration: none;
+  pointer-events: auto;
+  border-radius: 4px;
+}
+
+.recent-session-title-link:hover {
+  color: var(--cm-blue);
+  text-decoration: underline;
+}
+
+.recent-session-title-link:focus-visible {
+  outline: 2px solid var(--cm-blue);
+  outline-offset: 2px;
 }
 
 .recent-session-header {

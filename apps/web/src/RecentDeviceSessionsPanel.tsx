@@ -9,7 +9,13 @@ import {
   isValidPiSessionId,
 } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
-import { chatPath, recentSessionsPath, trustedReturnToForRecent } from "./routes";
+import {
+  chatPath,
+  deviceListDevicesPath,
+  projectListPath,
+  recentSessionsPath,
+  trustedReturnToForRecent,
+} from "./routes";
 import {
   messageActivityTime,
   previewMessage,
@@ -221,50 +227,88 @@ export function RecentDeviceSessionsPanel({
                       includeIdle: true,
                     })
                   : null;
+              const deviceName = deviceNames.get(sessionDeviceId) || sessionDeviceId;
+              const projectName = projectDisplayName(
+                projects.get(session.projectId),
+                session.directory,
+              );
+              const sessionTitle = session.title?.trim() || session.id.slice(0, 8);
+              const recentReturnTo =
+                trustedReturnToForRecent(
+                  sessionDeviceId,
+                  location.pathname + location.search,
+                ) || recentSessionsPath(sessionDeviceId);
               return (
                 <Paper
-                  component={Link}
-                  to={chatPath(sessionDeviceId, session.projectId, session.id)}
-                  state={{
-                        returnTo: trustedReturnToForRecent(sessionDeviceId, location.pathname + location.search)
-                            || recentSessionsPath(sessionDeviceId),
-                        recentReturnTo: trustedReturnToForRecent(sessionDeviceId, location.pathname + location.search)
-                            || trustedReturnToForRecent(sessionDeviceId, location.state?.returnTo),
-                  }}
                   withBorder
                   p="sm"
                   key={key}
                   data-session-key={key}
                   className="recent-session-card"
-                  aria-label={`Open ${session.title?.trim() || session.id}`}
                 >
-                  <Group
-                    justify="space-between"
-                    gap="xs"
-                    wrap="nowrap"
-                    className="recent-session-header"
-                  >
-                    <Text fw={600} className="recent-session-title">
-                      {allDevices && `${deviceNames.get(sessionDeviceId) || sessionDeviceId} / `}
-                      {projectDisplayName(
-                        projects.get(session.projectId),
-                        session.directory,
-                      )}{" "}
-                      / {session.title?.trim() || session.id.slice(0, 8)}
-                    </Text>
-                    {status && <SessionStatusBadge status={status} />}
-                  </Group>
-                  <Text size="xs" c="dimmed">
-                    <time
-                      dateTime={new Date(session.activityTime).toISOString()}
+                  {/* 整卡打开会话；设备名和项目名链接位于打开层之上。 */}
+                  <Link
+                    className="recent-session-open-overlay"
+                    to={chatPath(sessionDeviceId, session.projectId, session.id)}
+                    state={{
+                      returnTo: recentReturnTo,
+                      recentReturnTo:
+                        trustedReturnToForRecent(
+                          sessionDeviceId,
+                          location.pathname + location.search,
+                        ) ||
+                        trustedReturnToForRecent(
+                          sessionDeviceId,
+                          location.state?.returnTo,
+                        ),
+                    }}
+                    aria-label={`Open ${sessionTitle}`}
+                  />
+                  <Box className="recent-session-card-body">
+                    <Group
+                      justify="space-between"
+                      gap="xs"
+                      wrap="nowrap"
+                      className="recent-session-header"
                     >
-                      {formatLocalDateTime(session.activityTime)}
-                    </time>
-                  </Text>
-                  <Box className="recent-session-preview">
-                    <Badge size="xs">{preview.role}</Badge>
-                    <Text size="xs">{preview.text}</Text>
-                    <Text aria-hidden="true">›</Text>
+                      <Text fw={600} className="recent-session-title">
+                        {allDevices && (
+                          <>
+                            <Link
+                              className="recent-session-title-link"
+                              to={deviceListDevicesPath}
+                              state={{ showDeviceList: true }}
+                              aria-label={`Open device list for ${deviceName}`}
+                            >
+                              {deviceName}
+                            </Link>
+                            {" / "}
+                          </>
+                        )}
+                        <Link
+                          className="recent-session-title-link"
+                          to={projectListPath(sessionDeviceId)}
+                          aria-label={`Open project list for ${projectName}`}
+                        >
+                          {projectName}
+                        </Link>
+                        {" / "}
+                        <span>{sessionTitle}</span>
+                      </Text>
+                      {status && <SessionStatusBadge status={status} />}
+                    </Group>
+                    <Text size="xs" c="dimmed">
+                      <time
+                        dateTime={new Date(session.activityTime).toISOString()}
+                      >
+                        {formatLocalDateTime(session.activityTime)}
+                      </time>
+                    </Text>
+                    <Box className="recent-session-preview">
+                      <Badge size="xs">{preview.role}</Badge>
+                      <Text size="xs">{preview.text}</Text>
+                      <Text aria-hidden="true">›</Text>
+                    </Box>
                   </Box>
                 </Paper>
               );
