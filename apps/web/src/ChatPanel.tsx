@@ -1,6 +1,6 @@
 import { RefObject, useState } from "react";
 import { Link } from "react-router";
-import { ActionIcon, Badge, Box, Button, Card, Group, Popover, Progress, Stack, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
+import { ActionIcon, Box, Button, Card, Group, Progress, Stack, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
 import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconCopyPlus, IconPlugConnected, IconPlugConnectedX, IconProgress, IconRefresh, IconPlayerStopFilled, IconTrash } from "@tabler/icons-react";
 import { MessageBundle, ModelInfo, PiThinkingLevel, Session } from "./api";
 import { Composer } from "./Composer";
@@ -8,8 +8,8 @@ import { MessageBlockSegment, MessageList } from "./MessageList";
 import { ModelPickerModal } from "./ModelPickerModal";
 import { SessionApprovalHistoryModal } from "./SessionApprovalHistoryModal";
 import { SessionStorageInfoPopover } from "./SessionStorageInfoPopover";
-import { ContextUsage, ContextUsageBadge, formatTokenCount } from "./contextUsage";
-import { latestPiTokenSpeed } from "./piEvent";
+import { SessionTokenSpeedPopover } from "./SessionTokenSpeedPopover";
+import { ContextUsage, ContextUsageBadge } from "./contextUsage";
 import { InboxHistoryItem, SendShortcut } from "./store";
 import { SessionStatusDetail } from "./sessionStatus";
 import { formatLocalTime } from "./timeUtils";
@@ -152,23 +152,8 @@ export function ChatPanel({
       compactDisabledReason={contextCompactDisabledReason}
     />
   );
-  // Pi 会话展示最近一次生成的真实输出速度（tok/s）。
-  const tokenSpeed = piTextOnly ? latestPiTokenSpeed(safeMessages) : null;
-  const tokenSpeedBadge = tokenSpeed ? (
-    <Tooltip
-      events={{ hover: true, focus: true, touch: true }}
-      label={
-        tokenSpeed.outputTokens !== undefined
-          ? `${formatTokenCount(tokenSpeed.outputTokens)} output tokens · ${tokenSpeed.tokensPerSecond.toFixed(1)} tok/s`
-          : `Latest generation · ${tokenSpeed.tokensPerSecond.toFixed(1)} tok/s`
-      }
-      withArrow
-    >
-      <Badge className="chat-token-speed" color="gray" variant="light" tabIndex={0} aria-label={`Token speed ${formatTokenSpeed(tokenSpeed.tokensPerSecond)} tokens per second`}>
-        {formatTokenSpeed(tokenSpeed.tokensPerSecond)} tok/s
-      </Badge>
-    </Tooltip>
-  ) : null;
+  // Pi 会话展示所有已测量生成的平均输出速度，点击徽章查看每轮明细。
+  const tokenSpeedBadge = piTextOnly ? <SessionTokenSpeedPopover messages={safeMessages} /> : null;
 
   return (
     <Card className="console-panel chat-panel" shadow="sm" padding="md" radius="xl" withBorder>
@@ -406,11 +391,6 @@ function sessionStatusIcon(sessionStatus: string, detail: SessionStatusDetail, t
   if (sessionStatus === "attention") return { color: "orange", icon: <IconAlertTriangle size={15} stroke={2} />, label: "Needs input" };
   if (sessionStatus === "retry") return { color: "orange", icon: <IconRefresh size={15} stroke={2} />, label: retryStatusLabel(detail) };
   return { color: "gray", icon: <IconCircleDashed size={15} stroke={2} />, label: "Unknown" };
-}
-
-function formatTokenSpeed(value: number) {
-  // 流式速度每次快照都会变化，10 tok/s 以上取整避免徽章抖动。
-  return value >= 10 ? String(Math.round(value)) : value.toFixed(1);
 }
 
 function retryStatusLabel(detail: SessionStatusDetail) {

@@ -223,19 +223,40 @@ export function piChatMessagesToBundles(messages: PiChatMessage[], initialParent
     });
 }
 
-export type PiTokenSpeed = { outputTokens?: number; tokensPerSecond: number };
+export type PiTokenSpeedTurn = {
+    messageId: string;
+    outputTokens: number;
+    tokensPerSecond: number;
+};
 
-// latestPiTokenSpeed 返回最新一条助手消息的实测速度。遇到第一条助手消息就停止，
-// 避免把更早生成的旧速度当成当前值展示。
-export function latestPiTokenSpeed(messages: MessageBundle[]): PiTokenSpeed | null {
-    for (let index = messages.length - 1; index >= 0; index--) {
-        const info = messages[index]?.info;
-        if (info?.role !== "assistant") continue;
+export type PiSessionTokenSpeed = {
+    outputTokens: number;
+    tokensPerSecond: number;
+    turns: PiTokenSpeedTurn[];
+};
+
+// sessionPiTokenSpeed 汇总会话内每条已测量助手消息的生成速度。平均速度按总输出
+// token 除以总生成耗时计算，避免短回复的瞬时高速把整体平均值拉高。只有同时带
+// 输出 token 与速度的消息参与统计；旧会话或重启后缺少指标的消息直接跳过。
+export function sessionPiTokenSpeed(messages: MessageBundle[]): PiSessionTokenSpeed | null {
+    const turns: PiTokenSpeedTurn[] = [];
+    let outputTokens = 0;
+    let elapsedSeconds = 0;
+    for (const message of messages) {
+        const info = message?.info;
+        if (info?.role !== "assistant" || typeof info.id !== "string") continue;
+        const tokens = info.outputTokens;
         const tokensPerSecond = info.outputTokensPerSecond;
-        if (typeof tokensPerSecond !== "number" || !Number.isFinite(tokensPerSecond) || tokensPerSecond <= 0) return null;
-        return { ...(typeof info.outputTokens === "number" ? { outputTokens: info.outputTokens } : {}), tokensPerSecond };
+        if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= 0) continue;
+        if (typeof tokensPerSecond !== "number" || !Number.isFinite(tokensPerSecond) || tokensPerSecond <= 0) continue;
+        turns.push({ messageId: info.id, outputTokens: tokens, tokensPerSecond });
+        outputTokens += tokens;
+        elapsedSeconds += tokens / tokensPerSecond;
     }
-    return null;
+    if (turns.length === 0 || elapsedSeconds <= 0) return null;
+    const average = Math.round((outputTokens / elapsedSeconds) * 10) / 10;
+    if (!Number.isFinite(average) || average <= 0) return null;
+    return { outputTokens, tokensPerSecond: average, turns };
 }
 
 function piToolTitle(tool: PiToolCall): string {
