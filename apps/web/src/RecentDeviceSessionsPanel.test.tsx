@@ -46,25 +46,21 @@ const sessionResources = [
 function LocationProbe({
   onChange,
 }: {
-  onChange: (pathname: string, search: string, state: unknown) => void;
+  onChange: (pathname: string) => void;
 }) {
   const location = useLocation();
-  onChange(location.pathname, location.search, location.state);
+  onChange(location.pathname);
   return null;
 }
 
 function renderPanel(allDevices: boolean) {
   let pathname = "/";
-  let search = "";
-  let state: unknown;
   render(
     <MantineProvider>
       <MemoryRouter initialEntries={["/"]}>
         <LocationProbe
-          onChange={(nextPathname, nextSearch, nextState) => {
+          onChange={(nextPathname) => {
             pathname = nextPathname;
-            search = nextSearch;
-            state = nextState;
           }}
         />
         <RecentDeviceSessionsPanel
@@ -80,8 +76,6 @@ function renderPanel(allDevices: boolean) {
   );
   return {
     getPathname: () => pathname,
-    getSearch: () => search,
-    getState: () => state,
   };
 }
 
@@ -111,33 +105,40 @@ afterEach(() => {
 });
 
 describe("RecentDeviceSessionsPanel title links", () => {
-  it("opens the device list from the device name", async () => {
+  it("opens the device project list from the device name", async () => {
     const view = renderPanel(true);
     const link = await screen.findByRole("link", {
-      name: "Open device list for Mac One",
-    });
-    expect(link).toHaveAttribute("href", "/?view=devices");
-
-    await userEvent.click(link);
-
-    await waitFor(() => expect(view.getPathname()).toBe("/"));
-    expect(view.getSearch()).toBe("?view=devices");
-    expect(view.getState()).toEqual({ showDeviceList: true });
-  });
-
-  it("opens the project list from the project name", async () => {
-    const view = renderPanel(false);
-    expect(
-      screen.queryByRole("link", { name: /Open device list/ }),
-    ).not.toBeInTheDocument();
-    const link = await screen.findByRole("link", {
-      name: "Open project list for Project Alpha",
+      name: "Open project list for device Mac One",
     });
     expect(link).toHaveAttribute("href", "/devices/dev_1/projects");
 
     await userEvent.click(link);
 
-    await waitFor(() => expect(view.getPathname()).toBe("/devices/dev_1/projects"));
+    await waitFor(() =>
+      expect(view.getPathname()).toBe("/devices/dev_1/projects"),
+    );
+  });
+
+  it("opens the project session list from the project name", async () => {
+    const view = renderPanel(false);
+    expect(
+      screen.queryByRole("link", { name: /Open project list for device/ }),
+    ).not.toBeInTheDocument();
+    const link = await screen.findByRole("link", {
+      name: "Open session list for Project Alpha",
+    });
+    expect(link).toHaveAttribute(
+      "href",
+      "/devices/dev_1/projects/proj_1/sessions",
+    );
+
+    await userEvent.click(link);
+
+    await waitFor(() =>
+      expect(view.getPathname()).toBe(
+        "/devices/dev_1/projects/proj_1/sessions",
+      ),
+    );
   });
 
   it("keeps opening the session from the card overlay", async () => {

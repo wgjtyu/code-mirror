@@ -11,9 +11,9 @@ import {
 import { getCachedSessionMessages } from "./messageCacheDb";
 import {
   chatPath,
-  deviceListDevicesPath,
   projectListPath,
   recentSessionsPath,
+  sessionListPath,
   trustedReturnToForRecent,
 } from "./routes";
 import {
@@ -276,9 +276,8 @@ export function RecentDeviceSessionsPanel({
                           <>
                             <Link
                               className="recent-session-title-link"
-                              to={deviceListDevicesPath}
-                              state={{ showDeviceList: true }}
-                              aria-label={`Open device list for ${deviceName}`}
+                              to={projectListPath(sessionDeviceId)}
+                              aria-label={`Open project list for device ${deviceName}`}
                             >
                               {deviceName}
                             </Link>
@@ -287,8 +286,11 @@ export function RecentDeviceSessionsPanel({
                         )}
                         <Link
                           className="recent-session-title-link"
-                          to={projectListPath(sessionDeviceId)}
-                          aria-label={`Open project list for ${projectName}`}
+                          to={sessionListPath(
+                            sessionDeviceId,
+                            session.projectId,
+                          )}
+                          aria-label={`Open session list for ${projectName}`}
                         >
                           {projectName}
                         </Link>
