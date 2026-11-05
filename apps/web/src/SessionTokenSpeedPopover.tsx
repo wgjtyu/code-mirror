@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Badge, Group, Popover, ScrollArea, Stack, Text } from "@mantine/core";
 import { MessageBundle } from "./api";
 import { formatTokenCount } from "./contextUsage";
@@ -8,7 +8,8 @@ import { sessionPiTokenSpeed } from "./piEvent";
 // 输出 token 与实测速度；没有可用指标时不渲染徽章。
 export function SessionTokenSpeedPopover({ messages }: { messages: MessageBundle[] }) {
   const [opened, setOpened] = useState(false);
-  const stats = sessionPiTokenSpeed(messages);
+  // 父组件会因输入草稿等无关状态频繁重渲染，统计只依赖消息列表。
+  const stats = useMemo(() => sessionPiTokenSpeed(messages), [messages]);
   if (!stats) return null;
   // 最新一轮排在最前，长会话无需滚动到底部才能看到当前速度。
   const rows = stats.turns.map((turn, index) => ({ turn, number: index + 1 })).reverse();

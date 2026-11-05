@@ -1,9 +1,98 @@
+import { useEffect, useRef, useState } from "react";
 import { ActionIcon, Button, Card, Group, Progress, Stack, TextInput, Title, Tooltip } from "@mantine/core";
 import { IconArrowLeft } from "@tabler/icons-react";
 import { DeviceProject, ProjectResource } from "./api";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { RecentProjectsList } from "./ProjectList";
 import type { DeletableProject, ProjectListMetrics, ShareableProject } from "./ProjectList";
+
+const PATH_PERSIST_DELAY_MS = 250;
+
+// ProjectPathInput 自己保存输入草稿，只在停顿后或打开项目时写入全局状态。
+// 每个按键都写全局状态会让整个控制台重新渲染，中文输入法编辑时明显卡顿。
+function ProjectPathInput({
+  busy,
+  currentPath,
+  onOpen,
+  onPathChange,
+  selectedDeviceId,
+}: {
+  busy: boolean;
+  currentPath: string;
+  onOpen: (path: string) => void;
+  onPathChange: (value: string) => void;
+  selectedDeviceId: string;
+}) {
+  const [value, setValue] = useState(currentPath);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  // 记录最后一次写入全局状态的值，用来区分外部项目切换和本组件的防抖写回。
+  const lastPersistedRef = useRef(currentPath);
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (currentPath === lastPersistedRef.current) return;
+    lastPersistedRef.current = currentPath;
+    valueRef.current = currentPath;
+    setValue(currentPath);
+    if (persistTimerRef.current) {
+      clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+  }, [currentPath]);
+
+  useEffect(() => () => {
+    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+  }, []);
+
+  function persist(next: string) {
+    lastPersistedRef.current = next;
+    onPathChange(next);
+  }
+
+  function flush() {
+    if (persistTimerRef.current) {
+      clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    if (valueRef.current !== lastPersistedRef.current) persist(valueRef.current);
+  }
+
+  function handleChange(next: string) {
+    valueRef.current = next;
+    setValue(next);
+    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = setTimeout(() => {
+      persistTimerRef.current = null;
+      persist(valueRef.current);
+    }, PATH_PERSIST_DELAY_MS);
+  }
+
+  return (
+    <Group className="project-open-row" gap="xs" align="flex-end" wrap="nowrap">
+      <TextInput
+        className="project-path-input"
+        label="Project path"
+        value={value}
+        onBlur={flush}
+        onChange={(event) => handleChange(event.currentTarget.value)}
+        placeholder="/Users/you/project"
+      />
+      <Button
+        className="project-open-button"
+        variant="light"
+        onClick={() => {
+          flush();
+          onOpen(valueRef.current);
+        }}
+        disabled={!selectedDeviceId || !value.trim()}
+        loading={busy}
+      >
+        Open
+      </Button>
+    </Group>
+  );
+}
 
 export function ProjectPanel({
   busy,
@@ -29,7 +118,7 @@ export function ProjectPanel({
   busy: boolean;
   canOpenPath?: boolean;
   currentPath: string;
-  onOpen: () => void;
+  onOpen: (path: string) => void;
   onBack?: () => void;
   onPathChange: (value: string) => void;
   onRefreshProjects: () => void;
@@ -79,10 +168,13 @@ export function ProjectPanel({
       <Stack className="project-content" gap="sm">
         <RecentProjectsList projects={projects} currentPath={currentPath} idleProjectPaths={idleProjectPaths} projectStatusByPath={projectStatusByPath} onSelect={onSelectProject} onShareProject={onShareProject} onDeleteProject={onDeleteProject} onProjectListMetricsChange={onProjectListMetricsChange} projectResourcesByDirectory={projectResourcesByDirectory} />
         {canOpenPath && (
-          <Group className="project-open-row" gap="xs" align="flex-end" wrap="nowrap">
-            <TextInput className="project-path-input" label="Project path" value={currentPath} onChange={(event) => onPathChange(event.currentTarget.value)} placeholder="/Users/you/project" />
-            <Button className="project-open-button" variant="light" onClick={onOpen} disabled={!selectedDeviceId || !currentPath.trim()} loading={busy}>Open</Button>
-          </Group>
+          <ProjectPathInput
+            busy={busy}
+            currentPath={currentPath}
+            onOpen={onOpen}
+            onPathChange={onPathChange}
+            selectedDeviceId={selectedDeviceId}
+          />
         )}
       </Stack>
     </Card>

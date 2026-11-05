@@ -77,7 +77,7 @@ type UseConsoleLayoutPropsOptions = {
   loadMoreSessions: () => Promise<void> | void;
   loadMoreArchivedSessions: () => Promise<void> | void;
   loadOlderMessages: () => Promise<void> | void;
-  loadSessions: () => Promise<void> | void;
+  loadSessions: (pathOverride?: string) => Promise<void> | void;
   loadSessionMessages: (session: Session) => void;
   onPreferenceChange?: (
     session: Session,
@@ -314,14 +314,15 @@ export function buildConsoleLayoutProps({
     mobileDeviceListProps,
     mobileProjectPanelProps: {
       ...baseProjectPanelProps,
-      onOpen: () => {
-        void loadSessions();
+      onOpen: (path: string) => {
+        setProjectPath(path);
+        void loadSessions(path);
       },
     },
     desktopProjectPanelProps: {
       ...baseProjectPanelProps,
       busy: false,
-      onOpen: () => handleOpenProject(projectPathInput),
+      onOpen: (path: string) => handleOpenProject(path),
       title: selectedDevice?.name || "Project",
     },
     sessionListProps: {

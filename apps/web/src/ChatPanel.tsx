@@ -1,4 +1,4 @@
-import { RefObject, useState } from "react";
+import { RefObject, useCallback, useRef, useState } from "react";
 import { Link } from "react-router";
 import { ActionIcon, Box, Button, Card, Group, Progress, Stack, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
 import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconCopyPlus, IconPlugConnected, IconPlugConnectedX, IconProgress, IconRefresh, IconPlayerStopFilled, IconTrash } from "@tabler/icons-react";
@@ -137,6 +137,15 @@ export function ChatPanel({
   const piTextOnly = true;
   const safeMessages = Array.isArray(messages) ? messages : [];
   const [modelModalOpen, setModelModalOpen] = useState(false);
+  // fork 入口的可见性随会话状态变化，但回调本身必须保持稳定。
+  // 消息列表按回调身份做 memo；不稳定的身份会让每次父组件渲染都重新解析
+  // 全部 Markdown，输入法编辑时会出现明显卡顿。
+  const onForkMessageRef = useRef(onForkMessage);
+  onForkMessageRef.current = onForkMessage;
+  const stableForkMessage = useCallback((messageId: string) => {
+    onForkMessageRef.current?.(messageId);
+  }, []);
+  const forkMessageHandler = onForkMessage ? stableForkMessage : undefined;
   const selectedModel = models.find((model) => model.key === selectedModelKey);
   const modelButtonLabel = selectedModel?.name || selectedModelKey || "Model";
   const modelButtonMeta = selectedModel?.providerName || selectedModel?.providerID || "Prompt model";
@@ -299,7 +308,7 @@ export function ChatPanel({
         historyNotice={piTextOnly ? "Pi history snapshot. Earlier messages and some tool details may not be available." : undefined}
         hasOlderMessages={hasOlderMessages}
         olderMessagesLoading={olderMessagesLoading}
-        onForkMessage={onForkMessage}
+        onForkMessage={forkMessageHandler}
         onLoadOlderMessages={onLoadOlderMessages}
         onPrintMessage={onPrintMessage}
         onScrollToBottom={onScrollMessagesToEnd}
