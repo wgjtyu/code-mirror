@@ -787,6 +787,40 @@ test('chat history reports Pi context usage and drops out-of-range values', asyn
   assert.equal((await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })).contextUsage, null)
 })
 
+test('chat history restores per-generation speed from persisted entries', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const startedAt = Date.now() - 5000
+  const messages = [
+    { role: 'user', content: 'first question', timestamp: startedAt },
+    { role: 'assistant', content: [{ type: 'text', text: 'first answer' }], usage: { output: 100 }, timestamp: startedAt + 1000 },
+    { role: 'user', content: 'second question', timestamp: startedAt + 2000 },
+    { role: 'assistant', content: [{ type: 'text', text: 'second answer' }], usage: { output: 50 }, timestamp: startedAt + 3000 },
+  ]
+  const manager = {
+    ...makeManager(),
+    // 助手消息的 timestamp 是生成开始时间，entry.timestamp 是持久化时间。
+    buildContextEntries: () => [
+      { id: 'u1', parentId: null, type: 'message', timestamp: new Date(startedAt + 1500).toISOString(), message: messages[0] },
+      { id: 'a1', parentId: 'u1', type: 'message', timestamp: new Date(startedAt + 2000).toISOString(), message: messages[1] },
+      { id: 'u2', parentId: 'a1', type: 'message', timestamp: new Date(startedAt + 2500).toISOString(), message: messages[2] },
+      { id: 'a2', parentId: 'u2', type: 'message', timestamp: new Date(startedAt + 3500).toISOString(), message: messages[3] },
+    ],
+  }
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async () => ({
+    session: { abort: async () => {}, state: { messages } },
+    dispose: async () => {},
+  }))
+  await catalog.createSession({ cwd: '/work/proj' })
+  const assistants = (await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })).messages.filter((message) => message.role === 'assistant')
+  assert.equal(assistants.length, 2)
+  assert.equal(assistants[0].outputTokens, 100)
+  assert.equal(assistants[0].outputTokensPerSecond, 100)
+  assert.equal(assistants[1].outputTokens, 50)
+  assert.equal(assistants[1].outputTokensPerSecond, 100)
+})
+
 test('canceling prompt acceptance aborts the running chat runtime', async () => {
   const catalog = new SidecarSessionCatalog()
   const manager = makeManager()

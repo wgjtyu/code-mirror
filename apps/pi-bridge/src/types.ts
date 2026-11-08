@@ -176,8 +176,10 @@ export interface ActiveEntry {
   refreshRun?: Promise<boolean>
   metadataRun?: Promise<PersistedSessionSummary | undefined>
   runtimeTransition?: Promise<void>
-  // 最近一次完成的助手生成的实测结果，仅保存在当前进程内。
-  lastGeneration?: { messageTimestamp: number; outputTokens: number; endedAt: number }
+  // 已完成助手生成的速度数据，按消息时间戳保存。当前进程的 message_end
+  // 测量优先；加载旧会话时用 session entry 时间戳补全，保留每一轮而不是只剩最后一轮。
+  generationSpeeds?: Map<number, { outputTokens: number; elapsedMs: number }>
+  generationSpeedsHydrated?: boolean
   closing: boolean
     unsubscribeChat?: () => void
 }
@@ -220,6 +222,7 @@ export interface SessionEntryLike {
   id: string
   parentId: string | null
   type: string
+  timestamp?: string
   summary?: string
   message?: { role?: string; content?: unknown; timestamp?: number }
 }

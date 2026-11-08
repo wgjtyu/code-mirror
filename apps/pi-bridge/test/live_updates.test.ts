@@ -204,7 +204,7 @@ test('SidecarBridge fake SDK publishes coalesced partials before settlement and 
     assert.equal(runtimes.length, 1)
 })
 
-test('SidecarBridge reports measured output token speed for the latest generation', async (t) => {
+test('SidecarBridge reports measured output token speed for the active generation', async (t) => {
     const { runtimes, history, events, prompt , view} = await liveBridge(t)
     await history()
     const startedAt = Date.now() - 2000
@@ -223,6 +223,43 @@ test('SidecarBridge reports measured output token speed for the latest generatio
     assert.ok((final.outputTokensPerSecond ?? 0) > 0, 'completed speed must be measured')
     // HTTP history reads repair from the same snapshot and keep the metric.
     assert.equal((await history()).messages.at(-1)?.outputTokens, 120)
+})
+
+test('SidecarBridge keeps measured token speed for earlier generations', async (t) => {
+    const { runtimes, history, events, prompt, view } = await liveBridge(t)
+    await history()
+    const sdk = runtimes[0]
+    const firstStartedAt = Date.now() - 2000
+    await prompt()
+    sdk.partial('first answer', { timestamp: firstStartedAt, usage: { output: 100 } })
+    sdk.finish()
+    await waitFor(() => events().at(-1)?.status === 'idle')
+    const first = (await history()).messages.filter((message) => message.role === 'assistant')
+    assert.equal(first.length, 1)
+    assert.equal(first[0].outputTokens, 100)
+    assert.ok((first[0].outputTokensPerSecond ?? 0) > 0)
+
+    await prompt()
+    const secondStartedAt = Date.now() - 1000
+    // 新生成开始时只清理自己的旧测量，不能丢掉第一轮已完成的速度。
+    sdk.emit('message_start', { role: 'assistant', content: [], timestamp: secondStartedAt })
+    sdk.partial('second answer', { timestamp: secondStartedAt, usage: { output: 80 } })
+    await waitFor(() => view().filter((message) => message.role === 'assistant').length === 2)
+    const during = (await history()).messages.filter((message) => message.role === 'assistant')
+    assert.equal(during.length, 2)
+    assert.equal(during[0].outputTokens, 100)
+    assert.ok((during[0].outputTokensPerSecond ?? 0) > 0, 'completed speed must survive the next generation')
+    assert.equal(during[1].outputTokens, 80)
+    assert.ok((during[1].outputTokensPerSecond ?? 0) > 0, 'streaming speed must be measured')
+
+    sdk.finish()
+    await waitFor(() => events().at(-1)?.status === 'idle')
+    const completed = (await history()).messages.filter((message) => message.role === 'assistant')
+    assert.equal(completed.length, 2)
+    assert.equal(completed[0].outputTokens, 100)
+    assert.ok((completed[0].outputTokensPerSecond ?? 0) > 0)
+    assert.equal(completed[1].outputTokens, 80)
+    assert.ok((completed[1].outputTokensPerSecond ?? 0) > 0)
 })
 
 test('SidecarBridge publishes an idle compaction summary', async (t) => {

@@ -117,31 +117,29 @@ export class ChatOperations {
     }
 
 
-    // attachGenerationSpeed 把输出 token 数与速度附到最新一条助手消息。
-    // 流式消息按快照时刻实时估算，已完成消息使用 message_end 时记录的一次性测量。
+    // attachGenerationSpeed 把输出 token 数与速度附到每条有测量的助手消息。
+    // 流式消息按快照时刻实时估算，已完成消息使用 message_end 时记录的耗时。
     private attachGenerationSpeed(entry: ActiveEntry, messages: PiChatMessage[], partial: unknown): void {
-        let target: PiChatMessage | undefined
-        for (let index = messages.length - 1; index >= 0; index--) {
-            if (messages[index].role === 'assistant') {
-                target = messages[index]
-                break
-            }
-        }
-        if (!target) return
-        const targetTimestamp = Date.parse(target.createdAt)
         const streaming = entry.chatRun ? asRecord(partial) : undefined
-        if (streaming?.role === 'assistant' && typeof streaming.timestamp === 'number' && streaming.timestamp === targetTimestamp) {
-            const outputTokens = outputTokensOf(streaming)
-            if (outputTokens > 0) target.outputTokens = outputTokens
-            const speed = tokenSpeed(outputTokens, Date.now() - streaming.timestamp)
-            if (speed !== undefined) target.outputTokensPerSecond = speed
-            return
+        const streamingTimestamp = streaming?.role === 'assistant' && typeof streaming.timestamp === 'number' && Number.isFinite(streaming.timestamp)
+            ? streaming.timestamp
+            : undefined
+        for (const message of messages) {
+            if (message.role !== 'assistant') continue
+            const messageTimestamp = Date.parse(message.createdAt)
+            if (streaming && streamingTimestamp !== undefined && messageTimestamp === streamingTimestamp) {
+                const outputTokens = outputTokensOf(streaming)
+                if (outputTokens > 0) message.outputTokens = outputTokens
+                const speed = tokenSpeed(outputTokens, Date.now() - streamingTimestamp)
+                if (speed !== undefined) message.outputTokensPerSecond = speed
+                continue
+            }
+            const generation = entry.generationSpeeds?.get(messageTimestamp)
+            if (!generation) continue
+            message.outputTokens = generation.outputTokens
+            const speed = tokenSpeed(generation.outputTokens, generation.elapsedMs)
+            if (speed !== undefined) message.outputTokensPerSecond = speed
         }
-        const generation = entry.lastGeneration
-        if (!generation || generation.messageTimestamp !== targetTimestamp) return
-        target.outputTokens = generation.outputTokens
-        const speed = tokenSpeed(generation.outputTokens, generation.endedAt - generation.messageTimestamp)
-        if (speed !== undefined) target.outputTokensPerSecond = speed
     }
 
 

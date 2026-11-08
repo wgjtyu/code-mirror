@@ -9,7 +9,7 @@ import { SessionBranchError } from './errors.js'
 import { ChatOperations } from './chat-operations.js'
 import { ModelOperations } from './model-operations.js'
 import type { ApprovalReviewParams, ApprovalReviewResult } from './reviewer.js'
-import type { ActiveEntry, ChatSnapshot, AgentSessionRuntimeLike, PersistedSessionSummary, PiModelRef, PiModelResult, PiProjectResult, PiPromptAttachment, PiSessionForkResult, PiSessionResult, PiSessionStatusRef, PiThinkingLevel, SessionFileSnapshot, SessionInfo, SessionManagerInstance, SessionManagerStatic } from './types.js'
+import type { ActiveEntry, ChatSnapshot, AgentSessionRuntimeLike, PersistedSessionSummary, PiModelRef, PiModelResult, PiProjectResult, PiPromptAttachment, PiSessionForkResult, PiSessionResult, PiSessionStatusRef, PiThinkingLevel, SessionEntryLike, SessionFileSnapshot, SessionInfo, SessionManagerInstance, SessionManagerStatic } from './types.js'
 
 export class SidecarSessionCatalog {
     private chatUpdateListener?: (sessionId: string, cwd: string) => void
@@ -81,8 +81,14 @@ export class SidecarSessionCatalog {
             // 压缩可以在空闲时由 Pi TUI 触发；即使没有 chatRun 也要发布摘要。
             if (!entry.chatRun && event.type !== 'compaction_end') return
             if (!['message_start', 'message_update', 'message_end', 'tool_execution_end', 'compaction_end'].includes(event.type)) return
-            // 新生成开始时丢弃上一轮的速度，避免流式期间展示旧数据。
-            if (event.type === 'message_start' && asRecord(event.message)?.role === 'assistant') entry.lastGeneration = undefined
+            // 新生成可能复用旧时间戳（重试或替换）。只删除该条旧测量，
+            // 不能清空其他已完成生成的速度。
+            if (event.type === 'message_start') {
+                const started = asRecord(event.message)
+                if (started?.role === 'assistant' && typeof started.timestamp === 'number' && Number.isFinite(started.timestamp)) {
+                    entry.generationSpeeds?.delete(started.timestamp)
+                }
+            }
             if (event.type === 'message_end') this.recordGeneration(entry, event.message)
             // 只有消息或工具边界才算活动时间。流式 token 更新会改变正文，但不应该
             // 改变目录索引的活动时间（协议约定它以索引扫描周期为粒度）。
@@ -105,13 +111,45 @@ export class SidecarSessionCatalog {
     }
 
     // recordGeneration 在 message_end 时记录一次已完成生成的输出 token 与耗时。
-    // SDK 只在结束时给出最终 usage，事件到达时间即生成结束时间。
+    // SDK 只在结束时给出最终 usage，事件到达时间即生成结束时间。历史生成按消息
+    // 时间戳保留，后续快照可以继续展示它们。
     private recordGeneration(entry: ActiveEntry, message: unknown): void {
         const record = asRecord(message)
         if (!record || record.role !== 'assistant' || typeof record.timestamp !== 'number' || !Number.isFinite(record.timestamp)) return
         const outputTokens = outputTokensOf(record)
         if (outputTokens <= 0) return
-        entry.lastGeneration = { messageTimestamp: record.timestamp, outputTokens, endedAt: Date.now() }
+        const elapsedMs = Date.now() - record.timestamp
+        if (elapsedMs <= 0) return
+        entry.generationSpeeds ??= new Map()
+        entry.generationSpeeds.set(record.timestamp, { outputTokens, elapsedMs })
+    }
+
+    // hydrateGenerationSpeeds 在打开旧会话时用 session entry 的写入时间补全历史速度。
+    // 助手消息的 message.timestamp 是生成开始时间，entry.timestamp 是 message_end 后的
+    // 持久化时间，两者之差可恢复该轮耗时。当前进程已有的测量优先，不覆盖。
+    private hydrateGenerationSpeeds(entry: ActiveEntry): void {
+        if (entry.generationSpeedsHydrated) return
+        entry.generationSpeedsHydrated = true
+        let entries: SessionEntryLike[] | undefined
+        try {
+            entries = entry.manager.buildContextEntries?.()
+        } catch {
+            return
+        }
+        if (!entries) return
+        for (const item of entries) {
+            if (item.type !== 'message') continue
+            const message = asRecord(item.message)
+            if (!message || message.role !== 'assistant') continue
+            const messageTimestamp = message.timestamp
+            const recordedAt = typeof item.timestamp === 'string' ? Date.parse(item.timestamp) : NaN
+            if (typeof messageTimestamp !== 'number' || !Number.isFinite(messageTimestamp) || !Number.isFinite(recordedAt)) continue
+            const elapsedMs = recordedAt - messageTimestamp
+            const outputTokens = outputTokensOf(message)
+            if (elapsedMs <= 0 || outputTokens <= 0) continue
+            entry.generationSpeeds ??= new Map()
+            if (!entry.generationSpeeds.has(messageTimestamp)) entry.generationSpeeds.set(messageTimestamp, { outputTokens, elapsedMs })
+        }
     }
 
     private activeSummary(entry: ActiveEntry): PiSessionResult {
@@ -964,9 +1002,12 @@ export class SidecarSessionCatalog {
     entry.sessionVersion = loaded.version
     entry.messageCount = Math.max(entry.messageCount, runtime.session.state?.messages?.length ?? 0)
     entry.persisted = true
+    // 新 manager 可能包含外部追加的消息，需要重新扫描历史速度。
+    entry.generationSpeedsHydrated = false
     // 外部写入已改变会话文件，目录扫描缓存必须失效。
     this.invalidateSessionInfos()
     if (persisted) this.mergePersistedSummary(entry, persisted)
+    this.hydrateGenerationSpeeds(entry)
     this.bindChatUpdates(entry)
     try {
       await this.disposeRuntime(previousRuntime)
@@ -990,11 +1031,15 @@ export class SidecarSessionCatalog {
     if (entry.closing || this.activeEntry(params.cwd, params.sessionId) !== entry) throw new Error('session is closing')
     if (entry.chatReady) {
         this.bindChatUpdates(entry)
+        this.hydrateGenerationSpeeds(entry)
         return entry
     }
     if (entry.runtimeTransition) {
       await entry.runtimeTransition
-      if (entry.chatReady && this.activeEntry(params.cwd, params.sessionId) === entry) return entry
+      if (entry.chatReady && this.activeEntry(params.cwd, params.sessionId) === entry) {
+        this.hydrateGenerationSpeeds(entry)
+        return entry
+      }
       throw new Error('chat runtime unavailable')
     }
     if (!this.chatRuntimeFactory) throw new Error('chat runtime unavailable')
@@ -1025,6 +1070,7 @@ export class SidecarSessionCatalog {
     } finally {
       if (entry.runtimeTransition === transition) entry.runtimeTransition = undefined
     }
+    this.hydrateGenerationSpeeds(entry)
     return entry
   }
 
