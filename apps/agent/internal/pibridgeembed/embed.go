@@ -5,13 +5,16 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +59,14 @@ const (
 	notices     = "assets/THIRD_PARTY_NOTICES.md"
 )
 
+// retainedBridgeVersions 是磁盘上保留的最新版本数量。运行中的 Agent 所嵌入
+// 的版本总是额外保留，因此实际目录数可能达到该值加一。
+const retainedBridgeVersions = 3
+
+// bridgeVersionPattern 只匹配物化目录使用的 16 位十六进制版本名。清理时用它
+// 排除未知目录，避免误删用户或其他程序的数据。
+var bridgeVersionPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
 // Materialize writes the embedded bridge into a versioned cache directory and
 // installs its pinned Pi SDK dependencies there. The package directory is the
 // module root so Node's normal module resolution finds node_modules.
@@ -81,11 +92,7 @@ func MaterializeWithObserver(ctx context.Context, nodePath string, observe Obser
 
 func materialize(ctx context.Context, nodePath string, data map[string][]byte, observe Observer) (string, error) {
 	started := time.Now()
-	hash := sha256.New()
-	for _, name := range []string{bridgeMain, packageJSON, packageLock, notices} {
-		_, _ = hash.Write(data[name])
-	}
-	version := hex.EncodeToString(hash.Sum(nil))[:16]
+	version := bridgeVersion(data)
 	emit := func(outcome, category string, cacheHit bool) {
 		if observe != nil {
 			observe(Observation{Outcome: outcome, BridgeVersion: version, Duration: time.Since(started), CacheHit: cacheHit, Category: category})
@@ -139,6 +146,81 @@ func materialize(ctx context.Context, nodePath string, data map[string][]byte, o
 	}
 	emit(OutcomeSucceeded, "", false)
 	return filepath.Join(root, "main.js"), nil
+}
+
+// bridgeVersion 计算一组桥接文件的内容版本。它只覆盖四个物化文件，因此
+// 相同内容总是映射到同一个缓存目录。
+func bridgeVersion(data map[string][]byte) string {
+	hash := sha256.New()
+	for _, name := range []string{bridgeMain, packageJSON, packageLock, notices} {
+		_, _ = hash.Write(data[name])
+	}
+	return hex.EncodeToString(hash.Sum(nil))[:16]
+}
+
+// PruneCache 删除过期的桥接物化目录，只保留最新的
+// retainedBridgeVersions 个版本，并额外保留当前 Agent 嵌入的版本。它供 Agent
+// 启动时调用；任何删除失败都只返回错误，不影响启动流程。
+func PruneCache() error {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return fmt.Errorf("locate Pi bridge cache: %w", err)
+	}
+	return pruneCache(filepath.Join(cache, "code-mirror-agent", "pi-bridge"), retainedBridgeVersions, embeddedBridgeVersion())
+}
+
+// embeddedBridgeVersion 返回当前 Agent 嵌入的桥接版本。资源不可用时返回空
+// 字符串，清理逻辑会退化为只按数量保留。
+func embeddedBridgeVersion() string {
+	data, err := embeddedFiles()
+	if err != nil {
+		return ""
+	}
+	return bridgeVersion(data)
+}
+
+// pruneCache 按目录修改时间从新到旧保留 keep 个版本目录，并始终跳过
+// preservedVersion。未知名称和非目录条目不会被删除。
+func pruneCache(root string, keep int, preservedVersion string) error {
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read Pi bridge cache: %w", err)
+	}
+	type versionEntry struct {
+		name     string
+		modified time.Time
+	}
+	versions := make([]versionEntry, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() || !bridgeVersionPattern.MatchString(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			// 目录可能在读取期间被并发清理；跳过即可。
+			continue
+		}
+		versions = append(versions, versionEntry{name: entry.Name(), modified: info.ModTime()})
+	}
+	sort.Slice(versions, func(i, j int) bool {
+		if versions[i].modified.Equal(versions[j].modified) {
+			return versions[i].name > versions[j].name
+		}
+		return versions[i].modified.After(versions[j].modified)
+	})
+	var errs []error
+	for index, version := range versions {
+		if index < keep || version.name == preservedVersion {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(root, version.name)); err != nil {
+			errs = append(errs, fmt.Errorf("remove Pi bridge version %s: %w", version.name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 const maxClassifiedNPMOutputBytes = 64 << 10

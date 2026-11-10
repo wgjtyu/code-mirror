@@ -12,6 +12,7 @@ import (
 
 	"code-mirror/apps/agent/internal/agent"
 	agentlog "code-mirror/apps/agent/internal/logging"
+	"code-mirror/apps/agent/internal/pibridgeembed"
 	"code-mirror/apps/agent/internal/update"
 	"code-mirror/apps/agent/internal/updater"
 	"github.com/wailsapp/wails/v2"
@@ -305,6 +306,7 @@ func (a *DesktopApp) CheckForUpdate() (UpdateCheckResult, error) {
 
 func (a *DesktopApp) startup(ctx context.Context) {
 	a.logger.Info("agent desktop starting", zap.String("environment", Environment), zap.String("logPath", a.logPath))
+	a.prunePiBridgeCache()
 	a.mu.Lock()
 	a.ctx = ctx
 	detached := a.restartLocked()
@@ -313,6 +315,16 @@ func (a *DesktopApp) startup(ctx context.Context) {
 		detached.Stop()
 	}
 	a.emitStatus()
+}
+
+// prunePiBridgeCache 在后台删除过期的 Pi 桥接物化目录。清理不能阻塞桌面窗口
+// 启动，失败也只记录日志。具体保留规则见 pibridgeembed.PruneCache。
+func (a *DesktopApp) prunePiBridgeCache() {
+	go func() {
+		if err := pibridgeembed.PruneCache(); err != nil {
+			a.logger.Warn("Pi bridge cache prune failed", zap.Error(err))
+		}
+	}()
 }
 
 func (a *DesktopApp) restartLocked() *agent.PiRuntime {

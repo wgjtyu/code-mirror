@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestEmbeddedBridgeUsesSecondBasedShellTimeouts(t *testing.T) {
@@ -252,5 +253,116 @@ func writeExecutable(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPruneCacheKeepsNewestVersions(t *testing.T) {
+	root := t.TempDir()
+	names := []string{
+		"0000000000000001",
+		"0000000000000002",
+		"0000000000000003",
+		"0000000000000004",
+		"0000000000000005",
+	}
+	for index, name := range names {
+		writeVersionDir(t, root, name, time.Unix(int64(index+1), 0))
+	}
+
+	if err := pruneCache(root, 3, ""); err != nil {
+		t.Fatalf("pruneCache: %v", err)
+	}
+	for _, name := range names[:2] {
+		assertMissing(t, filepath.Join(root, name))
+	}
+	for _, name := range names[2:] {
+		assertDirectory(t, filepath.Join(root, name))
+	}
+}
+
+func TestPruneCacheAlwaysKeepsEmbeddedVersion(t *testing.T) {
+	root := t.TempDir()
+	for index, name := range []string{
+		"0000000000000001",
+		"0000000000000002",
+		"0000000000000003",
+		"0000000000000004",
+		"0000000000000005",
+	} {
+		writeVersionDir(t, root, name, time.Unix(int64(index+1), 0))
+	}
+
+	// 模拟降级：当前嵌入版本比最新的三个版本都旧。
+	if err := pruneCache(root, 3, "0000000000000001"); err != nil {
+		t.Fatalf("pruneCache: %v", err)
+	}
+	assertDirectory(t, filepath.Join(root, "0000000000000001"))
+	assertMissing(t, filepath.Join(root, "0000000000000002"))
+	for _, name := range []string{"0000000000000003", "0000000000000004", "0000000000000005"} {
+		assertDirectory(t, filepath.Join(root, name))
+	}
+}
+
+func TestPruneCacheLeavesUnknownEntries(t *testing.T) {
+	root := t.TempDir()
+	for index, name := range []string{"0000000000000001", "0000000000000002"} {
+		writeVersionDir(t, root, name, time.Unix(int64(index+1), 0))
+	}
+	unknownDir := filepath.Join(root, "not-a-bridge-version")
+	if err := os.Mkdir(unknownDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unknownFile := filepath.Join(root, "notes.txt")
+	if err := os.WriteFile(unknownFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pruneCache(root, 1, ""); err != nil {
+		t.Fatalf("pruneCache: %v", err)
+	}
+	assertMissing(t, filepath.Join(root, "0000000000000001"))
+	assertDirectory(t, filepath.Join(root, "0000000000000002"))
+	assertDirectory(t, unknownDir)
+	if _, err := os.Stat(unknownFile); err != nil {
+		t.Fatalf("unknown file was removed: %v", err)
+	}
+}
+
+func TestPruneCacheToleratesMissingRoot(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	if err := pruneCache(missing, 3, ""); err != nil {
+		t.Fatalf("pruneCache on missing root: %v", err)
+	}
+}
+
+func writeVersionDir(t *testing.T, root, name string, modified time.Time) {
+	t.Helper()
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Join(path, "node_modules"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "node_modules", "marker"), []byte(name), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, modified, modified); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertDirectory(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("expected directory %s: %v", path, err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("expected directory %s, got a file", path)
+	}
+}
+
+func assertMissing(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to be removed, stat error = %v", path, err)
 	}
 }
