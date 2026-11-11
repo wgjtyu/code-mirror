@@ -3,6 +3,7 @@ import { Badge, Group, Popover, ScrollArea, Stack, Text } from "@mantine/core";
 import { MessageBundle } from "./api";
 import { formatTokenCount } from "./contextUsage";
 import { sessionPiTokenSpeed } from "./piEvent";
+import { formatLocalTime } from "./timeUtils";
 
 // SessionTokenSpeedPopover 展示会话的平均生成速度。点击徽章展开每轮助手消息的
 // 输出 token 与实测速度；没有可用指标时不渲染徽章。
@@ -40,14 +41,20 @@ export function SessionTokenSpeedPopover({ messages }: { messages: MessageBundle
           </Stack>
           <ScrollArea.Autosize mah={260} type="auto" offsetScrollbars>
             <Stack gap={0}>
-              {rows.map(({ turn, number }) => (
-                <Group key={turn.messageId} className="token-speed-row" gap="md" justify="space-between" wrap="nowrap">
-                  <Text c="dimmed" size="xs">Turn {number}</Text>
-                  <Text className="token-speed-value" size="xs">
-                    {formatTokenCount(turn.outputTokens)} tokens · {formatTokenSpeed(turn.tokensPerSecond)} tok/s
-                  </Text>
-                </Group>
-              ))}
+              {rows.map(({ turn, number }) => {
+                const completedAt = turn.completedAt === undefined ? "" : formatLocalTime(turn.completedAt, { seconds: true });
+                return (
+                  <Group key={turn.messageId} className="token-speed-row" gap="md" justify="space-between" wrap="nowrap">
+                    <Text c="dimmed" size="xs">Turn {number}</Text>
+                    <Stack align="flex-end" gap={0}>
+                      <Text className="token-speed-value" size="xs">
+                        {formatTokenCount(turn.outputTokens)} tokens · {formatTokenSpeed(turn.tokensPerSecond)} tok/s
+                      </Text>
+                      {completedAt && <Text c="dimmed" size="xs">Completed {completedAt}</Text>}
+                    </Stack>
+                  </Group>
+                );
+              })}
             </Stack>
           </ScrollArea.Autosize>
         </Stack>

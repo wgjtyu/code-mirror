@@ -227,6 +227,8 @@ export type PiTokenSpeedTurn = {
     messageId: string;
     outputTokens: number;
     tokensPerSecond: number;
+    // 由消息开始时间与生成耗时推算的完成时刻；缺少开始时间时省略。
+    completedAt?: number;
 };
 
 export type PiSessionTokenSpeed = {
@@ -249,9 +251,14 @@ export function sessionPiTokenSpeed(messages: MessageBundle[]): PiSessionTokenSp
         const tokensPerSecond = info.outputTokensPerSecond;
         if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= 0) continue;
         if (typeof tokensPerSecond !== "number" || !Number.isFinite(tokensPerSecond) || tokensPerSecond <= 0) continue;
-        turns.push({ messageId: info.id, outputTokens: tokens, tokensPerSecond });
+        const startedAt = info.time;
+        const turnElapsedSeconds = tokens / tokensPerSecond;
+        const completedAt = typeof startedAt === "number" && Number.isFinite(startedAt) && startedAt > 0
+            ? Math.round(startedAt + turnElapsedSeconds * 1000)
+            : undefined;
+        turns.push({ messageId: info.id, outputTokens: tokens, tokensPerSecond, ...(completedAt !== undefined ? { completedAt } : {}) });
         outputTokens += tokens;
-        elapsedSeconds += tokens / tokensPerSecond;
+        elapsedSeconds += turnElapsedSeconds;
     }
     if (turns.length === 0 || elapsedSeconds <= 0) return null;
     const average = Math.round((outputTokens / elapsedSeconds) * 10) / 10;

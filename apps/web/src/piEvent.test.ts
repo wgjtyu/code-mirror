@@ -140,6 +140,7 @@ describe("Pi chat events", () => {
 
   it("averages token speed across measured assistant turns", () => {
     const at = "2026-01-01T00:00:00Z";
+    const startedAt = Date.parse(at);
     const bundles = (messages: PiChatMessage[]) => piChatMessagesToBundles(messages);
     expect(sessionPiTokenSpeed([])).toBeNull();
     // 没有输出 token 或速度的消息不参与统计。
@@ -156,8 +157,8 @@ describe("Pi chat events", () => {
       // 130 token /（10/5 + 120/30）秒 = 21.7 tok/s，按生成耗时加权而不是简单平均。
       tokensPerSecond: 21.7,
       turns: [
-        { messageId: "pim_a", outputTokens: 10, tokensPerSecond: 5 },
-        { messageId: "pim_b", outputTokens: 120, tokensPerSecond: 30 },
+        { messageId: "pim_a", outputTokens: 10, tokensPerSecond: 5, completedAt: startedAt + 2000 },
+        { messageId: "pim_b", outputTokens: 120, tokensPerSecond: 30, completedAt: startedAt + 4000 },
       ],
     });
   });
