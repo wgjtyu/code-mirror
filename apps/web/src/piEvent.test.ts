@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parsePiChatReplacement, piChatEventGap, piChatMessagesToBundles, reducePiChatReplacement, sessionPiTokenSpeed } from "./piEvent";
+import { parsePiChatReplacement, piChatEventGap, piChatMessagesToBundles, reducePiChatReplacement, sessionPiEndedAt, sessionPiTokenSpeed } from "./piEvent";
 import type { PiChatMessage, PiToolCall } from "./api";
 import { extractToolDetail } from "./messagePartLookup";
 
@@ -161,6 +161,22 @@ describe("Pi chat events", () => {
         { messageId: "pim_b", outputTokens: 120, tokensPerSecond: 30, completedAt: startedAt + 4000 },
       ],
     });
+  });
+
+  it("uses the last assistant turn to derive the session end time", () => {
+    const at = "2026-01-01T00:00:00Z";
+    const startedAt = Date.parse(at);
+    const bundles = (messages: PiChatMessage[]) => piChatMessagesToBundles(messages);
+    expect(sessionPiEndedAt([])).toBeUndefined();
+    expect(sessionPiEndedAt(bundles([
+      { id: "pim_a", role: "assistant", text: "old", createdAt: at, outputTokens: 10, outputTokensPerSecond: 5 },
+      { id: "pim_u", role: "user", text: "follow up", createdAt: at },
+    ]))).toBe(startedAt + 2000);
+    // 最后一条助手消息缺少指标时不回退到更早的轮次。
+    expect(sessionPiEndedAt(bundles([
+      { id: "pim_a", role: "assistant", text: "old", createdAt: at, outputTokens: 10, outputTokensPerSecond: 5 },
+      { id: "pim_b", role: "assistant", text: "new", createdAt: at },
+    ]))).toBeUndefined();
   });
 
   it("converts read-only tools to standard tool cards", () => {

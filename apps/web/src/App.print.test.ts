@@ -78,15 +78,27 @@ describe("messagePrintCSS", () => {
     expect(messagePrintCSS({ marginsMm: margins(18), fontSizePt: 4 })).toContain("font-size: 8pt;");
   });
 
-  it("renders an escaped print document header", () => {
+  it("renders an escaped print document header with the session end time", () => {
     const html = printDocumentHeaderHTML({
       projectName: "code <mirror>",
       sessionName: "Fix & test \"print\"",
       printedAt: "2026-07-01 11:32:10",
+      endedAt: "2026-07-01 11:30:05",
     });
 
     expect(html).toContain("code &lt;mirror&gt; / Fix &amp; test &quot;print&quot;");
-    expect(html).toContain("Printed 2026-07-01 11:32:10");
+    expect(html).toContain("Ended 2026-07-01 11:30:05 · Printed 2026-07-01 11:32:10");
     expect(html).toContain('class="print-document-header"');
+  });
+
+  it("omits the session end time when it is unavailable", () => {
+    const html = printDocumentHeaderHTML({
+      projectName: "Code Mirror",
+      sessionName: "Session",
+      printedAt: "2026-07-01 11:32:10",
+    });
+
+    expect(html).toContain(">Printed 2026-07-01 11:32:10<");
+    expect(html).not.toContain("Ended");
   });
 });

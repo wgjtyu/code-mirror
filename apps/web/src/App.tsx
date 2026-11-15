@@ -1067,6 +1067,7 @@ export function App() {
 
   const { canPrintMessage, printMessage } = useMessagePrinting({
     activeDirectory,
+    messages,
     printCustomFontFamily,
     printDebugEnabled,
     printFontPreset,
@@ -1078,6 +1079,7 @@ export function App() {
     resolveSessionTitle,
     selectedSession: derived.selectedSession,
     selectedSessionId,
+    sessionStatus,
     setError,
   });
   const projectDeletion = useProjectDeletion({

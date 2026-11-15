@@ -1,9 +1,10 @@
 import { clampPrintMarginMm, type PrintMarginsMm } from "./printSettings";
 import { formatLocalDateTime } from "./timeUtils";
 
-export function printDocumentHeaderHTML({ projectName, sessionName, printedAt }: { projectName: string; sessionName: string; printedAt: string }) {
+export function printDocumentHeaderHTML({ projectName, sessionName, printedAt, endedAt }: { projectName: string; sessionName: string; printedAt: string; endedAt?: string }) {
   const title = [projectName, sessionName].map((value) => value.trim()).filter(Boolean).join(" / ") || "Code Mirror";
-  return `<header class="print-document-header"><div class="print-document-title">${escapeHTML(title)}</div><div class="print-document-meta">Printed ${escapeHTML(printedAt)}</div></header>`;
+  const meta = endedAt ? `Ended ${endedAt} · Printed ${printedAt}` : `Printed ${printedAt}`;
+  return `<header class="print-document-header"><div class="print-document-title">${escapeHTML(title)}</div><div class="print-document-meta">${escapeHTML(meta)}</div></header>`;
 }
 
 export function formatPrintDateTime(date: Date) {

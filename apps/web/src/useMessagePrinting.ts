@@ -1,12 +1,14 @@
 import { useCallback, useRef } from "react";
-import { MessageBundle, ProjectResource, Session } from "./api";
+import { isPiProjectWorkspaceKey, MessageBundle, ProjectResource, Session } from "./api";
 import { projectName } from "./appHelpers";
 import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 import { printableMessageMarkdown } from "./messageUtils";
+import { sessionPiEndedAt } from "./piEvent";
 import type { PrintMarginsMm } from "./printSettings";
 
 type UseMessagePrintingOptions = {
   activeDirectory: string;
+  messages: MessageBundle[];
   printCustomFontFamily: string;
   printDebugEnabled: boolean;
   printFontPreset: string;
@@ -18,11 +20,13 @@ type UseMessagePrintingOptions = {
   resolveSessionTitle: (sessionID: string) => string;
   selectedSession?: Session;
   selectedSessionId: string;
+  sessionStatus: string;
   setError: (error: string) => void;
 };
 
 export function useMessagePrinting({
   activeDirectory,
+  messages,
   printCustomFontFamily,
   printDebugEnabled,
   printFontPreset,
@@ -34,6 +38,7 @@ export function useMessagePrinting({
   resolveSessionTitle,
   selectedSession,
   selectedSessionId,
+  sessionStatus,
   setError,
 }: UseMessagePrintingOptions) {
   // Both callbacks keep a stable identity so the message list can memoize
@@ -65,7 +70,17 @@ export function useMessagePrinting({
     const printProjectPath = selectedSession?.directory || activeDirectory || projectPathInput.trim();
     const printProjectName = (printProjectPath && projectResourcesByDirectory[printProjectPath]?.title?.trim()) || (printProjectPath ? projectName(printProjectPath) : "Project");
     const printSessionName = selectedSession?.title?.trim() || resolveSessionTitle(selectedSessionId);
+    // 只有 Pi 消息带逐轮速度；会话仍在生成时没有结束时刻。
+    // 旧 Pi 会话缺少速度指标时，退回目录里的最后活动时间。
+    const isPiSession = isPiProjectWorkspaceKey(selectedSession?.directory || activeDirectory);
+    const printEndedAt = isPiSession && sessionStatus !== "busy" && sessionStatus !== "retry"
+      ? sessionPiEndedAt(messages) ?? selectedSession?.lastActivityTime
+      : undefined;
+    const printEndedAtText = typeof printEndedAt === "number" && Number.isFinite(printEndedAt) && printEndedAt > 0
+      ? formatPrintDateTime(new Date(printEndedAt))
+      : "";
     const printHeaderHTML = printDocumentHeaderHTML({
+      endedAt: printEndedAtText,
       printedAt: formatPrintDateTime(new Date()),
       projectName: printProjectName,
       sessionName: printSessionName,

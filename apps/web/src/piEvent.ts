@@ -237,6 +237,31 @@ export type PiSessionTokenSpeed = {
     turns: PiTokenSpeedTurn[];
 };
 
+// piMessageCompletedAt 由助手消息的开始时间与实测速度推算完成时刻。速度是输出
+// token 除以生成耗时，因此反推的耗时只用于展示，误差在秒级以内。
+function piMessageCompletedAt(message: MessageBundle): number | undefined {
+    const info = message?.info;
+    if (info?.role !== "assistant") return undefined;
+    const startedAt = info.time;
+    const tokens = info.outputTokens;
+    const tokensPerSecond = info.outputTokensPerSecond;
+    if (typeof startedAt !== "number" || !Number.isFinite(startedAt) || startedAt <= 0) return undefined;
+    if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= 0) return undefined;
+    if (typeof tokensPerSecond !== "number" || !Number.isFinite(tokensPerSecond) || tokensPerSecond <= 0) return undefined;
+    return Math.round(startedAt + (tokens / tokensPerSecond) * 1000);
+}
+
+// sessionPiEndedAt 返回会话最后一条已完成助手消息的完成时刻。只看最后一条
+// 助手消息，避免跳过缺少指标的回复后展示更早的时间。
+export function sessionPiEndedAt(messages: MessageBundle[]): number | undefined {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const message = messages[index];
+        if (message?.info?.role !== "assistant") continue;
+        return piMessageCompletedAt(message);
+    }
+    return undefined;
+}
+
 // sessionPiTokenSpeed 汇总会话内每条已测量助手消息的生成速度。平均速度按总输出
 // token 除以总生成耗时计算，避免短回复的瞬时高速把整体平均值拉高。只有同时带
 // 输出 token 与速度的消息参与统计；旧会话或重启后缺少指标的消息直接跳过。
@@ -251,11 +276,8 @@ export function sessionPiTokenSpeed(messages: MessageBundle[]): PiSessionTokenSp
         const tokensPerSecond = info.outputTokensPerSecond;
         if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= 0) continue;
         if (typeof tokensPerSecond !== "number" || !Number.isFinite(tokensPerSecond) || tokensPerSecond <= 0) continue;
-        const startedAt = info.time;
         const turnElapsedSeconds = tokens / tokensPerSecond;
-        const completedAt = typeof startedAt === "number" && Number.isFinite(startedAt) && startedAt > 0
-            ? Math.round(startedAt + turnElapsedSeconds * 1000)
-            : undefined;
+        const completedAt = piMessageCompletedAt(message);
         turns.push({ messageId: info.id, outputTokens: tokens, tokensPerSecond, ...(completedAt !== undefined ? { completedAt } : {}) });
         outputTokens += tokens;
         elapsedSeconds += turnElapsedSeconds;
