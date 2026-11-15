@@ -264,8 +264,8 @@ func TestSessionPreferenceRequiresKnownSession(t *testing.T) {
 	admin := currentUser(t, server, adminCookie)
 	device := createDeviceForTest(t, server, adminCookie, "preference-root-device").Device
 	projectDirectory := "/workspace/preferences"
-	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"project_raw","worktree":"/workspace/preferences"}]`)})
-	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDirectory}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_root","title":"Root","directory":"/workspace/preferences"}]`)})
+	server.seedPiMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"project_raw","worktree":"/workspace/preferences"}]`)})
+	server.seedPiMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDirectory}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_root","title":"Root","directory":"/workspace/preferences"}]`)})
 
 	session, err := server.resources.sessionByID("ses_root")
 	if err != nil {
@@ -299,8 +299,8 @@ func seedPreferenceSession(t *testing.T, server *Server, cookie *http.Cookie) (U
 	projectDirectory := "/workspace/preferences"
 	projectID := projectMetadataIDWithSecret(device.ID, projectDirectory, "code-mirror-default-resource-secret")
 	sessionID := "ses_preferences"
-	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"project_raw","worktree":"/workspace/preferences"}]`)})
-	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDirectory}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_preferences","title":"Preferences","directory":"/workspace/preferences"}]`)})
+	server.seedPiMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"project_raw","worktree":"/workspace/preferences"}]`)})
+	server.seedPiMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDirectory}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_preferences","title":"Preferences","directory":"/workspace/preferences"}]`)})
 	return admin, device, projectID, sessionID
 }
 

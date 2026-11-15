@@ -229,7 +229,6 @@ export type MessageBundle = {
     role?: string;
     time?: number;
     createdTime?: number;
-    completedTime?: number;
     // Pi 助手消息的生成用量与实测速度（tok/s），其他后端不提供。
     outputTokens?: number;
     outputTokensPerSecond?: number;

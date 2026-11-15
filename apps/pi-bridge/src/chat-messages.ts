@@ -31,8 +31,8 @@ export function normalizeMessageError(stopReason: unknown, rawMessage: unknown, 
 // normalizeTextMessages exposes bounded text, thinking, and redacted tool
 // records. Raw SDK messages, native call ids, mutation contents, encrypted
 // thinking signatures, and images stay local. Bash commands are retained as
-// bounded metadata so the web view matches the OpenCode tool-card title instead
-// of collapsing every invocation to a generic label.
+// bounded metadata so the web view matches the tool-card title instead of
+// collapsing every invocation to a generic label.
 export function normalizeTextMessages(messages: unknown[], cwd = '', partial?: unknown): PiChatMessage[] {
     const { sourceOffset, visibleMessages } = visibleHistoryWindow(messages, partial)
   const toolResults = new Map<string, { output?: string; isError: boolean }>()

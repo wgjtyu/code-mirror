@@ -80,7 +80,7 @@ export function useNotifications({
     const context = resolveNotificationContext(sessionID, pendingTask?.projectPath);
     store.markSessionIdleNotified(sessionID, { title, projectPath: pendingTask?.projectPath });
     // Pi 完成由 Web 直连事件驱动提示，并写入 Cloud 通知历史；Cloud 在用户
-    // 在场时只存历史、不推送（ADR-0109）。OpenCode 仍由 Cloud 观察路径负责。
+    // 在场时只存历史、不推送（ADR-0109）。
     if (isValidPiSessionId(sessionID)) {
       const deviceId = pendingTask?.deviceId || "";
       const cursor = deviceId && store.currentUserId

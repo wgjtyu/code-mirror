@@ -6,7 +6,7 @@ import {
   DELETED_SESSIONS_STORE,
   GLOBAL_SCOPE_KEY,
   highResNow,
-  openCodeMirrorDB,
+  openMirrorStateDB,
   restoreIndexedDbDeviceState,
   restoreIndexedDbSessionState,
   SESSION_MESSAGES_STORE,
@@ -603,7 +603,7 @@ async function deleteDeviceRecords(
   tombstone: boolean,
   tombstoneCreatedAt: number,
 ): Promise<string[]> {
-  const db = await openCodeMirrorDB();
+  const db = await openMirrorStateDB();
   return new Promise<string[]>((resolve, reject) => {
     const transaction = db.transaction(
       [SESSION_MESSAGES_STORE, DELETED_DEVICES_STORE],
@@ -664,7 +664,7 @@ async function deleteSessionRecord(
   deviceId: string,
   tombstoneCreatedAt: number,
 ): Promise<void> {
-  const db = await openCodeMirrorDB();
+  const db = await openMirrorStateDB();
   return new Promise<void>((resolve, reject) => {
     const transaction = db.transaction(
       [SESSION_MESSAGES_STORE, DELETED_SESSIONS_STORE],
@@ -704,7 +704,7 @@ async function putSessionMessagesIfActive(
 ): Promise<boolean> {
   const deviceId = record.key.split(":", 1)[0];
   if (!deviceId) return false;
-  const db = await openCodeMirrorDB();
+  const db = await openMirrorStateDB();
   return new Promise<boolean>((resolve, reject) => {
     const transaction = db.transaction(
       [SESSION_MESSAGES_STORE, DELETED_DEVICES_STORE, DELETED_SESSIONS_STORE, DELETED_GLOBAL_STORE],
@@ -777,7 +777,7 @@ async function runPrune(limit: number): Promise<void> {
   const safeLimit = Math.max(0, limit);
   if (!canUseIndexedDB()) return;
   try {
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction(SESSION_MESSAGES_STORE, "readwrite");
       const store = transaction.objectStore(SESSION_MESSAGES_STORE);
@@ -878,7 +878,7 @@ function isolatedMessages(messages: MessageBundle[]): MessageBundle[] {
 }
 
 async function readSessionMessagesRecord(key: string): Promise<SessionMessagesRecord | undefined> {
-  const db = await openCodeMirrorDB();
+  const db = await openMirrorStateDB();
   return new Promise<SessionMessagesRecord | undefined>((resolve, reject) => {
     const transaction = db.transaction(
       [SESSION_MESSAGES_STORE, DELETED_GLOBAL_STORE],
@@ -920,7 +920,7 @@ async function getGlobalMarker(): Promise<number | undefined> {
 }
 
 async function clearSessionMessageCache(barrierCreatedAt: number): Promise<void> {
-  const db = await openCodeMirrorDB();
+  const db = await openMirrorStateDB();
   await new Promise<void>((resolve, reject) => {
     const transaction = db.transaction(
       [SESSION_MESSAGES_STORE, DELETED_GLOBAL_STORE],

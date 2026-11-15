@@ -68,15 +68,6 @@ func createTestPiDevice(t *testing.T, server *Server) *Device {
 	return dev
 }
 
-func createTestOpencodeDevice(t *testing.T, server *Server) *Device {
-	t.Helper()
-	dev, _, err := server.devices.create("usr_owner", "opencode-device")
-	if err != nil {
-		t.Fatalf("create opencode device: %v", err)
-	}
-	return dev
-}
-
 func TestCodingAgentRequiresAuth(t *testing.T) {
 	server := newTestServerWithDB(t)
 	dev := createTestPiDevice(t, server)
@@ -535,7 +526,7 @@ func TestIsAllowedDiagnosticsRPCRejectsBody(t *testing.T) {
 		{"health with event", `{"method":"GET","path":"/global/health","event":"ping"}`, false},
 		{"health with query", `{"method":"GET","path":"/global/health","query":"x=1"}`, false},
 		{"health with timeout", `{"method":"GET","path":"/global/health","timeoutMs":5000}`, false},
-		{"health with type", `{"method":"GET","path":"/global/health","type":"opencode.request"}`, false},
+		{"health with type", `{"method":"GET","path":"/global/health","type":"legacy.request"}`, false},
 		{"health with status", `{"method":"GET","path":"/global/health","status":200}`, false},
 		{"health with ok true", `{"method":"GET","path":"/global/health","ok":true}`, false},
 		{"health with error", `{"method":"GET","path":"/global/health","error":"boom"}`, false},
@@ -834,7 +825,7 @@ func TestCodingAgentSidecarNonNullArrays(t *testing.T) {
 
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -996,7 +987,7 @@ func TestAdminDisableSerializesWithInFlightCodingAgent(t *testing.T) {
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
 
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + piDev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + piDev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+piDev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -1105,7 +1096,7 @@ func TestCodingAgentProjectListOversizedResponse(t *testing.T) {
 	fake := &oversizedReplyAgent{done: make(chan struct{})}
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -1218,7 +1209,7 @@ func TestCodingAgentProjectListRejectsDuplicateCanonicalID(t *testing.T) {
 	fake := &duplicateProjectAgent{done: make(chan struct{})}
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -1269,7 +1260,7 @@ func TestAdminDemotionSerializesWithInFlightCodingAgent(t *testing.T) {
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
 
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + piDev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + piDev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+piDev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -1367,7 +1358,7 @@ func TestCodingAgentDisableInPreLockGap(t *testing.T) {
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
 
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + piDev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + piDev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+piDev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -1483,7 +1474,7 @@ func TestAdminDemotionRacingSessionClose(t *testing.T) {
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
 
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + piDev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + piDev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+piDev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -1596,7 +1587,7 @@ func TestCodingAgentShareRevokeBeforeDeviceLock(t *testing.T) {
 	// Connect a fake agent that records whether a tunnel request arrives.
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -1705,7 +1696,7 @@ func TestAdminResetPasswordSerializesWithInFlightCodingAgent(t *testing.T) {
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
 
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + piDev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + piDev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+piDev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())

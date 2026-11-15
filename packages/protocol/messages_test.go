@@ -15,7 +15,7 @@ func TestRouteTargetValidValues(t *testing.T) {
 		{"", false},
 		{"bogus", false},
 		{"Agent", false},
-		{"OPENCODE", false},
+		{"LEGACY", false},
 		{"Pi", false},
 	}
 	for _, tc := range cases {
@@ -78,7 +78,7 @@ func TestEnvelopeTargetOmittedWhenEmpty(t *testing.T) {
 func TestEnvelopeTargetInvalidRejected(t *testing.T) {
 	cases := []string{
 		`{"id":"1","type":"agent.request","target":"bogus"}`,
-		`{"id":"1","type":"agent.request","target":"OPENCODE"}`,
+		`{"id":"1","type":"agent.request","target":"LEGACY"}`,
 		`{"id":"1","type":"agent.request","target":""}`,
 	}
 	for _, body := range cases {

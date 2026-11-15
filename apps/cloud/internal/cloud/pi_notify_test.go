@@ -26,7 +26,7 @@ func TestPiNotifyCompletedNotifiesAbsentRelayActor(t *testing.T) {
 	server := newServerChanTestServer(t)
 	cookie := login(t, server)
 	admin := currentUser(t, server, cookie)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	session := insertPiEventSession(t, server, device, admin.ID, "/native/project", "native_1")
 	enableServerChan(t, server, cookie)
 
@@ -53,7 +53,7 @@ func TestPiNotifyCompletedResolvesActorFromLease(t *testing.T) {
 	server := newServerChanTestServer(t)
 	cookie := login(t, server)
 	admin := currentUser(t, server, cookie)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	session := insertPiEventSession(t, server, device, admin.ID, "/native/project", "native_1")
 	enableServerChan(t, server, cookie)
 
@@ -90,7 +90,7 @@ func TestPiNotifyCompletedSkipsTerminalRuns(t *testing.T) {
 	server := newServerChanTestServer(t)
 	cookie := login(t, server)
 	admin := currentUser(t, server, cookie)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	session := insertPiEventSession(t, server, device, admin.ID, "/native/project", "native_1")
 	enableServerChan(t, server, cookie)
 
@@ -106,7 +106,7 @@ func TestPiNotifyCompletedPushesLastUsedDevice(t *testing.T) {
 	server := newTestCloudServer(t, config)
 	cookie := login(t, server)
 	admin := currentUser(t, server, cookie)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	session := insertPiEventSession(t, server, device, admin.ID, "/native/project", "native_1")
 
 	// 两台设备各有一个订阅：一个会话一个订阅。
@@ -133,7 +133,7 @@ func TestPiNotifyClientLeftRemovesLease(t *testing.T) {
 	server := newServerChanTestServer(t)
 	cookie := login(t, server)
 	admin := currentUser(t, server, cookie)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	lease := &directLease{leaseID: "lease_1", userID: admin.ID, deviceID: device.ID, active: true, expiresAt: time.Now().Add(time.Hour)}
 	if err := server.directLeases.reserve(lease, func(*directLease) {}); err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestPiNotifyRejectsInvalidEvents(t *testing.T) {
 	server := newServerChanTestServer(t)
 	cookie := login(t, server)
 	admin := currentUser(t, server, cookie)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	session := insertPiEventSession(t, server, device, admin.ID, "/native/project", "native_1")
 	enableServerChan(t, server, cookie)
 	server.piPromptActors.record(device.ID, session.ID, admin.ID)

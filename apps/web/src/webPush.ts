@@ -1,7 +1,7 @@
 export const PUSH_VERSION = 1;
 // Idle task completions keep their own prefix because the page treats them
-// differently (ADR-0039). Interaction notifications (OpenCode permissions and
-// questions, Pi approvals) share the same browser push channel (ADR-0083).
+// differently (ADR-0039). Pi approval notifications share the same browser
+// push channel (ADR-0083).
 export const IDLE_SOURCE_PREFIX = "task:";
 export const SOURCE_PREFIXES = [IDLE_SOURCE_PREFIX, "pi:"] as const;
 

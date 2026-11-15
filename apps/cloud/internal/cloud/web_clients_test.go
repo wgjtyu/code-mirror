@@ -194,7 +194,7 @@ func TestPushSuppressedFallsBackToDevicePresence(t *testing.T) {
 
 func TestPiNotifyApprovalPushesWhenLastClientOffline(t *testing.T) {
 	server, cookie, admin := webClientTestServer(t)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	session := insertPiEventSession(t, server, device, admin.ID, "/native/project", "native_1")
 	// 桌面浏览器连着这台设备（设备级在场），手机是推送目标但已离线。
 	server.piNotifyPresence.add(admin.ID, device.ID)

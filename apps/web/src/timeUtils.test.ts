@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { formatCompletedTime } from "./messageUtils";
 import { formatCalendarTime, formatLocalDateTime, formatLocalTime } from "./timeUtils";
 
 function timeFormatter(seconds = false) {
@@ -148,10 +147,5 @@ describe("formatCalendarTime", () => {
     for (const value of [undefined, 0, -1, NaN, Infinity, Number.MAX_VALUE]) {
       expect(formatCalendarTime(value, referenceTime)).toBe("");
     }
-  });
-
-  it("keeps completed-time rendering behavior through its compatibility wrapper", () => {
-    const value = new Date(2026, 6, 14, 23, 59).getTime();
-    expect(formatCompletedTime(value, referenceTime)).toBe(formatCalendarTime(value, referenceTime));
   });
 });

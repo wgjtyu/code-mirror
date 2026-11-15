@@ -127,7 +127,6 @@ function mergedSessionResources(
 
 export function messageActivityTime(message: MessageBundle): number {
   return Math.max(
-    message.info.completedTime || 0,
     message.info.createdTime || 0,
     message.info.time || 0,
   );

@@ -125,7 +125,7 @@ export async function purgeIndexedDbDeviceState(
   if (legacyValue !== null) localStorage.setItem("code-mirror-web-state-v1", sanitizePersistedState(legacyValue, [deviceId]));
   if (!hasIndexedDB()) return;
   await enqueueDestructiveStateWrite(async () => {
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction(
         [STORE_NAME, DELETED_DEVICES_STORE_NAME],
@@ -196,7 +196,7 @@ export async function purgeIndexedDbSessionState(
     );
   if (!hasIndexedDB()) return;
   await enqueueDestructiveStateWrite(async () => {
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction(
         [STORE_NAME, DELETED_SESSIONS_STORE_NAME],
@@ -257,7 +257,7 @@ export async function restoreIndexedDbSessionState(
   if (!key || !isTimestamp(authoritativeListStartedAt)) return true;
   if (!hasIndexedDB()) return true;
   return enqueueDestructiveStateWrite(async () => {
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     return new Promise<boolean>((resolve, reject) => {
       const transaction = db.transaction(
         DELETED_SESSIONS_STORE_NAME,
@@ -500,7 +500,7 @@ export async function restoreIndexedDbDeviceState(
   if (!deviceId || !isTimestamp(authoritativeListStartedAt)) return true;
   if (!hasIndexedDB()) return true;
   return enqueueDestructiveStateWrite(async () => {
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     return new Promise<boolean>((resolve, reject) => {
       const transaction = db.transaction(
         DELETED_DEVICES_STORE_NAME,
@@ -590,7 +590,7 @@ export function canUseIndexedDB() {
   return hasIndexedDB();
 }
 
-export function openCodeMirrorDB() {
+export function openMirrorStateDB() {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = (event) => {
@@ -668,7 +668,7 @@ export function openCodeMirrorDB() {
           .clear();
       } else if (oldVersion > 0 && oldVersion < 10) {
         // 旧版后台 Pi 增量事件会把会话缓存截断为最后一帧。升级时清除 Pi
-        // 会话缓存，让下次打开会话重新拉取完整窗口；OpenCode 缓存不受影响。
+        // 会话缓存，让下次打开会话重新拉取完整窗口。
         const cursorRequest = (event.target as IDBOpenDBRequest).transaction
           ?.objectStore(SESSION_MESSAGES_STORE_NAME)
           .openCursor();
@@ -765,7 +765,7 @@ export async function withCodeMirrorStore<T>(
   mode: IDBTransactionMode,
   action: (store: IDBObjectStore) => IDBRequest<T>,
 ): Promise<T> {
-  const db = await openCodeMirrorDB();
+  const db = await openMirrorStateDB();
   return new Promise<T>((resolve, reject) => {
     const transaction = db.transaction(storeName, mode);
     const store = transaction.objectStore(storeName);
@@ -799,7 +799,7 @@ export async function withCodeMirrorStore<T>(
 }
 
 async function idbGet(name: string) {
-  const db = await openCodeMirrorDB();
+  const db = await openMirrorStateDB();
   return new Promise<string | null>((resolve, reject) => {
     const transaction = db.transaction(
       [STORE_NAME, DELETED_DEVICES_STORE_NAME, DELETED_SESSIONS_STORE_NAME],
@@ -834,7 +834,7 @@ async function idbGet(name: string) {
 }
 
 async function idbSet(name: string, value: string) {
-  const db = await openCodeMirrorDB();
+  const db = await openMirrorStateDB();
   return new Promise<void>((resolve, reject) => {
     const transaction = db.transaction(
       [STORE_NAME, DELETED_DEVICES_STORE_NAME, DELETED_SESSIONS_STORE_NAME],

@@ -124,25 +124,11 @@ export function mockFetch(
     body: unknown;
     headers?: Record<string, string>;
     section?: "active" | "archived";
-    skipTracking?: boolean;
     raw?: boolean;
   }>,
   options: { matchByPath?: boolean } = {},
 ) {
   const queue = [...responses];
-  const trackedProjects: Array<{
-    deviceId: string;
-    directory: string;
-    opencodeId: string;
-    id: string;
-    project?: Record<string, unknown>;
-  }> = [];
-  const trackedSessions: Array<{
-    deviceId: string;
-    sessionId: string;
-    directory: string;
-    projectId: string;
-  }> = [];
   let latestProjectResources: unknown[] = [];
   let latestSessionResources: unknown[] = [];
   const catalogSessionsByProjectId = new Map<string, unknown[]>();
@@ -208,24 +194,8 @@ export function mockFetch(
           }
           latestProjectResources = (next.body as any)?.projects || [];
         }
-        const explicitProjects = latestProjectResources;
-        const existingDirs = new Set(
-          explicitProjects.map((p: any) => `${p.deviceId}:${p.directory}`),
-        );
-        const extraProjects = trackedProjects
-          .filter((p) => !existingDirs.has(`${p.deviceId}:${p.directory}`))
-          .map((p) => ({
-            id: p.id,
-            deviceId: p.deviceId,
-            ownerUserId: "usr_test",
-            directory: p.directory,
-            opencodeProjectId: p.opencodeId,
-            title: p.directory.split("/").pop() || "project",
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          }));
         return new Response(
-          JSON.stringify({ projects: [...explicitProjects, ...extraProjects] }),
+          JSON.stringify({ projects: latestProjectResources }),
           {
             status: next?.status || 200,
             headers: { "Content-Type": "application/json" },
@@ -241,20 +211,8 @@ export function mockFetch(
           });
         }
         if (next) latestSessionResources = (next.body as any)?.sessions || [];
-        const explicitSessions = latestSessionResources;
-        const existingIds = new Set(explicitSessions.map((s: any) => s.id));
-        const extraSessions = trackedSessions
-          .filter((s) => !existingIds.has(s.sessionId))
-          .map((s) => ({
-            id: s.sessionId,
-            deviceId: s.deviceId,
-            projectId: s.projectId,
-            ownerUserId: "usr_test",
-            directory: s.directory,
-            seenAt: new Date().toISOString(),
-          }));
         return new Response(
-          JSON.stringify({ sessions: [...explicitSessions, ...extraSessions] }),
+          JSON.stringify({ sessions: latestSessionResources }),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -266,15 +224,10 @@ export function mockFetch(
         const explicitCatalog = next && isCatalogBody(next.body)
           ? (next.body as Record<string, unknown>)
           : undefined;
-        const sessionResponse = next && !explicitCatalog
-          ? next
-          : queue.find(
-              (response) => response.path.includes("/opencode") && response.requestBodyPath === "/session",
-            );
         const projectId = catalogProjectId;
         const responseSessions = explicitCatalog
           ? (explicitCatalog.items as unknown[] | undefined)
-          : (sessionResponse?.body as any)?.body;
+          : (next?.body as any)?.body;
         const sessions = (Array.isArray(responseSessions)
           ? responseSessions
           : catalogSessionsByProjectId.get(projectId) || latestSessionResources).map((session: any) =>
@@ -283,27 +236,6 @@ export function mockFetch(
               : { ...session, parentState: "root" },
           );
         if (Array.isArray(responseSessions) && !explicitCatalog) catalogSessionsByProjectId.set(projectId, responseSessions);
-        const deviceId =
-          new URL(String(input), "http://localhost").searchParams.get(
-            "deviceId",
-          ) || "";
-        for (const session of Array.isArray(sessions) ? sessions : [sessions]) {
-          if (
-            session?.id &&
-            deviceId &&
-            !trackedSessions.some(
-              (item) =>
-                item.deviceId === deviceId && item.sessionId === session.id,
-            )
-          ) {
-            trackedSessions.push({
-              deviceId,
-              sessionId: session.id,
-              directory: session.directory || "",
-              projectId,
-            });
-          }
-        }
         if (explicitCatalog) {
           return new Response(
             JSON.stringify({
@@ -333,126 +265,13 @@ export function mockFetch(
             truncated: false,
           }),
           {
-            status: sessionResponse?.status || 200,
+            status: next?.status || 200,
             headers: { "Content-Type": "application/json" },
           },
         );
       }
 
-      if (
-        path.startsWith("/api/devices/") &&
-        bodyPath === "/project" &&
-        next &&
-        !next.skipTracking
-      ) {
-        const deviceMatch = path.match(/^\/api\/devices\/([^/]+)\/opencode$/);
-        const deviceId = deviceMatch ? decodeURIComponent(deviceMatch[1]) : "";
-        const projects = Array.isArray((next.body as any)?.body)
-          ? (next.body as any).body
-          : [(next.body as any)?.body].filter(Boolean);
-        for (const project of projects) {
-          const dir = project?.worktree;
-          if (
-            dir &&
-            deviceId &&
-            !trackedProjects.some(
-              (p) => p.deviceId === deviceId && p.directory === dir,
-            )
-          ) {
-            const id = `projmeta_${deviceId}_${dir.replace(/[^a-zA-Z0-9]/g, "").slice(0, 16)}`;
-            trackedProjects.push({
-              deviceId,
-              directory: dir,
-              opencodeId: project.id,
-              id,
-              project,
-            });
-          }
-        }
-      }
-
-      if (
-        path.startsWith("/api/devices/") &&
-        bodyPath === "/project/current" &&
-        next &&
-        !next.skipTracking
-      ) {
-        const responseOk = (next.body as any)?.ok === true && (!next.status || next.status < 400);
-        const project = responseOk ? (next.body as any)?.body : null;
-        const dir = project?.worktree;
-        if (dir && typeof project?.id === "string" && project.id.length > 0) {
-          const deviceMatch = path.match(/^\/api\/devices\/([^/]+)\/opencode$/);
-          const deviceId = deviceMatch ? decodeURIComponent(deviceMatch[1]) : "";
-          if (
-            deviceId &&
-            !trackedProjects.some(
-              (p) => p.deviceId === deviceId && p.directory === dir,
-            )
-          ) {
-            const id = `projmeta_${deviceId}_${dir.replace(/[^a-zA-Z0-9]/g, "").slice(0, 16)}`;
-            trackedProjects.push({
-              deviceId,
-              directory: dir,
-              opencodeId: project.id,
-              id,
-              project,
-            });
-          }
-        }
-      }
-
-      if (path.startsWith("/api/devices/") && bodyPath === "/session" && next) {
-        const deviceMatch = path.match(/^\/api\/devices\/([^/]+)\/opencode$/);
-        const deviceId = deviceMatch ? decodeURIComponent(deviceMatch[1]) : "";
-        const sessions = (next.body as any)?.body || [];
-        for (const session of Array.isArray(sessions) ? sessions : [sessions]) {
-          if (session?.id && deviceId) {
-            const dir = session.directory || "";
-            if (
-              dir &&
-              !trackedProjects.some(
-                (p) => p.deviceId === deviceId && p.directory === dir,
-              )
-            ) {
-              const id = `projmeta_${deviceId}_${dir.replace(/[^a-zA-Z0-9]/g, "").slice(0, 16)}`;
-              trackedProjects.push({
-                deviceId,
-                directory: dir,
-                opencodeId: "",
-                id,
-              });
-            }
-            const project = trackedProjects.find(
-              (p) => p.deviceId === deviceId && p.directory === dir,
-            );
-            trackedSessions.push({
-              deviceId,
-              sessionId: session.id,
-              directory: dir,
-              projectId: project?.id || "",
-            });
-          }
-        }
-      }
-
       if (!next && path.match(/^\/api\/resources\/projects\/[^/]+$/)) {
-        const projectId = path.split("/").pop() || "";
-        const tracked = trackedProjects.find((p) => p.id === projectId || p.opencodeId === projectId);
-        if (tracked) {
-          return new Response(
-            JSON.stringify({
-              id: tracked.id,
-              deviceId: tracked.deviceId,
-              ownerUserId: "usr_test",
-              directory: tracked.directory,
-              opencodeProjectId: tracked.opencodeId,
-              title: tracked.directory.split("/").pop() || "project",
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          );
-        }
         return new Response(
           JSON.stringify({ error: { message: "not found" } }),
           { status: 404, headers: { "Content-Type": "application/json" } },
@@ -460,21 +279,6 @@ export function mockFetch(
       }
 
       if (!next && path.match(/^\/api\/resources\/sessions\/[^/]+$/)) {
-        const sessionId = path.split("/").pop() || "";
-        const tracked = trackedSessions.find((s) => s.sessionId === sessionId);
-        if (tracked) {
-          return new Response(
-            JSON.stringify({
-              id: tracked.sessionId,
-              deviceId: tracked.deviceId,
-              projectId: tracked.projectId,
-              ownerUserId: "usr_test",
-              directory: tracked.directory,
-              seenAt: new Date().toISOString(),
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          );
-        }
         return new Response(
           JSON.stringify({ error: { message: "not found" } }),
           { status: 404, headers: { "Content-Type": "application/json" } },
@@ -519,19 +323,8 @@ export function mockFetch(
         path.startsWith("/api/devices/") &&
         bodyPath === "/project"
       ) {
-        const deviceMatch = path.match(/^\/api\/devices\/([^/]+)\/opencode$/);
-        const deviceId = deviceMatch ? decodeURIComponent(deviceMatch[1]) : "";
-        const projects = trackedProjects
-          .filter((project) => project.deviceId === deviceId)
-          .map(
-            (project) =>
-              project.project || {
-                id: project.opencodeId,
-                worktree: project.directory,
-              },
-          );
         return new Response(
-          JSON.stringify({ ok: true, status: 200, body: projects }),
+          JSON.stringify({ ok: true, status: 200, body: [] }),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -582,15 +375,8 @@ export function mockFetch(
         path.startsWith("/api/devices/") &&
         bodyPath === "/session"
       ) {
-        const sessions = trackedSessions
-          .filter((s) => path.includes(s.deviceId))
-          .map((s) => ({
-            id: s.sessionId,
-            title: s.directory,
-            directory: s.directory,
-          }));
         return new Response(
-          JSON.stringify({ ok: true, status: 200, body: sessions }),
+          JSON.stringify({ ok: true, status: 200, body: [] }),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -665,12 +451,6 @@ function realtimeSnapshotResponse(body: unknown, init: RequestInit | undefined) 
 			"X-Code-Mirror-Event-Sequence": "3",
 		},
 	};
-}
-
-export function dispatchRelayConnected(source: EventTarget) {
-	source.dispatchEvent(new MessageEvent("opencode", {
-		data: JSON.stringify({ event: "connected", body: { deviceId: "dev_1" } }),
-	}));
 }
 
 async function honorSignal(

@@ -7,7 +7,7 @@ import { SESSION_MESSAGE_CACHE_LIMIT } from "./messageCacheDb";
 
 const epoch = "abcdefghijklmnop";
 const nextEpoch = "qrstuvwxyzabcdef";
-const device = { id: "dev_1", name: "Pi", backendKind: "pi" as const, revoked: false, online: true, createdAt: "" };
+const device = { id: "dev_1", name: "Pi", revoked: false, online: true, createdAt: "" };
 const snapshot = (sequence: number, text = "live", next = epoch) => ({
     epoch: next, sequence, status: "idle" as const,
     messages: [{ id: "m1", role: "assistant" as const, text, createdAt: "2026-09-09T00:00:00Z" }],

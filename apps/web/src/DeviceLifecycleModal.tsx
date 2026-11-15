@@ -81,7 +81,7 @@ export function DeviceLifecycleModal({
           ) : isDelete ? (
             <>
               <Alert color="red" title="This permanently deletes Cloud data">
-                <Text size="sm">Cloud project and session metadata, plus all shares for this device, will be deleted. Agent-local files and OpenCode state are not deleted.</Text>
+                <Text size="sm">Cloud project and session metadata, plus all shares for this device, will be deleted. Agent-local files are not deleted.</Text>
               </Alert>
               <Text size="sm">
                 Type <Code>{target?.name}</Code> to confirm.

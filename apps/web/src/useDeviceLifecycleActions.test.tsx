@@ -174,7 +174,7 @@ describe("device lifecycle actions", () => {
     const submit = await screen.findByRole("button", { name: "Delete device" });
     expect(submit).toBeDisabled();
     expect(
-      screen.getByText(/Agent-local files and OpenCode state are not deleted/),
+      screen.getByText(/Agent-local files are not deleted/),
     ).toBeInTheDocument();
     await user.type(
       screen.getByRole("textbox", { name: "Confirm device name" }),

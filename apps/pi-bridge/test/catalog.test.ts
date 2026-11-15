@@ -314,7 +314,7 @@ test('approvalReview uses the configured independent model and accepts only allo
       if (extensionError) throw new Error('sensitive extension failure detail')
       const model = this.getModel() as { provider?: string }
       return model.provider === reviewer.provider
-        ? { ...headers, 'x-opencode-session': manager.getSessionId() }
+        ? { ...headers, 'x-test-session': manager.getSessionId() }
         : headers
     },
   }
@@ -357,7 +357,7 @@ test('approvalReview uses the configured independent model and accepts only allo
     assert.doesNotMatch(JSON.stringify(reviewContext), /decision must be allow, reject/i)
     assert.match(JSON.stringify(reviewContext), /Run the focused tests/)
     assert.equal(reviewerMaxTokens, 1024)
-    assert.deepEqual(reviewHeaders, { existing: 'header', 'x-opencode-session': 'native_review' })
+    assert.deepEqual(reviewHeaders, { existing: 'header', 'x-test-session': 'native_review' })
     assert.equal(extensionRunner.getModel(), primary, 'reviewer model context must be restored after header hooks')
 
     reviewerResponse = '{"decision":"escalate","reason":"A person must verify the target."}'

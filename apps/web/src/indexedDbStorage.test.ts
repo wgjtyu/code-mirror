@@ -6,7 +6,7 @@ import {
   purgeIndexedDbDeviceState,
   purgeIndexedDbSessionState,
   restoreIndexedDbSessionState,
-  openCodeMirrorDB,
+  openMirrorStateDB,
   SESSION_MESSAGES_STORE,
   SESSION_MESSAGES_UPDATED_AT_INDEX,
   withCodeMirrorStore,
@@ -428,7 +428,7 @@ describe("IndexedDB schema v4", () => {
   it("clears v3 session messages while preserving kv data", async () => {
     await createV3Database();
 
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     db.close();
 
     expect(
@@ -446,7 +446,7 @@ describe("IndexedDB schema v4", () => {
   it("clears Pi message caches when upgrading a v9 database", async () => {
     await createV9Database();
 
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     db.close();
 
     expect(
@@ -457,7 +457,7 @@ describe("IndexedDB schema v4", () => {
   });
 
   it("creates the stores and updatedAt index for a fresh v4 database", async () => {
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     expect(Array.from(db.objectStoreNames)).toEqual(
       expect.arrayContaining(["kv", SESSION_MESSAGES_STORE]),
     );

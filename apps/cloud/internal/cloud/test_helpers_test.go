@@ -47,19 +47,9 @@ func newTestCloudServer(t *testing.T, config Config) *Server {
 	return server
 }
 
-// createDeviceForTestBackend is kept as a compatibility wrapper for tests that
-// used to select an OpenCode, Pi, or hybrid ceiling. Pi is now the only
-// backend, so the backendKind argument is ignored.
-func createDeviceForTestBackend(t *testing.T, server *Server, cookie *http.Cookie, name string, backendKind string) createDeviceResponse {
-	t.Helper()
-	return createDeviceForTest(t, server, cookie, name)
-}
-
-// cacheOpencodeMetadata is a test-only seeding shim for retained tests that
-// used to persist OpenCode metadata. It writes the same project and session
-// rows into the Pi tables so tests can keep exercising device, grant, direct,
-// and lifecycle behavior without an OpenCode runtime.
-func (s *Server) cacheOpencodeMetadata(ownerUserID, deviceID string, request protocol.Envelope, response protocol.Envelope) {
+// seedPiMetadata writes project and session rows into the Pi tables so tests can
+// exercise device, grant, direct, and lifecycle behavior without a runtime.
+func (s *Server) seedPiMetadata(ownerUserID, deviceID string, request protocol.Envelope, response protocol.Envelope) {
 	if s == nil || s.resources == nil || s.resources.db == nil {
 		return
 	}

@@ -18,7 +18,7 @@ import (
 
 func TestPiApprovalStoreDriverRegistered(t *testing.T) {
 	// 回归用例：驱动只能由生产代码注册，测试文件不得自行导入。
-	// 删除 opencode_store.go 时曾丢失该导入，导致所有 bash 工具返回
+	// 删除旧存储实现时曾丢失该导入，导致所有 bash 工具返回
 	// tool_broker_unavailable。
 	for _, driver := range sql.Drivers() {
 		if driver == "sqlite" {
@@ -583,8 +583,8 @@ func TestPiApprovalStoreMigrationIsIdempotentAndCoexists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open seed database: %v", err)
 	}
-	if _, err := db.Exec(`CREATE TABLE opencode_serves (project_path TEXT PRIMARY KEY); INSERT INTO opencode_serves VALUES ('/kept');`); err != nil {
-		t.Fatalf("seed opencode table: %v", err)
+	if _, err := db.Exec(`CREATE TABLE unrelated_serves (project_path TEXT PRIMARY KEY); INSERT INTO unrelated_serves VALUES ('/kept');`); err != nil {
+		t.Fatalf("seed unrelated table: %v", err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close seed database: %v", err)
@@ -599,7 +599,7 @@ func TestPiApprovalStoreMigrationIsIdempotentAndCoexists(t *testing.T) {
 	}
 	store = openTestPiApprovalStore(t, path)
 	var kept string
-	if err := store.db.QueryRow(`SELECT project_path FROM opencode_serves`).Scan(&kept); err != nil {
+	if err := store.db.QueryRow(`SELECT project_path FROM unrelated_serves`).Scan(&kept); err != nil {
 		t.Fatalf("read coexisting table: %v", err)
 	}
 	if kept != "/kept" {

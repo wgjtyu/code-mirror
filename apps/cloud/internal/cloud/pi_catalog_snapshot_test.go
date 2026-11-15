@@ -302,7 +302,7 @@ func TestProjectCatalogServesFromDerivedSnapshot(t *testing.T) {
 	fakeAgent.setSeededSessions([]seededSession{{nativeId: "derived_native", cwd: "/opt/cm-root/proj1"}})
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + device.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + device.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+device.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())

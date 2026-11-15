@@ -1088,8 +1088,8 @@ export function subscribeDirectEvents(listener: (deviceId: string, envelope: Dir
 }
 type DirectEventOptions = { onOpen: () => void; onEvent: (data: string) => void; onUnavailable: () => void; onActivity: () => void };
 type DirectEventSubscription = { listeners: Set<DirectEventOptions>; subscriptionId?: string; /** 事件流所属的后端。 */ target: DirectTarget; /** 首次订阅时携带的增量基线查询串。 */ query: string; retry?: ReturnType<typeof setTimeout>; ping?: ReturnType<typeof setInterval>; retryDelay: number; stopped: boolean; cleanup: Array<() => void> };
-// 事件订阅按（设备, target）索引：同一设备上 Pi 与 OpenCode 的事件流
-// 互相独立，共享一个订阅会导致帧投递到错误的后端消费者（ADR-0098）。
+// 事件订阅按（设备, target）索引：target 目前只有 Pi。
+// 共享订阅会让帧投递到错误的消费者（ADR-0098）。
 const eventSubscriptions = new Map<string, DirectEventSubscription>();
 let nextSubscriptionID = 1;
 

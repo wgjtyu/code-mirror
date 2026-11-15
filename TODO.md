@@ -12,19 +12,15 @@
 - [x] Implement device registration and device token revocation.
 - [x] Implement Agent-to-Cloud WebSocket tunnel with heartbeat and reconnect.
 - [x] Implement request/response RPC routing between Cloud and Agent.
-- [x] Implement Agent-side opencode process management.
 - [x] Implement Agent-side project instance management for multiple local projects.
-- [x] Proxy the initial opencode API allowlist through Agent.
 - [x] Implement Web UI login, device list, project list, session list, and chat view.
 - [x] Add development, VPS deployment, and Agent setup documentation.
 
 ## Security Requirements
 
-- [x] Keep `opencode serve` bound to `127.0.0.1` only.
 - [x] Require HTTPS for Cloud in production.
 - [x] Use per-device tokens for Agent registration and tunnel authentication.
 - [x] Support device token revocation from Cloud.
-- [x] Restrict Cloud-to-Agent calls to an explicit opencode API allowlist.
 - [x] Add request size limits and RPC timeouts.
 - [x] Add workspace allowlist enforcement on Agent.
 - [ ] Require confirmation for high-risk actions such as shell execution, permission approval, and file writes.
@@ -42,8 +38,6 @@
 - [ ] Add Linux systemd user service installation support.
 - [ ] Add Windows Service or startup task installation support.
 - [ ] Add QR-code pairing for Agent registration.
-- [ ] Add automatic opencode binary detection and diagnostics.
-- [ ] Add project discovery from opencode history and manually configured workspace roots.
 - [ ] Add project pinning and recent-project shortcuts.
 - [ ] Add file diff view for sessions.
 - [ ] Add permission request inbox in the Web UI.

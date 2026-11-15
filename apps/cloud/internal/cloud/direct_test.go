@@ -38,7 +38,7 @@ func TestDirectConfigDisabledAndNoStore(t *testing.T) {
 func TestDirectEnabledForPiOnlyDevice(t *testing.T) {
 	server := newDirectTestServerWithSettings(t, Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
 	cookie := login(t, server)
-	device := createDeviceForTestBackend(t, server, cookie, "pi-box", "pi").Device
+	device := createDeviceForTest(t, server, cookie, "pi-box").Device
 
 	recorder := directRequest(t, server, cookie, http.MethodGet, "/api/devices/"+device.ID+"/direct/config", nil)
 	if recorder.Code != http.StatusOK {
@@ -55,10 +55,10 @@ func TestDirectEnabledForPiOnlyDevice(t *testing.T) {
 	}
 }
 
-func TestDirectHybridDeviceKeepsAWritableLevel(t *testing.T) {
+func TestDirectDeviceKeepsAWritableLevel(t *testing.T) {
 	server := newDirectTestServerWithSettings(t, Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
 	cookie := login(t, server)
-	device := createDeviceForTestBackend(t, server, cookie, "hybrid-box", "hybrid").Device
+	device := createDeviceForTest(t, server, cookie, "direct-box").Device
 
 	recorder := directRequest(t, server, cookie, http.MethodGet, "/api/devices/"+device.ID+"/direct/config", nil)
 	var response directConfigResponse
@@ -66,7 +66,7 @@ func TestDirectHybridDeviceKeepsAWritableLevel(t *testing.T) {
 		t.Fatalf("config = %d: %s", recorder.Code, recorder.Body.String())
 	}
 	if !response.Enabled {
-		t.Fatal("a hybrid device should keep direct mode enabled")
+		t.Fatal("a device should keep direct mode enabled")
 	}
 	if response.ReadOnly {
 		t.Fatal("device owner must receive a writable direct level")
@@ -546,7 +546,7 @@ func TestDirectConfigHidesProjectOnlyAccess(t *testing.T) {
 	member := createUser(t, server, adminCookie, `{"username":"member","password":"password123","role":"member"}`)
 	memberCookie := loginWithCredentials(t, server, "member", "password123", http.StatusOK)
 	device := createDeviceForTest(t, server, adminCookie, "macbook").Device
-	server.cacheOpencodeMetadata(device.OwnerUserID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{Body: []byte(`[{"id":"project","worktree":"/workspace/app"}]`)})
+	server.seedPiMetadata(device.OwnerUserID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{Body: []byte(`[{"id":"project","worktree":"/workspace/app"}]`)})
 	projects, err := server.resources.listProjects()
 	if err != nil || len(projects) != 1 {
 		t.Fatalf("cached projects = %#v, %v", projects, err)

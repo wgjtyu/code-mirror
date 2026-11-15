@@ -73,7 +73,7 @@ func TestPiInteractionScopeAndIndexCanonicalization(t *testing.T) {
 	admin := currentUser(t, server, adminCookie)
 	projectViewer := createUser(t, server, adminCookie, `{"username":"project-viewer","password":"password123","role":"member"}`)
 	sessionViewer := createUser(t, server, adminCookie, `{"username":"session-viewer","password":"password123","role":"member"}`)
-	device := createDeviceForTestBackend(t, server, adminCookie, "pi", "").Device
+	device := createDeviceForTest(t, server, adminCookie, "pi").Device
 	projectSession := insertPiEventSession(t, server, device, admin.ID, "/native/project-secret", "native_project")
 	privateSession := insertPiEventSession(t, server, device, admin.ID, "/native/session-secret", "native_session")
 	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectSession.ProjectID, projectViewer.ID, resourceRoleViewer)
@@ -186,7 +186,7 @@ func TestPiApprovalIndexUnknownSessionMaterializesForFullDevice(t *testing.T) {
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
 	member := createUser(t, server, adminCookie, `{"username":"viewer","password":"password123","role":"member"}`)
-	device := createDeviceForTestBackend(t, server, adminCookie, "pi", "").Device
+	device := createDeviceForTest(t, server, adminCookie, "pi").Device
 	meta := insertPiEventSession(t, server, device, admin.ID, "/known/cwd", "known_native")
 	shareResourceForTest(t, server, adminCookie, resourceTypeSession, meta.ID, member.ID, resourceRoleViewer)
 	envelope := piApprovalIndexEnvelope([]protocol.PiApprovalIndexRef{{Cwd: "/unknown/secret", SessionID: "unknown_native"}})
@@ -238,7 +238,7 @@ func TestPiApprovalIndexUnknownSessionMaterializesForAuthorizedProject(t *testin
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
 	member := createUser(t, server, adminCookie, `{"username":"project-operator","password":"password123","role":"member"}`)
-	device := createDeviceForTestBackend(t, server, adminCookie, "pi", "").Device
+	device := createDeviceForTest(t, server, adminCookie, "pi").Device
 	known := insertPiEventSession(t, server, device, admin.ID, "/authorized/project", "known_native")
 	shareResourceForTest(t, server, adminCookie, resourceTypeProject, known.ProjectID, member.ID, resourceRoleOperator)
 	source := accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}
@@ -266,8 +266,8 @@ func TestPiInteractionScopeRejectsCrossDeviceProjectRelationship(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	admin := currentUser(t, server, cookie)
-	first := createDeviceForTestBackend(t, server, cookie, "first", "").Device
-	second := createDeviceForTestBackend(t, server, cookie, "second", "").Device
+	first := createDeviceForTest(t, server, cookie, "first").Device
+	second := createDeviceForTest(t, server, cookie, "second").Device
 	firstMeta := insertPiEventSession(t, server, first, admin.ID, "/first", "native_first")
 	cwd := "/cross-device-secret"
 	nativeID := "native_cross"
@@ -289,7 +289,7 @@ func TestPiInteractionScopeRejectsProjectMetadataMismatch(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	admin := currentUser(t, server, cookie)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	meta := insertPiEventSession(t, server, device, admin.ID, "/expected", "native_mismatch")
 	if _, err := server.resources.db.Exec(`UPDATE pi_sessions SET cwd = ? WHERE id = ?`, "/wrong", meta.ID); err != nil {
 		t.Fatal(err)
@@ -331,7 +331,7 @@ func TestAccountPiSessionActivityScopeAndPayload(t *testing.T) {
 	owner := currentUser(t, server, cookie)
 	projectViewer := createUser(t, server, cookie, `{"username":"activity-project","password":"password123","role":"member"}`)
 	sessionViewer := createUser(t, server, cookie, `{"username":"activity-session","password":"password123","role":"member"}`)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	meta := insertPiEventSession(t, server, device, owner.ID, "/secret/project", "native_secret")
 	other := insertPiEventSession(t, server, device, owner.ID, "/secret/other", "native_other")
 	sibling := *meta
@@ -410,7 +410,7 @@ func TestAccountPiSessionActivityScopeAndPayload(t *testing.T) {
 	if server.writeAccountInteractionEnvelope(recorder, sessionViewer, source, piEventEnvelope("pi", event)) || recorder.Body.Len() != 0 {
 		t.Fatal("activity did not recheck revoked session grant")
 	}
-	otherDevice := createDeviceForTestBackend(t, server, cookie, "other pi", "").Device
+	otherDevice := createDeviceForTest(t, server, cookie, "other pi").Device
 	if server.writeAccountInteractionEnvelope(httptest.NewRecorder(), projectViewer, accountInteractionSourceKey{DeviceID: otherDevice.ID, Backend: accountInteractionPi}, piEventEnvelope("pi", event)) {
 		t.Fatal("cross-device activity leaked")
 	}
@@ -422,7 +422,7 @@ func TestAccountPiSessionActivityUnknownTupleDiscovery(t *testing.T) {
 	owner := currentUser(t, server, cookie)
 	projectViewer := createUser(t, server, cookie, `{"username":"discovery-project","password":"password123","role":"member"}`)
 	sessionViewer := createUser(t, server, cookie, `{"username":"discovery-session","password":"password123","role":"member"}`)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	known := insertPiEventSession(t, server, device, owner.ID, "/known/project", "known_native")
 	shareResourceForTest(t, server, cookie, resourceTypeProject, known.ProjectID, projectViewer.ID, resourceRoleViewer)
 	shareResourceForTest(t, server, cookie, resourceTypeSession, known.ID, sessionViewer.ID, resourceRoleViewer)
@@ -475,7 +475,7 @@ func TestAccountPiSessionActivityLegacyAndCwd(t *testing.T) {
 	cookie := login(t, server)
 	owner := currentUser(t, server, cookie)
 	viewer := createUser(t, server, cookie, `{"username":"legacy-viewer","password":"password123","role":"member"}`)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	meta := insertPiEventSession(t, server, device, owner.ID, "/legacy/one", "legacy_native")
 	shareResourceForTest(t, server, cookie, resourceTypeSession, meta.ID, viewer.ID, resourceRoleViewer)
 	source := accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}
@@ -509,7 +509,7 @@ func TestAccountPiSessionActivityRejectsInvalidJSONAndProtocol(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	owner := currentUser(t, server, cookie)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	source := accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}
 	event := piReplacementEvent("unknown_native", "secret text")
 	event.Cwd = "/unknown/secret"
@@ -592,7 +592,7 @@ func TestAccountPiSessionActivityResyncAndStatusSeparation(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	owner := currentUser(t, server, cookie)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	meta := insertPiEventSession(t, server, device, owner.ID, "/secret/cwd", "secret_native")
 	source := accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}
 	for _, envelope := range []protocol.Envelope{
@@ -683,7 +683,7 @@ func TestAccountPiSessionActivityDeduplicatesRepeatedSequence(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	owner := currentUser(t, server, cookie)
-	device := createDeviceForTestBackend(t, server, cookie, "pi", "").Device
+	device := createDeviceForTest(t, server, cookie, "pi").Device
 	meta := insertPiEventSession(t, server, device, owner.ID, "/work/proj", "dedupe_native")
 	source := accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}
 	cursors := map[string]uint64{}

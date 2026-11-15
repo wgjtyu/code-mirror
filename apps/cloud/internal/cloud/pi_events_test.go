@@ -22,7 +22,7 @@ import (
 func TestDevicePiEventsRequiresAuthAndCanonicalSession(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	adminCookie := login(t, server)
-	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", "").Device
+	device := createDeviceForTest(t, server, adminCookie, "pi-device").Device
 
 	for _, test := range []struct {
 		name   string
@@ -53,7 +53,7 @@ func TestCanonicalPiEventAcceptsCompactionSummary(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
-	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", "").Device
+	device := createDeviceForTest(t, server, adminCookie, "pi-device").Device
 	meta := insertPiEventSession(t, server, device, admin.ID, "/workspace/pi", "native_session")
 
 	tokensBefore := int64(12_000)
@@ -72,7 +72,7 @@ func TestCanonicalPiApprovalEventIsStrictAndSessionScoped(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
-	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", "").Device
+	device := createDeviceForTest(t, server, adminCookie, "pi-device").Device
 	meta := insertPiEventSession(t, server, device, admin.ID, "/workspace/pi", "native_session")
 
 	validEnvelope := piEventEnvelope("pi-approval", piApprovalReplacementEvent(meta.NativeID, "pia_valid", "/outside/file.txt"))
@@ -134,7 +134,7 @@ func TestCanonicalPiChatEventUsesNativeScope(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
-	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", "").Device
+	device := createDeviceForTest(t, server, adminCookie, "pi-device").Device
 	meta := insertPiEventSession(t, server, device, admin.ID, "/workspace/pi", "native_session")
 
 	legacy := piEventEnvelope("pi", piReplacementEvent(meta.NativeID, "legacy"))
@@ -211,7 +211,7 @@ func TestDevicePiEventsAuthorizesViewerCanonicalizesAndTearsDown(t *testing.T) {
 	admin := currentUser(t, server, adminCookie)
 	viewer := createUser(t, server, adminCookie, `{"username":"viewer","password":"password123","role":"member"}`)
 	viewerCookie := loginWithCredentials(t, server, "viewer", "password123", http.StatusOK)
-	created := createDeviceForTestBackend(t, server, adminCookie, "pi-device", "")
+	created := createDeviceForTest(t, server, adminCookie, "pi-device")
 	meta := insertPiEventSession(t, server, created.Device, admin.ID, "/workspace/pi", "native_session")
 
 	denied := httptest.NewRecorder()
@@ -362,7 +362,7 @@ func piEventEnvelope(name string, event any) protocol.Envelope {
 }
 
 func runPiEventAgent(ctx context.Context, serverURL, deviceID, token string, requests chan<- protocol.Envelope, events <-chan protocol.Envelope) {
-	connectURL := "ws" + strings.TrimPrefix(serverURL, "http") + "/agent/connect?deviceId=" + url.QueryEscape(deviceID) + "&backendKind=pi"
+	connectURL := "ws" + strings.TrimPrefix(serverURL, "http") + "/agent/connect?deviceId=" + url.QueryEscape(deviceID)
 	conn, _, err := websocket.Dial(ctx, connectURL, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}}})
 	if err != nil {
 		return
@@ -451,7 +451,7 @@ func TestCanonicalPiEventReportsDropReason(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
-	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", "").Device
+	device := createDeviceForTest(t, server, adminCookie, "pi-device").Device
 	meta := insertPiEventSession(t, server, device, admin.ID, "/workspace/pi", "native_session")
 
 	good := piReplacementEvent(meta.NativeID, "text")

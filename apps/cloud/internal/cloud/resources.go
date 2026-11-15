@@ -525,8 +525,8 @@ ORDER BY ps.seen_at DESC, ps.title, ps.id`)
 }
 
 // listOwnedSharedPiSessions returns Pi sessions owned by ownerUserID that carry
-// a direct session grant, mapped to the neutral sessionResource view (no
-// opencode-specific fields). Combined with listOwnedSharedSessions by
+// a direct session grant, mapped to the neutral sessionResource view.
+// Combined with listOwnedSharedSessions by
 // listOwnedSharedSessionsAll.
 func (s *resourceStore) listOwnedSharedPiSessions(ownerUserID string) ([]sessionResource, error) {
 	if s == nil || s.db == nil || ownerUserID == "" {
@@ -1273,7 +1273,7 @@ SELECT resource_id, user_id FROM resource_grants WHERE resource_type = ? AND res
 }
 
 // deleteSessionResourcesTx removes the per-session metadata atomically:
-// OpenCode or Pi session rows for the IDs, the direct session grants, every user's
+// Pi session rows for the IDs, the direct session grants, every user's
 // session_preferences for the IDs, the push_outbox rows and
 // push_outbox_deliveries rows, the Session-targeted
 // notifications, and the durable tombstones. Revision ledgers and

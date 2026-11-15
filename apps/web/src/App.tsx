@@ -24,11 +24,7 @@ import {
   aggregateProjectCardStatus,
   ProjectCardStatus,
 } from "./projectCardStatus";
-import {
-  removeMessagePart,
-  upsertMessageInfo,
-  upsertMessagePart,
-} from "./messageReducers";
+import { removeMessagePart } from "./messageReducers";
 import { useProjectSessions } from "./useProjectSessions";
 import { useNotifications } from "./useNotifications";
 import { useCloudNotifications } from "./useCloudNotifications";

@@ -34,7 +34,7 @@ export function ProjectDeletionModal({ state, onClose, onConfirm }: Props) {
                 )}
                 <Alert color="red" title="This permanently deletes project data">
                     <Text size="sm">
-                        This deletes the OpenCode project <Code>{target?.directory || target?.name}</Code>,
+                        This deletes the project <Code>{target?.directory || target?.name}</Code>,
                         all of its sessions and child sessions, project and session shares,
                         preferences, push watches, and notifications. Workspace files on the
                         Agent are not deleted.

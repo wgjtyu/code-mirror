@@ -907,9 +907,8 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 		}
 		project, err := s.resources.projectByID(projectID)
 		if err != nil || project.DeviceID != deviceID {
-			// Wrong backend (e.g. an OpenCode project id on a hybrid device)
-			// returns the same non-disclosing 404 as a nonexistent/wrong-device
-			// id: the Pi coding-agent only operates on Pi-backed projects.
+			// Wrong project or device returns the same non-disclosing 404 as a
+			// nonexistent id: the coding-agent only operates on Pi-backed projects.
 			return ctx, piNotFound("project not found")
 		}
 		ctx.projectID = project.ID

@@ -10,7 +10,7 @@ self.addEventListener("activate", (event) => {
 });
 
 const PUSH_VERSION = 1;
-const SOURCE_PREFIXES = ["task:", "opencode:", "pi:"];
+const SOURCE_PREFIXES = ["task:", "pi:"];
 
 function isVisibleClient(client) {
   if (!client || typeof client !== "object") return false;

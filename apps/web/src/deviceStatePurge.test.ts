@@ -140,8 +140,8 @@ describe("purgeSessionState", () => {
   });
 
   it("removes composite session state only for the target device", () => {
-    const targetDeferred = ["opencode", "dev_1", "/workspace/app", "ses_target", "permission", "p_1"].map(encodeURIComponent).join(":");
-    const keptDeferred = ["opencode", "dev_2", "/workspace/app", "ses_target", "permission", "p_2"].map(encodeURIComponent).join(":");
+    const targetDeferred = ["pi", "dev_1", "/workspace/app", "ses_target", "permission", "p_1"].map(encodeURIComponent).join(":");
+    const keptDeferred = ["pi", "dev_2", "/workspace/app", "ses_target", "permission", "p_2"].map(encodeURIComponent).join(":");
     const state = purgeSessionState(
       {
         sessionProjectIndex: {

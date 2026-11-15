@@ -121,7 +121,7 @@ func runTestAgent(t *testing.T, ctx context.Context, serverURL string, deviceID 
 
 func TestRPCRouteRejectsForgedCloudOrigin(t *testing.T) {
 	server := newTestServerWithDB(t)
-	dev := createTestOpencodeDevice(t, server)
+	dev := createTestPiDevice(t, server)
 	cookie := login(t, server)
 	rec := httptest.NewRecorder()
 	// A caller claiming cloudOrigin:true must be rejected by the route before
@@ -137,7 +137,7 @@ func TestRPCRouteRejectsForgedCloudOrigin(t *testing.T) {
 
 func TestRPCRouteRejectsDuplicateKeys(t *testing.T) {
 	server := newTestServerWithDB(t)
-	dev := createTestOpencodeDevice(t, server)
+	dev := createTestPiDevice(t, server)
 	cookie := login(t, server)
 	cases := []string{
 		`{"id":"rpc-1","method":"GET","method":"GET","path":"/global/health"}`,
@@ -156,7 +156,7 @@ func TestRPCRouteRejectsDuplicateKeys(t *testing.T) {
 
 func TestRPCRouteRejectsCaseAliasedKeys(t *testing.T) {
 	server := newTestServerWithDB(t)
-	dev := createTestOpencodeDevice(t, server)
+	dev := createTestPiDevice(t, server)
 	cookie := login(t, server)
 	cases := []string{
 		`{"Id":"rpc-1","method":"GET","path":"/global/health"}`,
@@ -178,7 +178,7 @@ func TestRPCRouteRejectsCaseAliasedKeys(t *testing.T) {
 
 func TestRPCRouteRejectsTrailingData(t *testing.T) {
 	server := newTestServerWithDB(t)
-	dev := createTestOpencodeDevice(t, server)
+	dev := createTestPiDevice(t, server)
 	cookie := login(t, server)
 	cases := []string{
 		`{"id":"rpc-1","method":"GET","path":"/global/health"}{}`,

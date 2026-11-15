@@ -49,7 +49,7 @@ describe("usePiBackgroundApprovalStreams", () => {
     cleanup();
     sources.length = 0;
     useWebStore.getState().resetWorkspaceState();
-    useWebStore.setState({ currentUserId: "user-a", devices: ["dev_1", "dev_old"].map((id) => ({ id, name: "Pi", backendKind: "pi", revoked: false, online: true, createdAt: "" })) });
+    useWebStore.setState({ currentUserId: "user-a", devices: ["dev_1", "dev_old"].map((id) => ({ id, name: "Pi", revoked: false, online: true, createdAt: "" })) });
     useWebStore.getState().addPendingTaskSession("native_background", { deviceId: "dev_1", projectPath: "/workspace/app" });
     vi.mocked(listPiApprovals).mockReset();
     vi.mocked(listPiChatHistory).mockReset().mockResolvedValue({ messages: [], cursor: { epoch, sequence: 1 }, status: "busy" });

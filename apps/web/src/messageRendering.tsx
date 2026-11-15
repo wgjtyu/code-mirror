@@ -6,7 +6,7 @@ import { Anchor, Badge, Box, Button, Card, Code, Group, Modal, Progress, Stack, 
 import { IconCheck, IconChevronRight, IconChevronUp, IconCircleDashed, IconDownload, IconMessage, IconRobot, IconX } from "@tabler/icons-react";
 import { MessageBundle } from "./api";
 import { formatTokenCount } from "./contextUsage";
-import { booleanPartValue, formatCompletedTime, formatJSON, formattedPartValue, normalizeTokens, numberValue, optionalNumberValue, partText, safeParts, shortPath, shortSessionID, stringPartValue, tokenTotal, toolTitle, truncateText } from "./messageUtils";
+import { booleanPartValue, formatJSON, formattedPartValue, numberValue, partText, safeParts, shortPath, shortSessionID, stringPartValue, toolTitle, truncateText } from "./messageUtils";
 import { useConsoleContext } from "./ConsoleContext";
 import { thinkingDetailPath, toolDetailPath } from "./routes";
 import { ThinkingDetailContent } from "./ThinkingDetailContent";
@@ -22,7 +22,7 @@ export function messageBlocks(message: MessageBundle, deviceId: string, projectI
   return messageGroupSegments([message], deviceId, projectId, projectPath, sessionId).map((segment) => segment.node);
 }
 
-type MessagePartItem = { messageId: string; part: MessageBundle["parts"][number]; completedTime: string };
+type MessagePartItem = { messageId: string; part: MessageBundle["parts"][number] };
 
 // A run of tool calls and visible thinking collapses into one batch card.
 // Runs span the messages of one assistant group, because agent transcripts
@@ -35,8 +35,7 @@ function ImagePreviewPlaceholder() { return null; }
 export function messageGroupSegments(messages: MessageBundle[], deviceId: string, projectId: string, projectPath: string, sessionId = "", streamingMessageId = "") {
   const items: MessagePartItem[] = [];
   for (const message of messages) {
-    const completedTime = formatCompletedTime(message.info.completedTime);
-    for (const part of safeParts(message)) items.push({ messageId: message.info.id, part, completedTime });
+    for (const part of safeParts(message)) items.push({ messageId: message.info.id, part });
   }
   // 只有当前流式消息的最后一个可见部分仍在生成，用于 thinking 的 live 状态。
   const lastVisibleIndex = items.reduce((last, item, index) => rendersNoBlock(item.part) ? last : index, -1);
@@ -51,7 +50,6 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
     projectPath,
     item.messageId,
     sessionId,
-    item.completedTime,
     isActivePart(item, index),
   );
   const flushBatch = () => {
@@ -64,7 +62,6 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
     batch = [];
   };
   items.forEach((item, index) => {
-    const type = stringPartValue(item.part.type);
     if (isBatchablePart(item.part)) {
       batch.push({ ...item, index });
       return;
@@ -72,9 +69,6 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
     // Parts that render nothing, such as step markers or empty reasoning, do
     // not visually separate two runs and therefore keep a batch together.
     if (rendersNoBlock(item.part)) return;
-    // A clean step finish between two compact calls is noise inside a batch, so
-    // it is dropped there; failed steps stay visible and end the run.
-    if (type === "step-finish" && stringPartValue(item.part.reason) !== "error" && nextVisiblePartIsBatchable(items, index + 1)) return;
     flushBatch();
     segments.push({ messageId: item.messageId, node: render(item, index) });
   });
@@ -84,7 +78,7 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
 
 function rendersNoBlock(part: MessageBundle["parts"][number]) {
   const type = stringPartValue(part.type);
-  if (type === "step-start" || type === "snapshot") return true;
+  if (type === "step-start" || type === "step-finish" || type === "snapshot") return true;
   if ((type === "reasoning" || type === "text") && !partText(part).trim()) return true;
   return false;
 }
@@ -100,23 +94,13 @@ function isThinkingPart(part: MessageBundle["parts"][number]) {
   return stringPartValue(part.type) === "reasoning";
 }
 
-function nextVisiblePartIsBatchable(items: MessagePartItem[], start: number) {
-  for (let index = start; index < items.length; index++) {
-    const part = items[index].part;
-    if (rendersNoBlock(part)) continue;
-    return isBatchablePart(part);
-  }
-  return false;
-}
-
-function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, messageId: string, sessionId: string, completedTime = "", activeReasoning = false) {
+function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, messageId: string, sessionId: string, activeReasoning = false) {
   const type = stringPartValue(part.type);
   if (type === "step-start") return null;
   if (type === "reasoning") {
     const thinking = partText(part);
     return thinking.trim() ? <ThinkingBlock key={partKey(part, index)} active={activeReasoning} deviceId={deviceId} messageId={messageId} partId={stringPartValue(part.id)} projectId={projectId} sessionId={sessionId} text={thinking} /> : null;
   }
-  if (type === "step-finish") return <StepFinishBlock key={partKey(part, index)} part={part} completedTime={completedTime} />;
   if (type === "patch") return <PatchBlock key={partKey(part, index)} part={part} />;
   if (type === "tool") {
     return <ToolBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} projectPath={projectPath} part={part} messageId={messageId} sessionId={sessionId} />;
@@ -486,52 +470,6 @@ function PatchBlock({ part }: { part: MessageBundle["parts"][number] }) {
   );
 }
 
-function StepFinishBlock({ part, completedTime }: { part: MessageBundle["parts"][number]; completedTime: string }) {
-  const reason = stringPartValue(part.reason) || "completed";
-  const tokens = normalizeTokens(part.tokens);
-  const total = tokenTotal(tokens);
-  const cost = optionalNumberValue(part.cost);
-  const failed = reason === "error";
-  const tokenDetail = total > 0 ? `${formatTokenCount(total)} context tokens` : "token usage unavailable";
-  const completedLabel = completedTime ? ` · ${completedTime}` : "";
-  if (!failed) {
-    return (
-      <Box className="step-meta-row">
-        <Text size="xs" c="dimmed">
-          {stepReasonLabel(reason)}
-          {total > 0 ? ` · ${tokenDetail}` : ""}
-          {cost !== undefined && cost > 0 ? ` · $${cost.toFixed(4)}` : ""}
-          {completedLabel}
-        </Text>
-      </Box>
-    );
-  }
-  const detail = total > 0 ? `Assistant step failed after ${tokenDetail}` : "Assistant step failed before reporting token usage";
-  return (
-    <Card className="event-card step-card" withBorder>
-      <Group justify="space-between" gap="xs" wrap="nowrap">
-        <Box>
-          <Text fw={700} size="sm">Step failed</Text>
-          <Text size="xs" c="dimmed">
-            {detail}
-            {cost !== undefined && cost > 0 ? ` · $${cost.toFixed(4)}` : ""}
-            {completedLabel}
-          </Text>
-        </Box>
-        <Badge color={failed ? "red" : "gray"} variant="light">step</Badge>
-      </Group>
-    </Card>
-  );
-}
-
-function stepReasonLabel(reason: string) {
-  if (reason === "stop") return "Completed";
-  if (reason === "tool-calls") return "Tool calls";
-  if (reason === "length") return "Context limit reached";
-  if (reason === "cancelled" || reason === "canceled") return "Cancelled";
-  return `Step ${reason}`;
-}
-
 function FileBlock({ deviceId, part }: { deviceId: string; part: MessageBundle["parts"][number] }) {
   const filename = stringPartValue(part.filename) || shortPath(stringPartValue(part.url)) || "file";
   const mime = stringPartValue(part.mime);
@@ -598,7 +536,7 @@ function CompactionBlock({ part }: { part: MessageBundle["parts"][number] }) {
   const overflow = booleanPartValue(part.overflow) === true ? " · context overflow" : "";
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
-  // 旧版 OpenCode 压缩事件只有标记，没有摘要，保持原有卡片。
+  // 旧版压缩事件只有标记，没有摘要，保持原有卡片。
   if (!summary) return <EventBlock title={`${automatic} compaction`} detail={`Conversation context compacted${overflow}`} badge="compact" color="blue" />;
   const detail = tokensBefore > 0 ? `Earlier context summarized from ${formatTokenCount(tokensBefore)} tokens` : "Earlier context summarized";
   return (

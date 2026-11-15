@@ -1,41 +1,4 @@
 import { MessageBundle } from "./api";
-import { messageTimeValue, withMessageTimes } from "./messageUtils";
-
-export function upsertMessageInfo(messages: MessageBundle[], info: Record<string, unknown>) {
-  const id = stringPartValue(info.id);
-  if (!id) return messages;
-  const normalized = normalizeMessageInfo(info, id);
-  const index = messages.findIndex((message) => message.info.id === id);
-  if (index < 0) return canonicalMessageOrder([...messages, { info: normalized, parts: [] }]);
-  return canonicalMessageOrder(messages.map((message, messageIndex) => (
-    messageIndex === index ? { ...message, info: { ...message.info, ...normalized } } : message
-  )));
-}
-
-export function upsertMessagePart(messages: MessageBundle[], part: Record<string, unknown>, delta?: string) {
-  const messageID = stringPartValue(part.messageID);
-  const partID = stringPartValue(part.id);
-  if (!messageID || !partID) return messages;
-
-  const nextPart = { ...part };
-  const messageIndex = messages.findIndex((message) => message.info.id === messageID);
-  if (messageIndex < 0) {
-    return canonicalMessageOrder([...messages, { info: { id: messageID }, parts: [nextPart] }]);
-  }
-
-  return canonicalMessageOrder(messages.map((message, index) => {
-    if (index !== messageIndex) return message;
-    const partIndex = message.parts.findIndex((item) => stringPartValue(item.id) === partID);
-    if (partIndex < 0) return { ...message, parts: [...message.parts, nextPart] };
-
-    const existing = message.parts[partIndex];
-    const merged = mergePart(existing, nextPart, delta);
-    return {
-      ...message,
-      parts: message.parts.map((item, itemIndex) => itemIndex === partIndex ? merged : item),
-    };
-  }));
-}
 
 export function removeMessagePart(messages: MessageBundle[], messageID: string, partID: string) {
   return canonicalMessageOrder(messages.map((message) => {
@@ -188,18 +151,6 @@ function sameValue(left: unknown, right: unknown) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function normalizeMessageInfo(info: Record<string, unknown>, fallbackId: string): MessageBundle["info"] {
-  const parentID = stringValue(info.parentID, stringValue(info.parentId, stringValue(info.parent_id, "")));
-  const role = stringValue(info.role, "");
-  const time = messageTimeValue(info.time);
-  return withMessageTimes({
-    id: stringValue(info.id, fallbackId),
-    ...(parentID ? { parentID } : {}),
-    ...(role ? { role } : {}),
-    ...(time !== undefined ? { time } : {}),
-  }, info.time);
-}
-
 function validCreatedTime(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
@@ -215,14 +166,6 @@ function identifiedParts(parts: MessageBundle["parts"]) {
     if (id) result.set(id, part);
   }
   return result;
-}
-
-function mergePart(existing: Record<string, unknown>, next: Record<string, unknown>, delta?: string) {
-  if (!delta) return next;
-  const type = stringPartValue(next.type) || stringPartValue(existing.type);
-  if (type !== "text" && type !== "reasoning") return next;
-  const currentText = stringPartValue(existing.text);
-  return { ...existing, ...next, text: `${currentText}${delta}` };
 }
 
 function mergeMessageBundle(current: MessageBundle | undefined, next: MessageBundle): MessageBundle {
@@ -246,10 +189,6 @@ function mergeRestPart(current: Record<string, unknown> | undefined, next: Recor
   const currentText = stringPartValue(current.text);
   const nextText = stringPartValue(next.text);
   return { ...merged, text: currentText.length > nextText.length ? currentText : nextText };
-}
-
-function stringValue(value: unknown, fallback: string) {
-  return typeof value === "string" && value ? value : fallback;
 }
 
 function stringPartValue(value: unknown): string {

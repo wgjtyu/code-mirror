@@ -45,11 +45,10 @@ being silently embedded; see ADR-0070.
 
 ### Pi Chat Verification
 
-After deploying Cloud/Web and updating the Agent, verify one Pi-only device and,
-when available, one hybrid device:
+After deploying Cloud/Web and updating the Agent, verify one Pi-only device:
 
-1. Open an existing Pi session and confirm its text history loads without an
-   OpenCode event connection.
+1. Open an existing Pi session and confirm its text history loads without a
+   separate event connection.
 2. Send a unique text prompt and confirm the session changes from busy to idle
    while the answer appears without reloading the page.
 3. Start a second prompt, cancel it, and confirm the session returns to idle.
@@ -207,7 +206,7 @@ and other blocked peer-to-peer cases have no relay fallback. See ADR-0090.
 
 ## Optional Idle Web Push (VAPID)
 
-Cloud can send Web Push notifications when a task the user started through Cloud with `prompt_async` reaches idle, so every Web Push subscription of the account receives the completion even when the page is suspended or closed, including a phone that did not start the task. The same browser channel also delivers interaction notifications (OpenCode permission requests and questions, and Pi approvals) even when no page is open. Idle and interaction pushes share one unopened-push budget; see the per-device suppression rule below. The feature is opt-in and requires a VAPID key pair plus a subscriber contact. All three values must be supplied together; the playbook and Cloud both reject a partial set, so Web Push either runs with a working signing setup or stays disabled.
+Cloud can send Web Push notifications when a task the user started through Cloud with `prompt_async` reaches idle, so every Web Push subscription of the account receives the completion even when the page is suspended or closed, including a phone that did not start the task. The same browser channel also delivers interaction notifications (Pi approvals) even when no page is open. Idle and interaction pushes share one unopened-push budget; see the per-device suppression rule below. The feature is opt-in and requires a VAPID key pair plus a subscriber contact. All three values must be supplied together; the playbook and Cloud both reject a partial set, so Web Push either runs with a working signing setup or stays disabled.
 
 Supply these inventory or Ansible Vault variables (documented in `deploy/hosts.ini.example`):
 

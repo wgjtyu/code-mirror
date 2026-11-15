@@ -628,7 +628,7 @@ describe("useDeviceResources project metadata refresh", () => {
     expect(result.current.projectResources).toEqual([project]);
   });
 
-  it("passes strict mode through the OpenCode project refresh before listing metadata", async () => {
+  it("passes strict mode through the project refresh before listing metadata", async () => {
     const refreshProjects = vi.fn(() =>
       Promise.reject(new Error("project refresh unavailable")),
     );

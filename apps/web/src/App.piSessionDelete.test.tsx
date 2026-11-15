@@ -10,7 +10,6 @@ const device = {
   revoked: false,
   online: true,
   createdAt: "",
-  backendKind: "pi",
 };
 const piProjectId = "pi_proj_1";
 const piProjectResource = {
@@ -21,7 +20,6 @@ const piProjectResource = {
   title: "Pi project",
   createdAt: "",
   updatedAt: "",
-  backendKind: "pi",
 };
 const piSessionId = "native_1";
 const piSessionResource = {

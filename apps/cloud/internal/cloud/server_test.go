@@ -321,8 +321,8 @@ func TestResourceProjectAndSessionListingShowsAccessRoles(t *testing.T) {
 	projectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
 	sessionID := "ses_resource_1"
 
-	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_resource_1","title":"Resource Work","directory":"/workspace/app"}]`)})
+	server.seedPiMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
+	server.seedPiMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_resource_1","title":"Resource Work","directory":"/workspace/app"}]`)})
 
 	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, projectUser.ID, resourceRoleViewer)
 	projects := listResourceProjectsForTest(t, server, projectCookie)
@@ -356,14 +356,14 @@ func TestResourceProjectsIncludeAndSortByLastSessionAt(t *testing.T) {
 	admin := currentUser(t, server, adminCookie)
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 
-	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[
+	server.seedPiMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[
 		{"id":"proj_old","worktree":"/workspace/old","vcs":"git"},
 		{"id":"proj_new","worktree":"/workspace/new","vcs":"git"}
 	]`)})
-	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: "/workspace/old"}, protocol.Envelope{OK: true, Body: []byte(`[
+	server.seedPiMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: "/workspace/old"}, protocol.Envelope{OK: true, Body: []byte(`[
 		{"id":"ses_old","title":"Old","directory":"/workspace/old","updatedAt":"2026-06-17T00:00:00Z"}
 	]`)})
-	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: "/workspace/new"}, protocol.Envelope{OK: true, Body: []byte(`[
+	server.seedPiMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: "/workspace/new"}, protocol.Envelope{OK: true, Body: []byte(`[
 		{"id":"ses_new","title":"New","directory":"/workspace/new","updatedAt":"2026-06-18T00:00:00Z"}
 	]`)})
 
@@ -389,8 +389,8 @@ func TestListMySharesOnlyReturnsResourcesWithGrants(t *testing.T) {
 	sharedProjectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
 	sharedSessionID := "ses_shared_1"
 
-	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"},{"id":"proj_other","worktree":"/workspace/other","vcs":"git"}]`)})
-	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_shared_1","title":"Shared","directory":"/workspace/app"},{"id":"ses_private_1","title":"Private","directory":"/workspace/app"}]`)})
+	server.seedPiMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"},{"id":"proj_other","worktree":"/workspace/other","vcs":"git"}]`)})
+	server.seedPiMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_shared_1","title":"Shared","directory":"/workspace/app"},{"id":"ses_private_1","title":"Private","directory":"/workspace/app"}]`)})
 	shareResourceForTest(t, server, adminCookie, resourceTypeProject, sharedProjectID, member.ID, resourceRoleViewer)
 	shareResourceForTest(t, server, adminCookie, resourceTypeSession, sharedSessionID, member.ID, resourceRoleViewer)
 
@@ -403,10 +403,6 @@ func TestListMySharesOnlyReturnsResourcesWithGrants(t *testing.T) {
 	}
 }
 
-// TestPiProjectHiddenFromGenericOpenCodeRoutes verifies that a Pi project
-// persisted in opencode_projects by the coding-agent path does not leak into
-// the generic OpenCode project list/resolve routes (which would forward it to
-// OpenCode), while the dedicated Pi project API remains functional.
 func TestUpdateShareRole(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	adminCookie := login(t, server)

@@ -1039,10 +1039,9 @@ func pushTopicFromSourceKey(sourceKey string) string {
 	return encoded[:pushTopicMaxLength]
 }
 
-// isInteractionNotificationSourceKey reports whether a notification carries an
-// interaction identity (OpenCode permission or question, Pi approval) instead
-// of a Cloud completion key. Interaction notifications are the Web Push class
-// added by ADR-0083.
+// isInteractionNotificationSourceKey reports whether a notification carries a
+// Pi approval identity instead of a Cloud completion key. Interaction
+// notifications are the Web Push class added by ADR-0083.
 func isInteractionNotificationSourceKey(sourceKey string) bool {
 	return strings.HasPrefix(sourceKey, "pi:")
 }

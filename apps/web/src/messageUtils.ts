@@ -1,5 +1,5 @@
 import { MessageBundle, TokenUsage } from "./api";
-import { formatCalendarTime, formatLocalTime } from "./timeUtils";
+import { formatLocalTime } from "./timeUtils";
 
 export function safeParts(message: MessageBundle) {
   return Array.isArray(message.parts) ? message.parts : [];
@@ -108,30 +108,10 @@ export function createdTimeValue(value: unknown) {
   return created !== undefined && created > 0 ? created : undefined;
 }
 
-export function completedTimeValue(value: unknown) {
-  if (!isObject(value)) return undefined;
-  const completed = optionalNumberValue(value.completed);
-  return completed !== undefined && completed > 0 ? completed : undefined;
-}
-
-export function withMessageTimes<T extends object>(info: T, rawTime: unknown): T & { createdTime?: number; completedTime?: number } {
-  const createdTime = createdTimeValue(rawTime);
-  const completedTime = completedTimeValue(rawTime);
-  return {
-    ...info,
-    ...(createdTime !== undefined ? { createdTime } : {}),
-    ...(completedTime !== undefined ? { completedTime } : {}),
-  };
-}
-
 export function tokenTotal(tokens?: TokenUsage) {
   if (!tokens) return 0;
   if (tokens.total && tokens.total > 0) return tokens.total;
   return (tokens.input || 0) + (tokens.output || 0) + (tokens.reasoning || 0) + (tokens.cache?.read || 0) + (tokens.cache?.write || 0);
-}
-
-export function formatCompletedTime(value?: number, referenceTime = Date.now()) {
-  return formatCalendarTime(value, referenceTime);
 }
 
 export function formatTime(value: number) {
@@ -201,7 +181,7 @@ export function shortSessionID(sessionID: string) {
 }
 
 // Shared tool-card title shown while a tool part is collapsed; Pi parts carry
-// their own sanitized state.title, so this covers OpenCode and raw parts.
+// their own sanitized state.title, so this covers raw parts.
 export function toolTitle(tool: string, input: Record<string, unknown>) {
   if (tool === "read") {
     const range = [

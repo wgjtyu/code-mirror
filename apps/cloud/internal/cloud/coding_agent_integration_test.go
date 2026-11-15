@@ -427,7 +427,7 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
 
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -653,7 +653,7 @@ func TestEndToEndPiSessionForkAndClone(t *testing.T) {
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
 
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -779,7 +779,7 @@ func TestEndToEndCreateUpsertFailureIssuesBestEffortClose(t *testing.T) {
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
 
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -916,7 +916,7 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	})
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -1476,7 +1476,7 @@ func TestCodingAgentDeleteWaitsForInFlightOperation(t *testing.T) {
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
 
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -1573,7 +1573,7 @@ func TestCodingAgentGrantRevocationDuringCreate(t *testing.T) {
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
 
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -1738,7 +1738,7 @@ func TestCodingAgentSessionStateReconciliation(t *testing.T) {
 	})
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -1799,7 +1799,7 @@ func TestCodingAgentEmptyListReconciliation(t *testing.T) {
 	strictAgent.setSeededSessions([]seededSession{}) // empty list
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())
@@ -1867,7 +1867,7 @@ func TestCodingAgentReconcileRollback(t *testing.T) {
 	})
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
-	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID
 	wsHeaders := http.Header{}
 	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
 	wsCtx, wsCancel := context.WithCancel(context.Background())

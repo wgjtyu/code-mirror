@@ -4,7 +4,7 @@ import {
   DELETED_GLOBAL_STORE,
   DELETED_SESSIONS_STORE,
   GLOBAL_SCOPE_KEY,
-  openCodeMirrorDB,
+  openMirrorStateDB,
   publishIndexedDbPurgeSignal,
   subscribeToIndexedDbPurgeSignals,
   type IndexedDbPurgeSignal,
@@ -815,7 +815,7 @@ describe("messageCacheDb", () => {
     // device purge until an authoritative list started after the tombstone
     // lifts it.
     const newerTime = Date.now() + 60_000;
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     const seedTx = db.transaction(DELETED_SESSIONS_STORE, "readwrite");
     seedTx.objectStore(DELETED_SESSIONS_STORE).put(
       { createdAt: newerTime },
@@ -830,7 +830,7 @@ describe("messageCacheDb", () => {
 
     await deleteCachedDeviceSessionMessages("dev_1");
 
-    const db2 = await openCodeMirrorDB();
+    const db2 = await openMirrorStateDB();
     const checkTx = db2.transaction(DELETED_SESSIONS_STORE, "readonly");
     const req = checkTx
       .objectStore(DELETED_SESSIONS_STORE)
@@ -848,7 +848,7 @@ describe("messageCacheDb", () => {
     // session write captured BEFORE both purges must NOT resurrect the
     // session after the device purge runs.
     const sessionTombstoneTime = Date.now() + 60_000;
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     const seedTx = db.transaction(DELETED_SESSIONS_STORE, "readwrite");
     seedTx.objectStore(DELETED_SESSIONS_STORE).put(
       { createdAt: sessionTombstoneTime },
@@ -900,7 +900,7 @@ describe("messageCacheDb", () => {
       highResSpy.mockRestore();
     }
 
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     const tx = db.transaction(DELETED_GLOBAL_STORE, "readonly");
     const req = tx.objectStore(DELETED_GLOBAL_STORE).get(GLOBAL_SCOPE_KEY) as IDBRequest<
       { createdAt: number } | undefined
@@ -919,7 +919,7 @@ describe("messageCacheDb", () => {
     const T_CAPTURE = 5_000;
     const T_LATER = 50_000;
 
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     const seedTx = db.transaction(DELETED_GLOBAL_STORE, "readwrite");
     seedTx.objectStore(DELETED_GLOBAL_STORE).put(
       { createdAt: T_NEWER },
@@ -954,7 +954,7 @@ describe("messageCacheDb", () => {
       highResSpy.mockRestore();
     }
 
-    const db2 = await openCodeMirrorDB();
+    const db2 = await openMirrorStateDB();
     const tx = db2.transaction(DELETED_GLOBAL_STORE, "readonly");
     const req = tx.objectStore(DELETED_GLOBAL_STORE).get(GLOBAL_SCOPE_KEY) as IDBRequest<
       { createdAt: number } | undefined
@@ -972,7 +972,7 @@ describe("messageCacheDb", () => {
     const pendingWrite = setCachedSessionMessages("dev_1:ses_pending", [message("pending_msg")]);
 
     const storageMod = await import("./indexedDbStorage");
-    const openSpy = vi.spyOn(storageMod, "openCodeMirrorDB")
+    const openSpy = vi.spyOn(storageMod, "openMirrorStateDB")
       .mockRejectedValueOnce(new Error("Simulated IDB open failure"));
 
     try {
@@ -1077,7 +1077,7 @@ describe("global durable barrier (DELETED_GLOBAL_STORE)", () => {
       writeSpy.mockRestore();
     }
 
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     const tx = db.transaction(DELETED_GLOBAL_STORE, "readwrite");
     tx.objectStore(DELETED_GLOBAL_STORE).put(
       { createdAt: markerTime },
@@ -1095,7 +1095,7 @@ describe("global durable barrier (DELETED_GLOBAL_STORE)", () => {
   });
 
   it("legacy record without opCreatedAt falls back to updatedAt (fail-closed)", async () => {
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     const tx = db.transaction(
       [SESSION_MESSAGES_STORE_NAME, DELETED_GLOBAL_STORE],
       "readwrite",
@@ -1148,7 +1148,7 @@ describe("global durable barrier (DELETED_GLOBAL_STORE)", () => {
     // the cache whose signal this tab did not receive — e.g. the tab
     // was backgrounded, or the channel is unavailable).
     const markerTime = 2000;
-    const db = await openCodeMirrorDB();
+    const db = await openMirrorStateDB();
     const tx = db.transaction(DELETED_GLOBAL_STORE, "readwrite");
     tx.objectStore(DELETED_GLOBAL_STORE).put(
       { createdAt: markerTime },
@@ -1220,7 +1220,7 @@ describe("global durable barrier (DELETED_GLOBAL_STORE)", () => {
       writeSpy.mockRestore();
     }
 
-    const db1 = await openCodeMirrorDB();
+    const db1 = await openMirrorStateDB();
     const tx1 = db1.transaction(DELETED_GLOBAL_STORE, "readwrite");
     tx1.objectStore(DELETED_GLOBAL_STORE).put(
       { createdAt: M1 },
@@ -1236,7 +1236,7 @@ describe("global durable barrier (DELETED_GLOBAL_STORE)", () => {
     const firstResult = await getCachedSessionMessages("dev_1:ses_stale");
     expect(firstResult.map((m) => m.info.id)).toEqual(["stale"]);
 
-    const db2 = await openCodeMirrorDB();
+    const db2 = await openMirrorStateDB();
     const tx2 = db2.transaction(DELETED_GLOBAL_STORE, "readwrite");
     tx2.objectStore(DELETED_GLOBAL_STORE).put(
       { createdAt: M2 },
@@ -1302,7 +1302,7 @@ function deleteDatabase(name: string) {
 }
 
 async function putRawSessionMessages(key: string, messages: unknown[]) {
-  const db = await openCodeMirrorDB();
+  const db = await openMirrorStateDB();
   await new Promise<void>((resolve, reject) => {
     const transaction = db.transaction(
       SESSION_MESSAGES_STORE_NAME,

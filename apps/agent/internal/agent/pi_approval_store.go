@@ -15,7 +15,7 @@ import (
 
 	"code-mirror/packages/protocol"
 	// 生产路径必须自行注册 SQLite 驱动；此前该导入只存在于已删除的
-	// opencode_store.go，导致审批库打开时报 unknown driver，bash 全部失败。
+	// 旧存储实现中，导致审批库打开时报 unknown driver，bash 全部失败。
 	_ "modernc.org/sqlite"
 )
 

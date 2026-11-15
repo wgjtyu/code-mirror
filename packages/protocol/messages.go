@@ -27,8 +27,8 @@ const (
 
 // RouteTarget is the internal Cloud-stamped destination of an envelope within a
 // single Agent process. It is set by Cloud to route a request to the correct
-// in-Agent receiver (the agent framework itself, the OpenCode runtime, or the
-// Pi runtime). The protocol package defines the type and its valid values, but
+// in-Agent receiver (the agent framework itself or the Pi runtime).
+// The protocol package defines the type and its valid values, but
 // the trust boundary — that only Cloud may set this field — is enforced by the
 // Cloud layer, which strips or overwrites Target on any envelope that originated
 // from a public peer. Public callers must not be trusted to set it.

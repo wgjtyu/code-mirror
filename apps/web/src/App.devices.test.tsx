@@ -21,7 +21,6 @@ describe("App device cache", () => {
         delay: new Promise<void>((resolve) => { resolveDevices = resolve; }),
         body: { devices: [{ id: "dev_fresh", name: "Fresh Mac", revoked: false, online: true, createdAt: "" }] },
       },
-      { path: "/api/devices/dev_fresh/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/resources/sessions", body: { sessions: [] } },
     ], { matchByPath: true });

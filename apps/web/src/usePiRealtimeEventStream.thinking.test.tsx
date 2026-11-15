@@ -26,7 +26,7 @@ const device = "dev_1";
 const session = "native_1";
 const epoch = "abcdefghijklmnop";
 const at = "2026-01-01T00:00:00Z";
-const deviceRecord = { id: device, name: "Pi", backendKind: "pi" as const, revoked: false, online: true, createdAt: "" };
+const deviceRecord = { id: device, name: "Pi", revoked: false, online: true, createdAt: "" };
 
 function frame(sequence: number, messages: PiChatMessage[], baseMessageId: string) {
   return JSON.stringify({ body: {

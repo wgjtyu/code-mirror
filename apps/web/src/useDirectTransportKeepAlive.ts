@@ -7,7 +7,7 @@ import { directTransportState, warmDirectTransport } from "./directTransport";
 // 这里按设备维护连接：就绪时按固定间隔观察，断开后退避重连。退避有上限，不会在
 // Cloud 关闭直连或网络中断时形成重连风暴。
 //
-// OpenCode 会话视图打开时，直连事件订阅自己也会带退避地重建连接；这个观察间隔
+// 会话视图打开时，直连事件订阅自己也会带退避地重建连接；这个观察间隔
 // 比它更长，所以两边不会叠加成更密的尝试。
 const WATCH_INTERVAL_MS = 30_000;
 const RETRY_DELAYS_MS = [30_000, 60_000, 120_000, 300_000];

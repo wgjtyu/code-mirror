@@ -29,7 +29,6 @@ import {
   mergeMessageDelta,
   rebaseMessageBundles,
 } from "./messageReducers";
-import { normalizeMessageBundles } from "./messageNormalization";
 import {
   isMessageAnchorFound,
   messageRefreshQuery,

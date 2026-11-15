@@ -226,7 +226,7 @@ In the Web UI, register a device and copy the returned token. Open the Wails Age
 
 The Agent stores settings in the OS user config directory and restarts its tunnel immediately after saving.
 
-To move the same Cloud device record to a new Agent installation, rotate its credentials with `POST /api/devices/{id}/credentials/rotate`, then update the Agent token. Rotation preserves Cloud metadata and sharing grants but closes the old tunnel immediately. Deleting a device with `DELETE /api/devices/{id}` permanently removes its Cloud metadata and grants; it never deletes files, settings, or OpenCode data stored on the Agent machine.
+To move the same Cloud device record to a new Agent installation, rotate its credentials with `POST /api/devices/{id}/credentials/rotate`, then update the Agent token. Rotation preserves Cloud metadata and sharing grants but closes the old tunnel immediately. Deleting a device with `DELETE /api/devices/{id}` permanently removes its Cloud metadata and grants; it never deletes files or settings stored on the Agent machine.
 
 ## Agent Release
 
