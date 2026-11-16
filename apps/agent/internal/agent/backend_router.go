@@ -291,7 +291,7 @@ func (rt *BackendRouter) handleAgent(ctx context.Context, request protocol.Envel
 // aggregateBackendCapabilities reports the Pi backend and the sidecar's
 // validated capabilities verbatim.
 func (rt *BackendRouter) aggregateBackendCapabilities(request protocol.Envelope) (protocol.Envelope, error) {
-	resp := hybridCapabilities{}
+	resp := backendCapabilities{}
 	if rt.pi != nil {
 		resp.Backends = append(resp.Backends, "pi")
 		if status := rt.pi.Status(); status.Capabilities != nil {
@@ -307,7 +307,7 @@ func (rt *BackendRouter) aggregateBackendCapabilities(request protocol.Envelope)
 
 // aggregateGlobalHealth reports the Pi backend plus a degraded flag.
 func (rt *BackendRouter) aggregateGlobalHealth(request protocol.Envelope) (protocol.Envelope, error) {
-	resp := hybridHealth{Degraded: false}
+	resp := routerHealth{Degraded: false}
 	if rt.pi != nil {
 		resp.Pi = rt.piHealth()
 		if !resp.Pi.Healthy {
@@ -465,14 +465,14 @@ func (rt *BackendRouter) unavailable(id, msg string) protocol.Envelope {
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusServiceUnavailable, OK: false, Error: msg}
 }
 
-// hybridCapabilities is the GET /cm/backend-capabilities body.
-type hybridCapabilities struct {
+// backendCapabilities is the GET /cm/backend-capabilities body.
+type backendCapabilities struct {
 	Backends []string               `json:"backends"`
 	Pi       *PiRuntimeCapabilities `json:"pi,omitempty"`
 }
 
-// hybridHealth is the GET /global/health body.
-type hybridHealth struct {
+// routerHealth is the GET /global/health body.
+type routerHealth struct {
 	Degraded bool           `json:"degraded"`
 	Pi       *backendHealth `json:"pi,omitempty"`
 }

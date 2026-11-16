@@ -42,14 +42,13 @@ export function useMessageDiagnostics({
   useEffect(() => {
     if (!selectedSessionTerminalError || !selectedSessionId) return;
     const summary = sessionTerminalErrorSummary(messages);
-    const logKey = `${selectedDeviceId}:${selectedSessionId}:${summary.messageID}:${summary.lastStepReason}`;
+    const logKey = `${selectedDeviceId}:${selectedSessionId}:${summary.messageID}`;
     if (terminalErrorLogKeyRef.current === logKey) return;
     terminalErrorLogKeyRef.current = logKey;
     void logFrontend("warn", "frontend session terminal error detected", {
       deviceID: selectedDeviceId,
       finish: summary.finish,
       lastPartType: summary.lastPartType,
-      lastStepReason: summary.lastStepReason,
       messageID: summary.messageID,
       projectPath: selectedSession?.directory || activeDirectory || projectPathInput.trim(),
       sessionID: selectedSessionId,

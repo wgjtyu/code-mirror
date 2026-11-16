@@ -149,11 +149,7 @@ export function previewMessage(message?: MessageBundle): {
           time: messageActivityTime(message),
         };
     }
-    if (
-      part.type === "tool" ||
-      part.type === "file" ||
-      ["retry", "step-finish"].includes(String(part.type))
-    ) {
+    if (part.type === "tool") {
       return {
         text: `${role} activity`,
         role,

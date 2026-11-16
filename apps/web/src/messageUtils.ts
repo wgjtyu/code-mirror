@@ -9,23 +9,19 @@ export function sessionHasTerminalError(messages: MessageBundle[]) {
   const lastAssistant = [...messages].reverse().find((message) => message.info?.role === "assistant");
   if (!lastAssistant) return false;
   if (stringPartValue((lastAssistant.info as Record<string, unknown>).finish) === "error") return true;
-  return safeParts(lastAssistant).some((part) => {
-    const type = stringPartValue(part.type);
-    // pi 的截断（length）不是错误，只有失败（error）才让标题栏显示 Error。
-    if (type === "pi-error") return stringPartValue(part.reason) === "error";
-    return type === "step-finish" && stringPartValue(part.reason) === "error";
-  });
+  // pi 的截断（length）不是错误，只有失败（error）才让标题栏显示 Error。
+  return safeParts(lastAssistant).some((part) => (
+    stringPartValue(part.type) === "pi-error" && stringPartValue(part.reason) === "error"
+  ));
 }
 
 export function sessionTerminalErrorSummary(messages: MessageBundle[]) {
   const lastAssistant = [...messages].reverse().find((message) => message.info?.role === "assistant");
   const parts = lastAssistant ? safeParts(lastAssistant) : [];
   const lastPart = parts.at(-1) || {};
-  const lastStep = [...parts].reverse().find((part) => stringPartValue(part.type) === "step-finish") || {};
   return {
     finish: stringPartValue((lastAssistant?.info as Record<string, unknown> | undefined)?.finish),
     lastPartType: stringPartValue(lastPart.type),
-    lastStepReason: stringPartValue(lastStep.reason),
     messageID: lastAssistant?.info.id || "",
   };
 }
@@ -65,10 +61,8 @@ export function partText(part: MessageBundle["parts"][number]) {
 export function shouldLogUnsupportedPart(part: MessageBundle["parts"][number]) {
   const type = stringPartValue(part.type);
   if (type === "reasoning" && !partText(part).trim()) return false;
-  if (type === "step-start" || type === "snapshot") return false;
-  if (["step-finish", "patch", "tool", "file", "subtask", "agent", "retry", "compaction"].includes(type)) return false;
-  if (partText(part).trim()) return false;
-  return true;
+  if (type === "tool" || type === "compaction" || type === "pi-error") return false;
+  return !partText(part).trim();
 }
 
 export function stringPartValue(value: unknown) {

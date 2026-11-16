@@ -1,5 +1,6 @@
 import { Loader, RingProgress, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
-import { MessageBundle, ModelLimits, PiContextUsage, Session, TokenUsage } from "./api";
+import { ModelLimits, PiContextUsage, Session, TokenUsage } from "./api";
+import { tokenTotal } from "./messageUtils";
 
 export type ContextUsage = {
   used: number;
@@ -105,10 +106,9 @@ export function contextUsageFromPi(usage: PiContextUsage): ContextUsage | null {
   };
 }
 
-export function contextUsage(session: Session | undefined, messages: MessageBundle[], modelLimits: ModelLimits): ContextUsage | null {
+export function contextUsage(session: Session | undefined, modelLimits: ModelLimits): ContextUsage | null {
   if (!session) return null;
-  const stepTokens = latestStepFinishTokens(messages);
-  const tokens = stepTokens || session.tokens;
+  const tokens = session.tokens;
   const used = tokenTotal(tokens);
   if (!used) return null;
   const modelKey = session.model?.providerID && session.model?.id ? `${session.model.providerID}/${session.model.id}` : undefined;
@@ -126,55 +126,9 @@ export function contextUsage(session: Session | undefined, messages: MessageBund
   };
 }
 
-function latestStepFinishTokens(messages: MessageBundle[]): TokenUsage | undefined {
-  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
-    const parts = Array.isArray(messages[messageIndex]?.parts) ? messages[messageIndex].parts : [];
-    for (let partIndex = parts.length - 1; partIndex >= 0; partIndex--) {
-      const part = parts[partIndex];
-      if (stringPartValue(part.type) !== "step-finish") continue;
-      const tokens = normalizeTokens(part.tokens);
-      if (tokenTotal(tokens)) return tokens;
-    }
-  }
-  return undefined;
-}
-
-function normalizeTokens(value: unknown): TokenUsage | undefined {
-  if (!isObject(value)) return undefined;
-  const cache = isObject(value.cache) ? value.cache : undefined;
-  const tokens: TokenUsage = {
-    total: optionalNumberValue(value.total),
-    input: optionalNumberValue(value.input),
-    output: optionalNumberValue(value.output),
-    reasoning: optionalNumberValue(value.reasoning),
-    cache: cache ? {
-      read: optionalNumberValue(cache.read),
-      write: optionalNumberValue(cache.write),
-    } : undefined,
-  };
-  return tokenTotal(tokens) ? tokens : undefined;
-}
-
-function tokenTotal(tokens?: TokenUsage) {
-  if (!tokens) return 0;
-  if (tokens.total && tokens.total > 0) return tokens.total;
-  return (tokens.input || 0) + (tokens.output || 0) + (tokens.reasoning || 0) + (tokens.cache?.read || 0) + (tokens.cache?.write || 0);
-}
-
 export function formatTokenCount(value: number) {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 1 : 2)}M`;
   if (value >= 10_000) return `${Math.round(value / 1000)}K`;
   return value.toLocaleString();
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function optionalNumberValue(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function stringPartValue(value: unknown) {
-  return typeof value === "string" ? value : "";
-}

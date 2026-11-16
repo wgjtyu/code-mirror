@@ -14,7 +14,7 @@ func TestRuntimeStateFor(t *testing.T) {
 	// runtimeStateFor reports whether the backend code path can attempt a
 	// connection. For every supported backend it returns "connecting" with
 	// runtimeAvailable=true; actual runtime readiness is computed separately
-	// via runtimeAvailableForHybrid / statusLocked.
+	// via runtimeStateFor / statusLocked.
 	tests := []struct {
 		name        string
 		config      agent.Config

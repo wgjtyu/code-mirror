@@ -1,5 +1,5 @@
 import { canOperate, effectiveAccessRole, isViewOnly } from "./accessRoles";
-import { CurrentUser, Device, isValidPiSessionId, PiContextUsage, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
+import { CurrentUser, Device, isValidPiSessionId, MessageBundle, PiContextUsage, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
 import { contextUsage, contextUsageFromPi } from "./contextUsage";
 import { idleProjectActivityTimes, idleProjectPaths } from "./idleProjectPromotion";
 import { sessionHasTerminalError } from "./messageUtils";
@@ -13,8 +13,8 @@ type UseConsoleDerivedDataOptions = {
   currentUser: CurrentUser | null;
   devices: Device[];
   isMobileConsole: boolean;
-  messages: Parameters<typeof contextUsage>[1];
-  modelLimits: Parameters<typeof contextUsage>[2];
+  messages: MessageBundle[];
+  modelLimits: Parameters<typeof contextUsage>[1];
   mySharedProjects: ProjectResource[];
   mySharedSessions: SessionResource[];
   piContextUsageBySessionKey: Record<string, PiContextUsage>;
@@ -104,7 +104,7 @@ export function useConsoleDerivedData({
     : undefined;
   const selectedContextUsage = isValidPiSessionId(selectedSessionId)
     ? (selectedPiContextUsage ? contextUsageFromPi(selectedPiContextUsage) : null)
-    : contextUsage(selectedSessionForContext, messages, modelLimits);
+    : contextUsage(selectedSessionForContext, modelLimits);
   const selectedPiContextWindow = isValidPiSessionId(selectedSessionId) ? selectedPiContextUsage?.contextWindow : undefined;
   const selectedSessionTerminalError = sessionHasTerminalError(messages) && sessionStatus !== "busy" && sessionStatus !== "retry";
 

@@ -2,11 +2,11 @@ import { useId, useState } from "react";
 import { useNavigate } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Anchor, Badge, Box, Button, Card, Code, Group, Modal, Progress, Stack, Text, UnstyledButton } from "@mantine/core";
-import { IconCheck, IconChevronRight, IconChevronUp, IconCircleDashed, IconDownload, IconMessage, IconRobot, IconX } from "@tabler/icons-react";
+import { Badge, Box, Card, Code, Group, Modal, Stack, Text, UnstyledButton } from "@mantine/core";
+import { IconCheck, IconChevronRight, IconChevronUp, IconCircleDashed, IconMessage, IconRobot, IconX } from "@tabler/icons-react";
 import { MessageBundle } from "./api";
 import { formatTokenCount } from "./contextUsage";
-import { booleanPartValue, formatJSON, formattedPartValue, numberValue, partText, safeParts, shortPath, shortSessionID, stringPartValue, toolTitle, truncateText } from "./messageUtils";
+import { booleanPartValue, formatJSON, formattedPartValue, numberValue, partText, safeParts, shortSessionID, stringPartValue, toolTitle, truncateText } from "./messageUtils";
 import { useConsoleContext } from "./ConsoleContext";
 import { thinkingDetailPath, toolDetailPath } from "./routes";
 import { ThinkingDetailContent } from "./ThinkingDetailContent";
@@ -29,8 +29,6 @@ type MessagePartItem = { messageId: string; part: MessageBundle["parts"][number]
 // usually carry a single tool call per assistant message; any visible non-batch
 // part ends the run so text and other cards keep their position.
 type ToolLocation = { deviceId: string; projectPath: string; sessionId: string; messageId: string; partId: string };
-
-function ImagePreviewPlaceholder() { return null; }
 
 export function messageGroupSegments(messages: MessageBundle[], deviceId: string, projectId: string, projectPath: string, sessionId = "", streamingMessageId = "") {
   const items: MessagePartItem[] = [];
@@ -78,14 +76,13 @@ export function messageGroupSegments(messages: MessageBundle[], deviceId: string
 
 function rendersNoBlock(part: MessageBundle["parts"][number]) {
   const type = stringPartValue(part.type);
-  if (type === "step-start" || type === "step-finish" || type === "snapshot") return true;
   if ((type === "reasoning" || type === "text") && !partText(part).trim()) return true;
   return false;
 }
 
 function isBatchablePart(part: MessageBundle["parts"][number]) {
   const type = stringPartValue(part.type);
-  // thinking 与工具调用同组展示；正文、步骤和其他事件仍然切断批次。
+  // thinking 与工具调用同组展示；正文和其他事件仍然切断批次。
   if (isThinkingPart(part)) return Boolean(partText(part).trim());
   return type === "tool" && !NON_COMPACT_TOOL_NAMES.has(stringPartValue(part.tool));
 }
@@ -96,22 +93,15 @@ function isThinkingPart(part: MessageBundle["parts"][number]) {
 
 function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, messageId: string, sessionId: string, activeReasoning = false) {
   const type = stringPartValue(part.type);
-  if (type === "step-start") return null;
   if (type === "reasoning") {
     const thinking = partText(part);
     return thinking.trim() ? <ThinkingBlock key={partKey(part, index)} active={activeReasoning} deviceId={deviceId} messageId={messageId} partId={stringPartValue(part.id)} projectId={projectId} sessionId={sessionId} text={thinking} /> : null;
   }
-  if (type === "patch") return <PatchBlock key={partKey(part, index)} part={part} />;
   if (type === "tool") {
     return <ToolBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} projectPath={projectPath} part={part} messageId={messageId} sessionId={sessionId} />;
   }
-  if (type === "file") return <FileBlock key={partKey(part, index)} deviceId={deviceId} part={part} />;
-  if (type === "subtask") return <SubtaskBlock key={partKey(part, index)} part={part} />;
-  if (type === "agent") return <AgentBlock key={partKey(part, index)} part={part} />;
-  if (type === "retry") return <RetryBlock key={partKey(part, index)} part={part} />;
   if (type === "pi-error") return <PiErrorBlock key={partKey(part, index)} part={part} />;
   if (type === "compaction") return <CompactionBlock key={partKey(part, index)} part={part} />;
-  if (type === "snapshot") return null;
 
   const text = partText(part);
   if (type === "text" && !text.trim()) return null;
@@ -351,96 +341,6 @@ function CompactToolCard({ failed, hasDetails, input, location, output, status, 
   );
 }
 
-type ImagePreviewProps = { filename: string; sizeLabel?: string; previewURL: string; downloadHref?: string; nested?: boolean };
-
-function ImagePreview({ filename, sizeLabel, previewURL, downloadHref, nested = false }: ImagePreviewProps) {
-  const [previewFailed, setPreviewFailed] = useState(false);
-  const [lightboxOpen, setLightboxOpen] = useState(false);
-  const { isMobileConsole } = useConsoleContext();
-  const metaLine = sizeLabel ? `${filename} · ${sizeLabel}` : filename;
-
-  if (previewFailed) {
-    return (
-      <Box className={nested ? "attachment-download-inner" : "image-preview-card"}>
-        <Group justify="space-between" gap="xs" wrap="nowrap">
-          <Box className="attachment-meta">
-            <Text fw={700} size="sm" className="attachment-filename" title={filename}>{filename}</Text>
-            <Text size="xs" c="dimmed">Preview unavailable</Text>
-          </Box>
-          <Group gap="xs" wrap="nowrap">
-            {downloadHref && (
-              <Anchor href={downloadHref} size="xs" target="_blank" rel="noreferrer" download={filename}>
-                Download
-              </Anchor>
-            )}
-            <Badge color="cyan" variant="light">image</Badge>
-          </Group>
-        </Group>
-      </Box>
-    );
-  }
-
-  return (
-    <>
-      <Box className={nested ? "image-preview-inner" : "image-preview-card"}>
-        <Box className="image-preview-meta">
-          <Text size="xs" c="dimmed" className="image-preview-meta-text" title={metaLine}>
-            {metaLine}
-          </Text>
-        </Box>
-        <UnstyledButton
-          type="button"
-          className="image-preview-button"
-          aria-label={`Open image ${filename} in full view`}
-          onClick={() => setLightboxOpen(true)}
-        >
-          <img
-            src={previewURL}
-            alt={filename}
-            loading="lazy"
-            decoding="async"
-            className="image-preview-img"
-            onError={() => setPreviewFailed(true)}
-          />
-        </UnstyledButton>
-      </Box>
-      <Modal
-        opened={lightboxOpen}
-        onClose={() => setLightboxOpen(false)}
-        title={filename}
-        fullScreen={isMobileConsole}
-        size="auto"
-        centered
-        classNames={{ body: "image-lightbox-body", content: "image-lightbox-content" }}
-        closeButtonProps={{ "aria-label": `Close ${filename} preview` }}
-      >
-        <Stack align="center" gap="sm" className="image-lightbox-stack">
-          <img
-            src={previewURL}
-            alt={filename}
-            className="image-lightbox-img"
-            onError={() => setPreviewFailed(true)}
-          />
-          {downloadHref && (
-            <Button
-              component="a"
-              href={downloadHref}
-              target="_blank"
-              rel="noreferrer"
-              download={filename}
-              size="sm"
-              leftSection={<IconDownload size={16} />}
-              variant="light"
-            >
-              Download
-            </Button>
-          )}
-        </Stack>
-      </Modal>
-    </>
-  );
-}
-
 function ToolDetailsModal({ input, opened, onClose, output, status, title, tool }: { input: Record<string, unknown>; opened: boolean; onClose: () => void; output: string; status: string; title: string; tool: string }) {
     return (
         <Modal opened={opened} onClose={onClose} title={title} size="xl" centered classNames={{ body: "tool-detail-modal-body" }} closeButtonProps={{ "aria-label": `Close ${title} details` }}>
@@ -449,69 +349,6 @@ function ToolDetailsModal({ input, opened, onClose, output, status, title, tool 
     );
 }
 
-function subAgentTaskSessionId(part: MessageBundle["parts"][number]) {
-  const state = isObject(part.state) ? part.state : {};
-  const metadata = isObject(state.metadata) ? state.metadata : {};
-  return stringPartValue(metadata.sessionId) || stringPartValue(metadata.sessionID) || stringPartValue(metadata.session_id);
-}
-
-function PatchBlock({ part }: { part: MessageBundle["parts"][number] }) {
-  const files = Array.isArray(part.files) ? part.files.map((file) => stringPartValue(file)).filter(Boolean) : [];
-  return (
-    <Card className="patch-card" withBorder>
-      <Group justify="space-between" gap="xs" wrap="nowrap">
-        <Box>
-          <Text fw={700} size="sm">Changed files</Text>
-          <Text size="xs" c="dimmed">{files.length ? files.join(", ") : "Patch recorded"}</Text>
-        </Box>
-        <Badge color="blue" variant="light">patch</Badge>
-      </Group>
-    </Card>
-  );
-}
-
-function FileBlock({ deviceId, part }: { deviceId: string; part: MessageBundle["parts"][number] }) {
-  const filename = stringPartValue(part.filename) || shortPath(stringPartValue(part.url)) || "file";
-  const mime = stringPartValue(part.mime);
-  const url = stringPartValue(part.url);
-  const sessionID = stringPartValue(part.sessionID);
-  const isImage = Boolean(mime) && mime.startsWith("image/");
-
-  if (isImage) {
-    const isDataImage = url.startsWith("data:image/");
-    if (isDataImage) {
-      return (
-        <ImagePreview
-          filename={filename}
-          previewURL={url}
-          downloadHref={url}
-        />
-      );
-    }
-  }
-
-  return <EventBlock title={filename} detail={mime || "File attached"} badge="file" color="cyan" />;
-}
-
-function SubtaskBlock({ part }: { part: MessageBundle["parts"][number] }) {
-  const description = stringPartValue(part.description) || stringPartValue(part.prompt) || "Subtask started";
-  const agent = stringPartValue(part.agent);
-  return <EventBlock title={description} detail={agent ? `Agent ${agent}` : "Subtask"} badge="subtask" color="violet" />;
-}
-
-function AgentBlock({ part }: { part: MessageBundle["parts"][number] }) {
-  const name = stringPartValue(part.name) || "agent";
-  return <EventBlock title={`Agent ${name}`} detail="Generated agent context" badge="agent" color="violet" />;
-}
-
-function RetryBlock({ part }: { part: MessageBundle["parts"][number] }) {
-  const attempt = numberValue(part.attempt);
-  const error = isObject(part.error) ? stringPartValue(part.error.message) : stringPartValue(part.error);
-  return <EventBlock title={attempt ? `Retry ${attempt}` : "Retrying"} detail={error || "The assistant retried this step"} badge="retry" color="orange" />;
-}
-
-// PiErrorBlock 展示 pi 助手回复的终态失败或截断。reason 为 error 时表示生成
-// 失败，为 length 时表示模型在完成前停止；两种都只展示 bridge 提供的有限文本。
 function PiErrorBlock({ part }: { part: MessageBundle["parts"][number] }) {
   const truncated = stringPartValue(part.reason) === "length";
   const message = stringPartValue(part.message);
