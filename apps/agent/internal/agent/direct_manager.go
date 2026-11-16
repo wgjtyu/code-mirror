@@ -31,7 +31,7 @@ const (
 )
 
 // DirectBackend 是直连数据面需要的后端能力。DirectManager 通过它分发请求和
-// 事件订阅，因此一条 Cloud 签发的租约只服务 Pi（ADR-0094、ADR-0113）。
+// 事件订阅，因此一条 Cloud 签发的租约只服务 Pi（ADR-0094、ADR-0153）。
 type DirectBackend interface {
 	// HandleDirect 处理一条已通过直连 allowlist 校验的请求。
 	HandleDirect(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error)

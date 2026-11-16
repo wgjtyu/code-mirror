@@ -16,7 +16,7 @@ Selected chats consume bounded content snapshots; Recent views use metadata-only
 account hints and authorized history revalidation. See
 [ADR-0067](docs/ADR/0067.pi-live-content-and-recent-revalidation.md) for the
 live-update and cache-ordering decision. OpenCode support was removed in
-[ADR-0113](docs/ADR/0113.pi-only-product.md).
+[ADR-0153](docs/ADR/0153.pi-only-product.md).
 
 ## Workspace
 
