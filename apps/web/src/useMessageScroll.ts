@@ -4,6 +4,7 @@ import { MessageBundle, logFrontend } from "./api";
 export function useMessageScroll({ messages, selectedSessionId }: { messages: MessageBundle[]; selectedSessionId: string }) {
   const messageViewport = useRef<HTMLDivElement | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
+  const followBottomFrameRef = useRef<number | null>(null);
   const messagePinnedToBottomRef = useRef(true);
   const suppressNextMessageLengthAutoScrollRef = useRef(false);
   const lastMessageAutoScrollSessionIdRef = useRef("");
@@ -107,6 +108,12 @@ export function useMessageScroll({ messages, selectedSessionId }: { messages: Me
     scrollFrameRef.current = null;
   }
 
+  function cancelFollowBottomFrame() {
+    if (followBottomFrameRef.current === null) return;
+    window.cancelAnimationFrame(followBottomFrameRef.current);
+    followBottomFrameRef.current = null;
+  }
+
   useEffect(() => () => cancelScrollFrame(), []);
 
   useEffect(() => {
@@ -125,8 +132,17 @@ export function useMessageScroll({ messages, selectedSessionId }: { messages: Me
 
   useLayoutEffect(() => {
     if (messages.length === 0 || !messagePinnedToBottomRef.current) return;
-    scrollMessagesToEndNow();
+    // 同一帧内可能收到多条流式更新。把贴底滚动合并到下一帧执行，
+    // 避免每个 token 都在提交阶段同步读取 scrollHeight 触发一次整页布局。
+    if (followBottomFrameRef.current !== null) return;
+    followBottomFrameRef.current = window.requestAnimationFrame(() => {
+      followBottomFrameRef.current = null;
+      if (!messagePinnedToBottomRef.current) return;
+      scrollMessagesToEndNow();
+    });
   }, [messages, selectedSessionId]);
+
+  useEffect(() => () => cancelFollowBottomFrame(), []);
 
   useLayoutEffect(() => {
     const viewport = messageViewport.current;
