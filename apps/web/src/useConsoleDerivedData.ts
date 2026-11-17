@@ -1,9 +1,8 @@
 import { useMemo } from "react";
 import { canOperate, effectiveAccessRole, isViewOnly } from "./accessRoles";
-import { CurrentUser, Device, isValidPiSessionId, MessageBundle, PiContextUsage, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
+import { CurrentUser, Device, isValidPiSessionId, PiContextUsage, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
 import { contextUsage, contextUsageFromPi } from "./contextUsage";
 import { idleProjectActivityTimes, idleProjectPaths } from "./idleProjectPromotion";
-import { sessionHasTerminalError } from "./messageUtils";
 import { modelKey, sessionPromptModel } from "./modelUtils";
 import { activeDeviceProjectID, isSharedAccessRole, mergeProjectResources, mergeSessionResources } from "./resourceMerging";
 import { sessionKey } from "./sessionKeys";
@@ -14,7 +13,6 @@ type UseConsoleDerivedDataOptions = {
   currentUser: CurrentUser | null;
   devices: Device[];
   isMobileConsole: boolean;
-  messages: MessageBundle[];
   modelLimits: Parameters<typeof contextUsage>[1];
   mySharedProjects: ProjectResource[];
   mySharedSessions: SessionResource[];
@@ -28,7 +26,6 @@ type UseConsoleDerivedDataOptions = {
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   sessionResources: SessionResource[];
   sessions: Session[];
-  sessionStatus: string;
 };
 
 // 派生数据会在每次 store 更新时重新计算；流式输出期间更新频率很高，所以按
@@ -37,7 +34,6 @@ export function useConsoleDerivedData({
   activeDirectory,
   currentUser,
   devices,
-  messages,
   modelLimits,
   mySharedProjects,
   mySharedSessions,
@@ -51,7 +47,6 @@ export function useConsoleDerivedData({
   sessionProjectIndex,
   sessionResources,
   sessions,
-  sessionStatus,
 }: UseConsoleDerivedDataOptions) {
   const selectedDevice = useMemo(
     () => devices.find((device) => device.id === selectedDeviceId),
@@ -161,11 +156,6 @@ export function useConsoleDerivedData({
     [modelLimits, selectedPiContextUsage, selectedSessionForContext, selectedSessionId],
   );
   const selectedPiContextWindow = isValidPiSessionId(selectedSessionId) ? selectedPiContextUsage?.contextWindow : undefined;
-  // 只在消息或会话状态变化时扫描最后一条 assistant 消息。
-  const selectedSessionTerminalError = useMemo(
-    () => sessionHasTerminalError(messages) && sessionStatus !== "busy" && sessionStatus !== "retry",
-    [messages, sessionStatus],
-  );
 
   return {
     activeDeviceProjectId,
@@ -185,7 +175,6 @@ export function useConsoleDerivedData({
     selectedModelKey,
     selectedPromptModel,
     selectedSession,
-    selectedSessionTerminalError,
     selectedSessionViewOnly,
     sessionAccessRoles,
     sharedDeviceIds,

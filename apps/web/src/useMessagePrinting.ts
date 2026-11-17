@@ -5,10 +5,10 @@ import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from ".
 import { printableMessageMarkdown } from "./messageUtils";
 import { sessionPiEndedAt } from "./piEvent";
 import type { PrintMarginsMm } from "./printSettings";
+import { useWebStore } from "./store";
 
 type UseMessagePrintingOptions = {
   activeDirectory: string;
-  messages: MessageBundle[];
   printCustomFontFamily: string;
   printDebugEnabled: boolean;
   printFontPreset: string;
@@ -26,7 +26,6 @@ type UseMessagePrintingOptions = {
 
 export function useMessagePrinting({
   activeDirectory,
-  messages,
   printCustomFontFamily,
   printDebugEnabled,
   printFontPreset,
@@ -74,7 +73,7 @@ export function useMessagePrinting({
     // 旧 Pi 会话缺少速度指标时，退回目录里的最后活动时间。
     const isPiSession = isPiProjectWorkspaceKey(selectedSession?.directory || activeDirectory);
     const printEndedAt = isPiSession && sessionStatus !== "busy" && sessionStatus !== "retry"
-      ? sessionPiEndedAt(messages) ?? selectedSession?.lastActivityTime
+      ? sessionPiEndedAt(useWebStore.getState().messages) ?? selectedSession?.lastActivityTime
       : undefined;
     const printEndedAtText = typeof printEndedAt === "number" && Number.isFinite(printEndedAt) && printEndedAt > 0
       ? formatPrintDateTime(new Date(printEndedAt))

@@ -634,6 +634,10 @@ export const useWebStore = create<WebState>()(
           const projectKey = `${deviceId}:${projectPath}`;
           const current =
             state.sessionRuntimeStatusByProjectKey[projectKey] || {};
+          // 实时事件会重复上报同一个状态；值未变化时保持原引用，避免整棵
+          // 控制台因为一次无变化的写入重渲染。
+          if (current[sessionId] === status) return {};
+          if (!(status === "busy" || status === "retry" || status === "attention" || status === "idle") && current[sessionId] === undefined) return {};
           const next = { ...current };
           if (
             status === "busy" ||
@@ -659,6 +663,11 @@ export const useWebStore = create<WebState>()(
         set((state) => {
           if (!deviceId || !isPiProjectWorkspaceKey(projectPath) || !sessionId) return {};
           const projectKey = `${deviceId}:${projectPath}`;
+          const accountScoped = state.piAccountStatusDeviceIds.includes(deviceId);
+          const fallbackStatus = state.piFallbackRuntimeStatusByProjectKey[projectKey]?.[sessionId];
+          const runtimeStatus = state.sessionRuntimeStatusByProjectKey[projectKey]?.[sessionId];
+          // 流式事件通常重复报告同一个运行状态：值未变化时不产生新对象。
+          if (fallbackStatus === status && (accountScoped || runtimeStatus === status)) return {};
           const fallbackStatuses = {
             ...(state.piFallbackRuntimeStatusByProjectKey[projectKey] || {}),
             [sessionId]: status,
@@ -667,7 +676,7 @@ export const useWebStore = create<WebState>()(
             ...state.piFallbackRuntimeStatusByProjectKey,
             [projectKey]: fallbackStatuses,
           };
-          if (state.piAccountStatusDeviceIds.includes(deviceId)) {
+          if (accountScoped) {
             return { piFallbackRuntimeStatusByProjectKey };
           }
           return {
@@ -771,6 +780,18 @@ export const useWebStore = create<WebState>()(
           );
           // contextUsage 未传时不触碰用量；传 null 表示当前未知，删除缓存。
           if (contextUsage === undefined) {
+            return { messagesBySessionKey };
+          }
+          // bridge 会在多个事件里重复上报同一份用量；未变化时保持原引用，
+          // 避免订阅用量的视图跟着每个事件重渲染。
+          const currentUsage = state.piContextUsageBySessionKey[sessionKey];
+          const usageUnchanged = contextUsage === null
+            ? currentUsage === undefined
+            : currentUsage === contextUsage
+              || (currentUsage !== undefined
+                && currentUsage.tokens === contextUsage.tokens
+                && currentUsage.contextWindow === contextUsage.contextWindow);
+          if (usageUnchanged) {
             return { messagesBySessionKey };
           }
           const piContextUsageBySessionKey = {

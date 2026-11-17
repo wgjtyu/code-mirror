@@ -18,7 +18,6 @@ export function useAppStoreBindings() {
     setSelectedSessionId: useWebStore((state) => state.setSelectedSessionId),
     setCurrentUserId: useWebStore((state) => state.setCurrentUserId),
     bindSelectedSession: useWebStore((state) => state.bindSelectedSession),
-    messages: useWebStore((state) => state.messages),
     setMessages: useWebStore((state) => state.setMessages),
     setOlderMessagesAvailable: useWebStore((state) => state.setOlderMessagesAvailable),
     modelLimits: useWebStore((state) => state.modelLimits),

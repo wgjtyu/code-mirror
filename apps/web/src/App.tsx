@@ -63,7 +63,7 @@ import { usePiApprovalResponses } from "./usePiApprovalResponses";
 import { useSessionStatusState } from "./useSessionStatusState";
 import { useGlobalErrorLogging } from "./useGlobalErrorLogging";
 import { useUnauthorizedReset } from "./useUnauthorizedReset";
-import { useMessageDiagnostics } from "./useMessageDiagnostics";
+import { MessageDiagnosticsReporter } from "./MessageDiagnosticsReporter";
 import { usePromptKeyboardShortcuts } from "./usePromptKeyboardShortcuts";
 import { useConsoleBootstrap } from "./useConsoleBootstrap";
 import { useProjectListMetrics } from "./useProjectListMetrics";
@@ -183,7 +183,6 @@ export function App() {
     clearSessionIdleNotice,
     desktopNotificationsEnabled,
     devices,
-    messages,
     modelLimits,
     notificationHistory,
     inboxHistory,
@@ -410,7 +409,7 @@ export function App() {
     preserveMessagesScrollPosition,
     scrollMessagesToEnd,
     scrollMessagesToEndIfNearBottom,
-  } = useMessageScroll({ messages, selectedSessionId });
+  } = useMessageScroll();
   const {
     notificationPermission,
     notifyPiApprovalRequested,
@@ -860,7 +859,6 @@ export function App() {
     currentUser,
     devices,
     isMobileConsole: Boolean(isMobileConsole),
-    messages,
     modelLimits,
     mySharedProjects,
     mySharedSessions,
@@ -874,7 +872,6 @@ export function App() {
     sessionProjectIndex,
     sessionResources,
     sessions,
-    sessionStatus,
   });
   const runtimeStatusVisible = eventState === "live" && devicesLoaded && Boolean(derived.selectedDevice?.online);
   const piRuntimeStatusVisible = devicesLoaded && Boolean(derived.selectedDevice?.online);
@@ -1063,7 +1060,6 @@ export function App() {
 
   const { canPrintMessage, printMessage } = useMessagePrinting({
     activeDirectory,
-    messages,
     printCustomFontFamily,
     printDebugEnabled,
     printFontPreset,
@@ -1259,22 +1255,23 @@ export function App() {
     setPromptDraft,
     setPromptWithoutSession,
   });
-  useMessageDiagnostics({
-    activeDirectory,
-    activeDeviceProjectId: derived.activeDeviceProjectId,
-    auth,
-    messages,
-    projectPathInput,
-    selectedDeviceId,
-    selectedSession: derived.selectedSession,
-    selectedSessionId,
-    selectedSessionTerminalError: derived.selectedSessionTerminalError,
-    sessionAccessRoles: derived.sessionAccessRoles,
-    sessionResources,
-    sessions,
-    sessionStatus,
-    visibleSessions: derived.visibleSessions,
-  });
+  // 诊断追踪器自己订阅消息列表，App 不再因为流式 token 重渲染。
+  const messageDiagnosticsReporter = (
+    <MessageDiagnosticsReporter
+      activeDirectory={activeDirectory}
+      activeDeviceProjectId={derived.activeDeviceProjectId}
+      auth={auth}
+      projectPathInput={projectPathInput}
+      selectedDeviceId={selectedDeviceId}
+      selectedSession={derived.selectedSession}
+      selectedSessionId={selectedSessionId}
+      sessionAccessRoles={derived.sessionAccessRoles}
+      sessionResources={sessionResources}
+      sessions={sessions}
+      sessionStatus={sessionStatus}
+      visibleSessions={derived.visibleSessions}
+    />
+  );
   useRealtimeEventStream({
     auth,
     selectedDeviceId,
@@ -1604,7 +1601,6 @@ export function App() {
           }
         : undefined,
     deletePendingSessionIds: sessionDeletion.pendingById,
-    messages,
     messagesLoading,
     messagesRefreshing,
     messageViewport,
@@ -1641,7 +1637,6 @@ export function App() {
     selectedThinkingLevel: piModelSelection ? derived.selectedPromptModel?.thinkingLevel : undefined,
     selectedSession: derived.selectedSession,
     selectedSessionId,
-    selectedSessionTerminalError: derived.selectedSessionTerminalError,
     selectedSessionViewOnly: derived.selectedSessionViewOnly,
     sendPrompt,
     sendShortcut,
@@ -1973,6 +1968,7 @@ export function App() {
             onConfirm={projectDeletion.remove}
           />
           <ConsoleHeader {...consoleHeaderProps} />
+          {messageDiagnosticsReporter}
           {!isMobileConsole &&
             inboxPresentation.hydrated &&
             !passwordModalOpen &&

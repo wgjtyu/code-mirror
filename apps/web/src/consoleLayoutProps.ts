@@ -87,7 +87,6 @@ type UseConsoleLayoutPropsOptions = {
   toggleArchived?: () => Promise<void> | void;
   onDeleteSession?: (session: Session) => void;
   deletePendingSessionIds?: Set<string>;
-  messages: MessageBundle[];
   messagesLoading: boolean;
   messagesRefreshing?: boolean;
   messageViewport: RefObject<HTMLDivElement | null>;
@@ -124,7 +123,6 @@ type UseConsoleLayoutPropsOptions = {
   selectedThinkingLevel?: PiThinkingLevel;
   selectedSession?: Session;
   selectedSessionId: string;
-  selectedSessionTerminalError: boolean;
   selectedSessionViewOnly: boolean;
   sendPrompt: (event: React.FormEvent) => void;
   sendShortcut: SendShortcut;
@@ -194,7 +192,6 @@ export function buildConsoleLayoutProps({
   toggleArchived,
   onDeleteSession,
   deletePendingSessionIds,
-  messages,
   messagesLoading,
   messagesRefreshing,
   messageViewport,
@@ -231,7 +228,6 @@ export function buildConsoleLayoutProps({
   selectedThinkingLevel,
   selectedSession,
   selectedSessionId,
-  selectedSessionTerminalError,
   selectedSessionViewOnly,
   sendPrompt,
   sendShortcut,
@@ -295,14 +291,6 @@ export function buildConsoleLayoutProps({
     projectResourcesByDirectory[sessionDirectory]?.title?.trim() ||
     sessionProject?.title?.trim() ||
     (sessionDirectory ? projectDirectoryName(sessionDirectory) : "Project");
-  // 只有最后一条消息是助手消息且会话仍在生成时，thinking 才处于流式状态。
-  // 其他情况（历史、idle、等待审批）都算思考完成，默认折叠。
-  const lastMessage = messages.at(-1);
-  const streamingMessageId = (sessionStatus === "busy" || sessionStatus === "retry")
-    && lastMessage?.info.role === "assistant"
-    ? lastMessage.info.id
-    : "";
-
   // fork/clone 会在项目下创建新会话。只读、忙或正在执行其他动作时不展示入口。
   const branchActionAllowed =
     !selectedSessionViewOnly &&
@@ -404,7 +392,9 @@ export function buildConsoleLayoutProps({
         (!prompt.trim() && promptAttachments.length === 0),
       eventState,
       handlePromptKeyDown,
-      messageBlocks: (messages: MessageBundle[]) =>
+      // 流式消息 ID 由聊天面板按需订阅后传入，避免把消息列表放在 App 的
+      // 渲染依赖里。其余入参在此绑定。
+      messageBlocks: (messages: MessageBundle[], streamingMessageId: string) =>
         messageGroupSegments(
           messages,
           selectedDeviceId,
@@ -420,14 +410,12 @@ export function buildConsoleLayoutProps({
         sessionProjectId,
         sessionDirectory,
         selectedSessionId,
-        streamingMessageId,
       ].join("\u0000"),
       messageViewport,
       canPrintMessage,
       hasOlderMessages,
       messagesLoading,
       messagesRefreshing,
-      messages,
       models: modelOptions,
       thinkingLevel: piTextOnly ? selectedThinkingLevel : undefined,
       thinkingLevelEnabled: piTextOnly,
@@ -464,7 +452,6 @@ export function buildConsoleLayoutProps({
       sendShortcutLabel,
       sessionStatus,
       sessionStatusDetail,
-      sessionTerminalError: selectedSessionTerminalError,
       stopSessionBusy: busyAction === "abortSession",
       stopSessionDisabled: !selectedSessionId || selectedSessionViewOnly || busyAction === "compactSession",
       isMobileConsole,

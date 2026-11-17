@@ -5,14 +5,15 @@ import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconCopyPlus, Ico
 import { MessageBundle, ModelInfo, PiThinkingLevel, Session } from "./api";
 import { Composer } from "./Composer";
 import type { PromptAttachment } from "./promptAttachments";
-import { MessageBlockSegment, MessageList } from "./MessageList";
+import { MessageBlockSegment, MessageList, type MessageListProps } from "./MessageList";
 import { ModelPickerModal } from "./ModelPickerModal";
 import { SessionApprovalHistoryModal } from "./SessionApprovalHistoryModal";
 import { SessionStorageInfoPopover } from "./SessionStorageInfoPopover";
 import { SessionTokenSpeedPopover } from "./SessionTokenSpeedPopover";
 import { ContextUsage, ContextUsageBadge } from "./contextUsage";
-import { InboxHistoryItem, SendShortcut } from "./store";
+import { InboxHistoryItem, SendShortcut, useWebStore } from "./store";
 import { SessionStatusDetail } from "./sessionStatus";
+import { sessionHasTerminalError } from "./messageUtils";
 import { formatLocalTime } from "./timeUtils";
 
 export function ChatPanel({
@@ -86,14 +87,15 @@ export function ChatPanel({
   disabled: boolean;
   eventState: "offline" | "connecting" | "live" | "reconnecting";
   handlePromptKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
-  messageBlocks: (messages: MessageBundle[]) => MessageBlockSegment[];
+  messageBlocks: (messages: MessageBundle[], streamingMessageId: string) => MessageBlockSegment[];
   /** Render context (device, project, workspace, session) of `messageBlocks`. */
   messageRenderContextKey?: string;
   messageViewport: RefObject<HTMLDivElement | null>;
   hasOlderMessages: boolean;
   messagesLoading: boolean;
   messagesRefreshing?: boolean;
-  messages: MessageBundle[];
+  /** 仅测试注入；生产环境由聊天面板自己订阅 store，避免 App 随 token 重渲染。 */
+  messages?: MessageBundle[];
   models: ModelInfo[];
   thinkingLevel?: PiThinkingLevel;
   thinkingLevelEnabled?: boolean;
@@ -135,7 +137,11 @@ export function ChatPanel({
   isMobileConsole?: boolean;
 }) {
   const piTextOnly = true;
-  const safeMessages = Array.isArray(messages) ? messages : [];
+  // 生产环境不订阅消息列表：列表、速度徽章与终态错误各自订阅所需片段，
+  // 流式 token 只重渲染这些叶子组件，聊天面板本身保持稳定。
+  const storedTerminalError = useWebStore((state) => sessionHasTerminalError(state.messages));
+  const resolvedTerminalError = sessionTerminalError
+    ?? (storedTerminalError && sessionStatus !== "busy" && sessionStatus !== "retry");
   const [modelModalOpen, setModelModalOpen] = useState(false);
   // fork 入口的可见性随会话状态变化，但回调本身必须保持稳定。
   // 消息列表按回调身份做 memo；不稳定的身份会让每次父组件渲染都重新解析
@@ -167,7 +173,9 @@ export function ChatPanel({
     />
   );
   // Pi 会话展示所有已测量生成的平均输出速度，点击徽章查看每轮明细。
-  const tokenSpeedBadge = piTextOnly ? <SessionTokenSpeedPopover messages={safeMessages} /> : null;
+  const tokenSpeedBadge = piTextOnly
+    ? (messages ? <SessionTokenSpeedPopover messages={messages} /> : <ConnectedTokenSpeedPopover />)
+    : null;
 
   return (
     <Card className="console-panel chat-panel" shadow="sm" padding="md" radius="xl" withBorder>
@@ -235,7 +243,7 @@ export function ChatPanel({
               loading={stopSessionBusy}
               onStop={onStopSession}
               status={sessionStatus}
-              terminalError={Boolean(sessionTerminalError)}
+              terminalError={resolvedTerminalError}
             />
             {selectedSession?.id && (!piTextOnly || selectedSession.accessRole !== "viewer") && (
               <SessionApprovalHistoryModal
@@ -299,24 +307,45 @@ export function ChatPanel({
         </Group>
       </Group>
       {messagesRefreshing && <Progress aria-label="Refreshing messages" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
-      <MessageList
-        autoLoadOlderDisabled={Boolean(messagesRefreshing)}
-        canPrintMessage={canPrintMessage}
-        branchPending={branchPending}
-        loading={messagesLoading}
-        messages={safeMessages}
-        historyNotice={piTextOnly ? "Pi history snapshot. Earlier messages and some tool details may not be available." : undefined}
-        hasOlderMessages={hasOlderMessages}
-        olderMessagesLoading={olderMessagesLoading}
-        onForkMessage={forkMessageHandler}
-        onLoadOlderMessages={onLoadOlderMessages}
-        onPrintMessage={onPrintMessage}
-        onScrollToBottom={onScrollMessagesToEnd}
-        onViewportScroll={() => onViewedSelectedSession?.("message-scroll")}
-        viewportRef={messageViewport}
-        renderBlocks={messageBlocks}
-        renderContextKey={messageRenderContextKey}
-      />
+      {messages ? (
+        <MessageList
+          autoLoadOlderDisabled={Boolean(messagesRefreshing)}
+          canPrintMessage={canPrintMessage}
+          branchPending={branchPending}
+          loading={messagesLoading}
+          messages={messages}
+          historyNotice={piTextOnly ? "Pi history snapshot. Earlier messages and some tool details may not be available." : undefined}
+          hasOlderMessages={hasOlderMessages}
+          olderMessagesLoading={olderMessagesLoading}
+          onForkMessage={forkMessageHandler}
+          onLoadOlderMessages={onLoadOlderMessages}
+          onPrintMessage={onPrintMessage}
+          onScrollToBottom={onScrollMessagesToEnd}
+          onViewportScroll={() => onViewedSelectedSession?.("message-scroll")}
+          viewportRef={messageViewport}
+          renderBlocks={(groupMessages) => messageBlocks(groupMessages, "")}
+          renderContextKey={messageRenderContextKey}
+        />
+      ) : (
+        <ConnectedMessageList
+          autoLoadOlderDisabled={Boolean(messagesRefreshing)}
+          canPrintMessage={canPrintMessage}
+          branchPending={branchPending}
+          loading={messagesLoading}
+          historyNotice={piTextOnly ? "Pi history snapshot. Earlier messages and some tool details may not be available." : undefined}
+          hasOlderMessages={hasOlderMessages}
+          messageBlocks={messageBlocks}
+          messageRenderContextKey={messageRenderContextKey}
+          olderMessagesLoading={olderMessagesLoading}
+          onForkMessage={forkMessageHandler}
+          onLoadOlderMessages={onLoadOlderMessages}
+          onPrintMessage={onPrintMessage}
+          onScrollToBottom={onScrollMessagesToEnd}
+          onViewedSelectedSession={onViewedSelectedSession}
+          sessionStatus={sessionStatus}
+          viewportRef={messageViewport}
+        />
+      )}
       {readOnlyNotice && <Text size="sm" c="dimmed" mt="sm">{readOnlyNotice}</Text>}
       <Composer
         attachments={promptAttachments}
@@ -420,4 +449,54 @@ function retryStatusLabel(detail: SessionStatusDetail) {
 
 function formatRetryTime(value: number) {
   return formatLocalTime(value, { seconds: true });
+}
+
+type ConnectedMessageListProps = Omit<
+  MessageListProps,
+  "messages" | "renderBlocks" | "renderContextKey" | "onViewportScroll"
+> & {
+  messageBlocks: (messages: MessageBundle[], streamingMessageId: string) => MessageBlockSegment[];
+  messageRenderContextKey: string;
+  onViewedSelectedSession?: (reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") => void;
+  sessionStatus: string;
+};
+
+/**
+ * 消息列表自行订阅 store。流式 token 只重渲染这里与受影响的消息分组，
+ * 不会把整棵控制台树带入渲染。
+ */
+function ConnectedMessageList({
+  messageBlocks,
+  messageRenderContextKey,
+  onViewedSelectedSession,
+  sessionStatus,
+  ...listProps
+}: ConnectedMessageListProps) {
+  const messages = useWebStore((state) => state.messages);
+  const streamingMessageId = streamingAssistantMessageId(messages, sessionStatus);
+  const renderBlocks = useCallback(
+    (groupMessages: MessageBundle[]) => messageBlocks(groupMessages, streamingMessageId),
+    [messageBlocks, streamingMessageId],
+  );
+  return (
+    <MessageList
+      {...listProps}
+      messages={messages}
+      onViewportScroll={() => onViewedSelectedSession?.("message-scroll")}
+      renderBlocks={renderBlocks}
+      renderContextKey={`${messageRenderContextKey}\u0000${streamingMessageId}`}
+    />
+  );
+}
+
+function ConnectedTokenSpeedPopover() {
+  const messages = useWebStore((state) => state.messages);
+  return <SessionTokenSpeedPopover messages={messages} />;
+}
+
+// 只有最后一条消息是助手消息且会话仍在生成时，thinking 才处于流式状态。
+function streamingAssistantMessageId(messages: MessageBundle[], sessionStatus: string) {
+  if (sessionStatus !== "busy" && sessionStatus !== "retry") return "";
+  const lastMessage = Array.isArray(messages) ? messages.at(-1) : undefined;
+  return lastMessage?.info.role === "assistant" ? lastMessage.info.id : "";
 }

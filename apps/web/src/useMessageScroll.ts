@@ -1,13 +1,18 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
-import { MessageBundle, logFrontend } from "./api";
+import { useEffect, useRef } from "react";
+import { logFrontend } from "./api";
+import { useWebStore } from "./store";
 
-export function useMessageScroll({ messages, selectedSessionId }: { messages: MessageBundle[]; selectedSessionId: string }) {
+// 滚动跟随直接订阅 store，而不是把消息数组作为渲染依赖：流式 token 只更新
+// 滚动与订阅逻辑，不会让 App 与整棵控制台树重渲染。
+export function useMessageScroll() {
   const messageViewport = useRef<HTMLDivElement | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const followBottomFrameRef = useRef<number | null>(null);
   const messagePinnedToBottomRef = useRef(true);
   const suppressNextMessageLengthAutoScrollRef = useRef(false);
   const lastMessageAutoScrollSessionIdRef = useRef("");
+  const resizeObserverRef = useRef<ResizeObserver | null>(null);
+  const observedFeedRef = useRef<Element | null>(null);
 
   function scrollMessagesToEnd() {
     messagePinnedToBottomRef.current = true;
@@ -114,47 +119,83 @@ export function useMessageScroll({ messages, selectedSessionId }: { messages: Me
     followBottomFrameRef.current = null;
   }
 
-  useEffect(() => () => cancelScrollFrame(), []);
-
-  useEffect(() => {
-    if (messages.length === 0) return;
-    if (suppressNextMessageLengthAutoScrollRef.current) {
-      suppressNextMessageLengthAutoScrollRef.current = false;
-      return;
-    }
-    if (lastMessageAutoScrollSessionIdRef.current !== selectedSessionId) {
-      lastMessageAutoScrollSessionIdRef.current = selectedSessionId;
-      scrollMessagesToEnd();
-      return;
-    }
-    scrollMessagesToEndIfNearBottom();
-  }, [messages.length, selectedSessionId]);
-
-  useLayoutEffect(() => {
-    if (messages.length === 0 || !messagePinnedToBottomRef.current) return;
-    // 同一帧内可能收到多条流式更新。把贴底滚动合并到下一帧执行，
-    // 避免每个 token 都在提交阶段同步读取 scrollHeight 触发一次整页布局。
-    if (followBottomFrameRef.current !== null) return;
+  // 同一帧内可能收到多条流式更新。把贴底滚动合并到下一帧执行，
+  // 避免每个 token 都在提交阶段同步读取 scrollHeight 触发一次整页布局。
+  function scheduleFollowBottom() {
+    if (!messagePinnedToBottomRef.current || followBottomFrameRef.current !== null) return;
     followBottomFrameRef.current = window.requestAnimationFrame(() => {
       followBottomFrameRef.current = null;
       if (!messagePinnedToBottomRef.current) return;
       scrollMessagesToEndNow();
     });
-  }, [messages, selectedSessionId]);
+  }
 
-  useEffect(() => () => cancelFollowBottomFrame(), []);
-
-  useLayoutEffect(() => {
+  function observeFeedElement() {
     const viewport = messageViewport.current;
-    if (!viewport || typeof ResizeObserver === "undefined") return;
+    const observer = resizeObserverRef.current;
+    if (!viewport || !observer) return;
+    observer.observe(viewport);
+    const feed = viewport.firstElementChild;
+    if (!feed || feed === observedFeedRef.current) return;
+    if (observedFeedRef.current) observer.unobserve(observedFeedRef.current);
+    observedFeedRef.current = feed;
+    observer.observe(feed);
+  }
 
+  useEffect(() => () => {
+    cancelScrollFrame();
+    cancelFollowBottomFrame();
+  }, []);
+
+  useEffect(() => {
+    // ResizeObserver：视口或消息容器尺寸变化时保持贴底。
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (messagePinnedToBottomRef.current) scrollMessagesToEndNow();
     });
-    observer.observe(viewport);
-    if (viewport.firstElementChild) observer.observe(viewport.firstElementChild);
-    return () => observer.disconnect();
-  }, [messages.length, selectedSessionId]);
+    resizeObserverRef.current = observer;
+    observeFeedElement();
+    return () => {
+      resizeObserverRef.current = null;
+      observedFeedRef.current = null;
+      observer.disconnect();
+    };
+  }, []);
+
+  useEffect(() => {
+    const initial = useWebStore.getState();
+    if (initial.messages.length > 0) {
+      lastMessageAutoScrollSessionIdRef.current = initial.selectedSessionId;
+      scrollMessagesToEnd();
+    }
+    let previousMessages = initial.messages;
+    let previousLength = initial.messages.length;
+    let previousSessionId = initial.selectedSessionId;
+    return useWebStore.subscribe((state) => {
+      const sessionChanged = state.selectedSessionId !== previousSessionId;
+      const messagesChanged = state.messages !== previousMessages;
+      if (!sessionChanged && !messagesChanged) return;
+      const lengthChanged = state.messages.length !== previousLength;
+      previousMessages = state.messages;
+      previousLength = state.messages.length;
+      previousSessionId = state.selectedSessionId;
+      if (lengthChanged) observeFeedElement();
+      if (state.messages.length === 0) return;
+      if (sessionChanged) {
+        lastMessageAutoScrollSessionIdRef.current = state.selectedSessionId;
+        scrollMessagesToEnd();
+        return;
+      }
+      if (lengthChanged) {
+        if (suppressNextMessageLengthAutoScrollRef.current) {
+          suppressNextMessageLengthAutoScrollRef.current = false;
+        } else {
+          scrollMessagesToEndIfNearBottom();
+        }
+      }
+      scheduleFollowBottom();
+    });
+  }, []);
 
   return {
     isMessagesNearBottom,
