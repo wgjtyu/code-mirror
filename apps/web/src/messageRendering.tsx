@@ -1,7 +1,5 @@
 import { memo, useId, useState } from "react";
 import { useNavigate } from "react-router";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { Badge, Box, Card, Code, Group, Modal, Stack, Text, UnstyledButton } from "@mantine/core";
 import { IconCheck, IconChevronRight, IconChevronUp, IconCircleDashed, IconMessage, IconRobot, IconX } from "@tabler/icons-react";
 import { MessageBundle } from "./api";
@@ -10,6 +8,7 @@ import { booleanPartValue, formatJSON, formattedPartValue, numberValue, partText
 import { useConsoleContext } from "./ConsoleContext";
 import { thinkingDetailPath, toolDetailPath } from "./routes";
 import { ThinkingDetailContent } from "./ThinkingDetailContent";
+import { MarkdownRenderer } from "./markdownRenderer";
 import { ToolDetailContent } from "./ToolDetailContent";
 
 
@@ -112,14 +111,12 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
 function MarkdownBlock({ text, muted = false }: { text: string; muted?: boolean }) {
   return (
     <Box className={muted ? "markdown-content reasoning-text" : "markdown-content"}>
-      <ReactMarkdown remarkPlugins={MARKDOWN_PLUGINS}>{text}</ReactMarkdown>
+      <MarkdownRenderer text={text} />
     </Box>
   );
 }
 
-// 插件数组提到模块级，避免每次渲染新建；配合 memo 只在上游文本变化时
-// 重新解析 Markdown。流式输出期间只有增长中的那一段需要重解析。
-const MARKDOWN_PLUGINS = [remarkGfm];
+// Markdown 解析器按需加载；memo 保证只有上游文本变化时才重新解析。
 const MemoizedMarkdownBlock = memo(MarkdownBlock);
 
 /**
@@ -400,7 +397,7 @@ function CompactionBlock({ part }: { part: MessageBundle["parts"][number] }) {
       </UnstyledButton>
       {expanded && (
         <Box className="markdown-content compaction-summary-content" id={bodyId} mt="xs">
-          <ReactMarkdown remarkPlugins={MARKDOWN_PLUGINS}>{summary}</ReactMarkdown>
+          <MarkdownRenderer text={summary} />
         </Box>
       )}
     </Card>

@@ -13,6 +13,7 @@ import {
   listResourceProjects,
 } from "./api";
 import { useAuth } from "./auth";
+import { preloadMarkdownRenderer } from "./markdownRenderer";
 import { ConsoleProvider } from "./ConsoleContext";
 import {
   NotificationHistoryItem,
@@ -315,6 +316,13 @@ export function App() {
   useEffect(() => {
     setCurrentUserId(currentUser?.id || "");
   }, [currentUser?.id, setCurrentUserId]);
+  useEffect(() => {
+    // 登录后在空闲时间预取 Markdown 解析器：消息正文通常晚于首帧到达，
+    // 提前下载可以让首次渲染不等 chunk。
+    if (auth !== "authenticated") return;
+    const timer = window.setTimeout(() => preloadMarkdownRenderer(), 300);
+    return () => window.clearTimeout(timer);
+  }, [auth]);
   useEffect(() => {
     // 账号切换时丢弃未发送的附件，避免把上一账号的文件提交到新账号。
     setPromptAttachmentsBySessionId({});

@@ -33,7 +33,8 @@ describe("compaction rendering", () => {
     expect(screen.getByText("Earlier context summarized from 12K tokens")).toBeInTheDocument();
     expect(screen.queryByText("Ship the compacted session support.")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Expand compaction summary" }));
-    expect(screen.getByText("Ship the compacted session support.")).toBeInTheDocument();
+    // Markdown 渲染器按需加载，展开后内容异步就绪。
+    expect(await screen.findByText("Ship the compacted session support.")).toBeInTheDocument();
   });
 });
 
