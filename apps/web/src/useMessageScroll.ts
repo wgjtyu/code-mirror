@@ -91,16 +91,31 @@ export function useMessageScroll() {
 
     const previousScrollHeight = viewport.scrollHeight;
     const previousScrollTop = viewport.scrollTop;
+    // 与底部的距离保持不变即可贴住原来的阅读位置。长列表可能使用估算高度，
+    // 真实高度会在后续帧里逐步就位，因此连续校正到 scrollHeight 稳定为止。
+    const distanceFromBottom = previousScrollHeight - previousScrollTop;
+    const startedAt = performance.now();
+    const timeoutMs = 500;
+    let stableFrames = 0;
+    let lastScrollHeight = -1;
 
-    scrollFrameRef.current = window.requestAnimationFrame(() => {
+    const tick = () => {
       const nextViewport = messageViewport.current;
       if (!nextViewport) {
         scrollFrameRef.current = null;
         return;
       }
-      nextViewport.scrollTop = nextViewport.scrollHeight - previousScrollHeight + previousScrollTop;
-      scrollFrameRef.current = null;
-    });
+      nextViewport.scrollTop = nextViewport.scrollHeight - distanceFromBottom;
+      stableFrames = nextViewport.scrollHeight === lastScrollHeight ? stableFrames + 1 : 0;
+      lastScrollHeight = nextViewport.scrollHeight;
+      if (stableFrames >= 2 || performance.now() - startedAt >= timeoutMs) {
+        scrollFrameRef.current = null;
+        return;
+      }
+      scrollFrameRef.current = window.requestAnimationFrame(tick);
+    };
+
+    scrollFrameRef.current = window.requestAnimationFrame(tick);
   }
 
   function markPinnedToCurrentPosition() {

@@ -2574,6 +2574,13 @@ body {
   text-align: center;
 }
 
+/* 长会话里离屏消息卡片不参与布局与绘制；contain-intrinsic-size 提供估算
+   高度，卡片再次进入视口时浏览器会换回真实尺寸。 */
+.message-feed .message-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+
 .message-card {
   border-color: rgb(var(--cm-rgb-blue-border) / 0.72) !important;
   background: rgb(var(--cm-rgb-surface) / 0.92) !important;
