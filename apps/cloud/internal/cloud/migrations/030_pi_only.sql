@@ -1,5 +1,5 @@
 -- Pi-only: remove OpenCode devices, sessions, projects, and compatibility
--- columns. This migration is destructive and irreversible (ADR-0153).
+-- columns. This migration is destructive and irreversible (ADR-0113).
 
 -- 1) Transient push delivery rows cannot outlive the retired watch subsystem.
 DELETE FROM push_outbox_deliveries;
