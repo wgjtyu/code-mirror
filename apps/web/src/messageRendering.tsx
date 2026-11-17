@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { memo, useId, useState } from "react";
 import { useNavigate } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -105,17 +105,22 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
 
   const text = partText(part);
   if (type === "text" && !text.trim()) return null;
-  if (text.trim()) return <MarkdownBlock key={partKey(part, index)} text={text} muted={type === "reasoning"} />;
+  if (text.trim()) return <MemoizedMarkdownBlock key={partKey(part, index)} text={text} muted={type === "reasoning"} />;
   return <UnknownPartBlock key={partKey(part, index)} part={part} />;
 }
 
 function MarkdownBlock({ text, muted = false }: { text: string; muted?: boolean }) {
   return (
     <Box className={muted ? "markdown-content reasoning-text" : "markdown-content"}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={MARKDOWN_PLUGINS}>{text}</ReactMarkdown>
     </Box>
   );
 }
+
+// 插件数组提到模块级，避免每次渲染新建；配合 memo 只在上游文本变化时
+// 重新解析 Markdown。流式输出期间只有增长中的那一段需要重解析。
+const MARKDOWN_PLUGINS = [remarkGfm];
+const MemoizedMarkdownBlock = memo(MarkdownBlock);
 
 /**
  * thinking 与工具调用保持同样的单行入口。桌面端在弹窗中展示完整内容，手机端
@@ -395,7 +400,7 @@ function CompactionBlock({ part }: { part: MessageBundle["parts"][number] }) {
       </UnstyledButton>
       {expanded && (
         <Box className="markdown-content compaction-summary-content" id={bodyId} mt="xs">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{summary}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={MARKDOWN_PLUGINS}>{summary}</ReactMarkdown>
         </Box>
       )}
     </Card>
