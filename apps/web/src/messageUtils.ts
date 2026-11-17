@@ -6,7 +6,7 @@ export function safeParts(message: MessageBundle) {
 }
 
 export function sessionHasTerminalError(messages: MessageBundle[]) {
-  const lastAssistant = [...messages].reverse().find((message) => message.info?.role === "assistant");
+  const lastAssistant = lastAssistantMessage(messages);
   if (!lastAssistant) return false;
   if (stringPartValue((lastAssistant.info as Record<string, unknown>).finish) === "error") return true;
   // pi 的截断（length）不是错误，只有失败（error）才让标题栏显示 Error。
@@ -15,8 +15,17 @@ export function sessionHasTerminalError(messages: MessageBundle[]) {
   ));
 }
 
+// 从尾部向前找，避免为一次判断复制整份消息列表。
+function lastAssistantMessage(messages: MessageBundle[]) {
+  if (!Array.isArray(messages)) return undefined;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.info?.role === "assistant") return messages[index];
+  }
+  return undefined;
+}
+
 export function sessionTerminalErrorSummary(messages: MessageBundle[]) {
-  const lastAssistant = [...messages].reverse().find((message) => message.info?.role === "assistant");
+  const lastAssistant = lastAssistantMessage(messages);
   const parts = lastAssistant ? safeParts(lastAssistant) : [];
   const lastPart = parts.at(-1) || {};
   return {
