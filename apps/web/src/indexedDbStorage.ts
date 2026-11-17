@@ -109,10 +109,22 @@ export function createIndexedDbStorage(): StateStorage {
 }
 
 export async function flushIndexedDbStateWrites(): Promise<void> {
+  // zustand persist 把序列化推迟到合并窗口，所以这里先触发一次序列化，
+  // 再等待 IndexedDB 写队列。
+  if (persistedStateSerializer) await persistedStateSerializer().catch(() => undefined);
   // 写循环结束时可能刚收到新值并在 finally 里重新调度；持续等到队列为空。
   while (pendingStateWriteScheduled || pendingStateWrite) {
     await pendingStateWrites;
   }
+}
+
+let persistedStateSerializer: (() => Promise<void>) | undefined;
+
+// 持久化层注册延迟序列化入口，避免 indexedDbStorage 依赖 store 形成循环引用。
+export function registerPersistedStateSerializer(
+  flush: () => Promise<void>,
+): void {
+  persistedStateSerializer = flush;
 }
 
 export async function purgeIndexedDbDeviceState(

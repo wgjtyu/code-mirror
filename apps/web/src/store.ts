@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { persist } from "zustand/middleware";
 import {
   Device,
   isPiProjectWorkspaceKey,
@@ -21,13 +21,13 @@ import {
   type PrintMarginsMm,
 } from "./printSettings";
 import {
-  createIndexedDbStorage,
   flushIndexedDbStateWrites,
   highResNow,
   purgeIndexedDbDeviceState,
   purgeIndexedDbSessionState,
   subscribeToIndexedDbPurgeSignals,
 } from "./indexedDbStorage";
+import { createDeferredPersistedStorage } from "./deferredPersistStorage";
 import { purgeDeviceState, purgeSessionState } from "./deviceStatePurge";
 import {
   PERSISTED_SESSION_MESSAGE_LIMIT,
@@ -1441,7 +1441,7 @@ export const useWebStore = create<WebState>()(
     }),
     {
       name: "code-mirror-web-state-v1",
-      storage: createJSONStorage(() => createIndexedDbStorage()),
+      storage: createDeferredPersistedStorage<Partial<WebState>>(),
       version: 9,
       migrate: async (persistedState, version) =>
         await migratePersistedState(persistedState, version) as WebState,
