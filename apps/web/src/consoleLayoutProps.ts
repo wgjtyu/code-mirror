@@ -27,6 +27,7 @@ import { ProjectCardStatus } from "./projectCardStatus";
 import { SessionStatusDetail, SessionStatusType } from "./sessionStatus";
 import { sendShortcutLabel } from "./modelUtils";
 import { projectDirectoryName } from "./routes";
+import type { PiModelCatalogStatus } from "./usePiModelManagement";
 
 type UseConsoleLayoutPropsOptions = {
   abortSelectedSession: () => Promise<void> | void;
@@ -91,6 +92,7 @@ type UseConsoleLayoutPropsOptions = {
   messagesRefreshing?: boolean;
   messageViewport: RefObject<HTMLDivElement | null>;
   modelOptions: ModelInfo[];
+    modelCatalogStatus?: PiModelCatalogStatus;
   olderMessagesLoading: boolean;
   onModelPickerOpen?: () => void;
   olderSessionsLoading: boolean;
@@ -196,6 +198,7 @@ export function buildConsoleLayoutProps({
   messagesRefreshing,
   messageViewport,
   modelOptions,
+    modelCatalogStatus,
   olderMessagesLoading,
   onModelPickerOpen,
   olderSessionsLoading,
@@ -417,6 +420,7 @@ export function buildConsoleLayoutProps({
       messagesLoading,
       messagesRefreshing,
       models: modelOptions,
+        modelCatalogStatus,
       thinkingLevel: piTextOnly ? selectedThinkingLevel : undefined,
       thinkingLevelEnabled: piTextOnly,
       modelSelectDisabled:

@@ -10,7 +10,7 @@ import {
 } from "./api";
 import { SelectedModel } from "./store";
 
-type PiModelCatalogStatus = "idle" | "loading" | "ready" | "unsupported" | "error";
+export type PiModelCatalogStatus = "idle" | "loading" | "ready" | "unsupported" | "error";
 
 type UsePiModelManagementOptions = {
   accountId: string;

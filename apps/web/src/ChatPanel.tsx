@@ -7,6 +7,7 @@ import { Composer } from "./Composer";
 import type { PromptAttachment } from "./promptAttachments";
 import { MessageBlockSegment, MessageList, type MessageListProps } from "./MessageList";
 import { ModelPickerModal } from "./ModelPickerModal";
+import type { PiModelCatalogStatus } from "./usePiModelManagement";
 import { SessionApprovalHistoryModal } from "./SessionApprovalHistoryModal";
 import { SessionStorageInfoPopover } from "./SessionStorageInfoPopover";
 import { SessionTokenSpeedPopover } from "./SessionTokenSpeedPopover";
@@ -38,6 +39,7 @@ export function ChatPanel({
   messagesRefreshing,
   messages,
   models,
+    modelCatalogStatus,
   thinkingLevel,
   thinkingLevelEnabled = false,
   modelPickerInspectable = false,
@@ -97,6 +99,7 @@ export function ChatPanel({
   /** 仅测试注入；生产环境由聊天面板自己订阅 store，避免 App 随 token 重渲染。 */
   messages?: MessageBundle[];
   models: ModelInfo[];
+    modelCatalogStatus?: PiModelCatalogStatus;
   thinkingLevel?: PiThinkingLevel;
   thinkingLevelEnabled?: boolean;
   modelPickerInspectable?: boolean;
@@ -182,6 +185,8 @@ export function ChatPanel({
       <ModelPickerModal
         disabled={modelSelectDisabled}
         models={models}
+        catalogStatus={modelCatalogStatus}
+        onRetry={onModelPickerOpen}
         opened={modelModalOpen}
         onChange={selectModel}
         onClose={() => setModelModalOpen(false)}

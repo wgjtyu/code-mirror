@@ -1,22 +1,27 @@
 import { useEffect, useState } from "react";
-import { Badge, Button, Divider, Group, Modal, NativeSelect, ScrollArea, Stack, Text, TextInput, Title } from "@mantine/core";
+import { Alert, Badge, Button, Divider, Group, Modal, NativeSelect, ScrollArea, Stack, Text, TextInput, Title } from "@mantine/core";
 import { ModelInfo, PiThinkingLevel } from "./api";
 import { useMobileOverlay } from "./useMobileOverlayHistory";
+import type { PiModelCatalogStatus } from "./usePiModelManagement";
 
 export function ModelPickerModal({
+    catalogStatus = "ready",
   disabled,
   models,
   onChange,
   onClose,
+    onRetry,
   opened,
   selectedModelKey,
   thinkingLevel,
   thinkingLevelEnabled = false,
 }: {
+    catalogStatus?: PiModelCatalogStatus;
   disabled: boolean;
   models: ModelInfo[];
   onChange: (modelKey: string, thinkingLevel?: PiThinkingLevel) => void;
   onClose: () => void;
+    onRetry?: () => void;
   opened: boolean;
   selectedModelKey: string;
   thinkingLevel?: PiThinkingLevel;
@@ -52,6 +57,7 @@ export function ModelPickerModal({
 
   const title = <ModelPickerTitle selectedModel={selectedModel} totalModels={models.length} />;
   const closeButtonProps = { "aria-label": "Close model picker" };
+    const catalogFeedback = <ModelCatalogFeedback status={catalogStatus} hasModels={models.length > 0} onRetry={onRetry} />;
 
   if (isMobile) {
     return (
@@ -76,6 +82,7 @@ export function ModelPickerModal({
               value={query}
               onChange={(event) => setQuery(event.currentTarget.value)}
             />
+            {catalogFeedback}
             {providers.length > 0 && (
               <div className="model-provider-rail-mobile" role="list" aria-label="Model providers">
                 <ProviderButton
@@ -101,10 +108,7 @@ export function ModelPickerModal({
           {providers.length === 0 ? (
             <ScrollArea.Autosize type="auto" className="model-picker-mobile-scroll" scrollbarSize={6}>
               <div className="model-picker-mobile-list">
-                <div className="model-empty-state">
-                  <Text fw={800}>No models found</Text>
-                  <Text size="sm" c="dimmed">The Agent has not returned safe model metadata for this project yet.</Text>
-                </div>
+                {catalogStatus === "ready" && <EmptyModelCatalog />}
               </div>
             </ScrollArea.Autosize>
           ) : (
@@ -166,11 +170,9 @@ export function ModelPickerModal({
           onChange={(event) => setQuery(event.currentTarget.value)}
         />
 
+        {catalogFeedback}
         {providers.length === 0 ? (
-          <div className="model-empty-state">
-            <Text fw={800}>No models found</Text>
-            <Text size="sm" c="dimmed">The Agent has not returned safe model metadata for this project yet.</Text>
-          </div>
+            catalogStatus === "ready" ? <EmptyModelCatalog /> : null
         ) : (
           <div className="model-picker-grid">
             <ScrollArea.Autosize mah={440} type="auto" className="model-provider-rail">
@@ -232,6 +234,47 @@ export function ModelPickerModal({
       </Stack>
     </Modal>
   );
+}
+
+function ModelCatalogFeedback({ status, hasModels, onRetry }: {
+    status: PiModelCatalogStatus;
+    hasModels: boolean;
+    onRetry?: () => void;
+}) {
+    if (status === "loading") {
+        return <Text role="status" size="sm" c="dimmed">{hasModels ? "Refreshing models…" : "Loading models…"}</Text>;
+    }
+    if (status === "idle") {
+        return <Text role="status" size="sm" c="dimmed">Select a session to load models.</Text>;
+    }
+    if (status === "unsupported") {
+        return (
+            <Alert color="yellow" title="Model list is not supported" role="alert">
+                <Text size="sm">Update the Agent to load and select models.</Text>
+            </Alert>
+        );
+    }
+    if (status !== "error") return null;
+    // 只展示固定错误说明，避免把供应商配置或底层异常带到页面。
+    return (
+        <Alert color="red" title="Could not load models" role="alert">
+            <Stack gap="xs" align="flex-start">
+                <Text size="sm">{hasModels
+                    ? "The last loaded list is shown. Retry to check for model updates."
+                    : "The Agent could not return the model list. Try again."}</Text>
+                {onRetry && <Button size="xs" variant="light" onClick={onRetry}>Retry loading models</Button>}
+            </Stack>
+        </Alert>
+    );
+}
+
+function EmptyModelCatalog() {
+    return (
+        <div className="model-empty-state">
+            <Text fw={800}>No models found</Text>
+            <Text size="sm" c="dimmed">The Agent returned no available models. Check the model configuration on the Agent.</Text>
+        </div>
+    );
 }
 
 const thinkingLevelOptions = ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map((value) => ({ value, label: value === "xhigh" ? "Extra high" : value[0].toUpperCase() + value.slice(1) }));

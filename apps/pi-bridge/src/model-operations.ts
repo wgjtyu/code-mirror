@@ -126,8 +126,10 @@ export class ModelOperations {
       throw new ModelOperationError('model_unavailable')
     }
     const exact = snapshot.find((model) => {
-      const ref = modelRef(model)
-      return ref?.providerId === params.providerId && ref.modelId === params.modelId
+        const ref = modelRef(model)
+        // 同一身份的无效记录可能排在有效记录前面，选择时必须沿用目录的记录校验。
+        return ref?.providerId === params.providerId && ref.modelId === params.modelId
+            && sanitizeModels([model]).length === 1
     })
     if (!exact) throw new ModelOperationError('model_unavailable')
     await setModel.call(entry.runtime.session, exact)

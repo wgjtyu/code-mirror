@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { MantineProvider } from "@mantine/core";
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { ChatPanel } from "./ChatPanel";
 
@@ -54,6 +55,27 @@ function baseProps() {
         stopSessionDisabled: false,
     };
 }
+
+describe("ChatPanel model catalog feedback", () => {
+    it("forwards the failure status and uses the refresh callback for retry", async () => {
+        const onModelPickerOpen = vi.fn();
+        render(
+            <MantineProvider>
+                <ChatPanel
+                    {...baseProps()}
+                    modelPickerInspectable
+                    modelCatalogStatus="error"
+                    onModelPickerOpen={onModelPickerOpen}
+                />
+            </MantineProvider>,
+        );
+        await userEvent.click(screen.getByRole("button", { name: "Choose model" }));
+        expect(await screen.findByRole("alert")).toHaveTextContent("Could not load models");
+        expect(onModelPickerOpen).toHaveBeenCalledTimes(1);
+        await userEvent.click(screen.getByRole("button", { name: "Retry loading models" }));
+        expect(onModelPickerOpen).toHaveBeenCalledTimes(2);
+    });
+});
 
 describe("ChatPanel message list callbacks", () => {
     it("keeps the forwarded fork callback stable across parent renders", () => {

@@ -255,6 +255,7 @@ test('modelCatalog returns the refreshed configured models without requiring a s
   catalog.setModelRuntimeReload(async () => ({
     getAvailableSnapshot: () => [
       { provider: 'provider-b', id: 'model-2', name: 'Model Two', contextWindow: 8192, maxTokens: 1024, reasoning: true },
+        { provider: 'github-copilot', id: 'microsoft-decision-1', contextWindow: 32768 },
       { provider: 'provider-a', id: 'model-1', name: 'Model One', contextWindow: 4096, maxTokens: 512, reasoning: false },
     ],
   }))

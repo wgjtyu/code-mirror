@@ -1248,9 +1248,9 @@ test('model sanitizer exposes only bounded public fields', () => {
     { provider: 'local', id: 'same', reasoning: false },
   ]), /invalid model catalog/)
   assert.throws(() => sanitizeModels(Array.from({ length: MAX_MODELS + 1 })), /invalid model catalog/)
-  assert.throws(() => sanitizeModels([{ provider: 'bad provider', id: 'model', reasoning: false }]), /invalid model catalog/)
-  assert.throws(() => sanitizeModels([{ provider: 'local', id: ' model', reasoning: false }]), /invalid model catalog/)
-  assert.throws(() => sanitizeModels([{ provider: 'local', id: 'model', contextWindow: 0, reasoning: false }]), /invalid model catalog/)
+    assert.deepEqual(sanitizeModels([{ provider: 'bad provider', id: 'model', reasoning: false }]), [])
+    assert.deepEqual(sanitizeModels([{ provider: 'local', id: ' model', reasoning: false }]), [])
+    assert.deepEqual(sanitizeModels([{ provider: 'local', id: 'model', contextWindow: 0, reasoning: false }]), [])
   assert.deepEqual(sanitizeModels([
     { provider: 'openrouter', id: 'anthropic/claude', providerName: 'Provider [/Users/private/config]', name: 'endpoint:https://secret.invalid/v1', reasoning: false },
     { provider: 'local', id: '/Users/private/model.gguf', reasoning: false },
@@ -1259,12 +1259,36 @@ test('model sanitizer exposes only bounded public fields', () => {
   ]), [{ providerId: 'openrouter', modelId: 'anthropic/claude', reasoning: false }])
 })
 
+test('model sanitizer isolates invalid records without changing valid model capabilities', () => {
+    const first = { provider: 'local', id: 'first', reasoning: false }
+    const last = { provider: 'local', id: 'last', reasoning: true, contextWindow: 32000, maxTokens: 4096 }
+    const invalid = [
+        null, undefined, 42, [], 'model',
+        { provider: 'github-copilot', id: 'microsoft-decision-1', contextWindow: 32768 },
+        { provider: 'local', id: 'null-reasoning', reasoning: null },
+        { provider: 'local', id: 'string-reasoning', reasoning: 'true' },
+        { provider: 'bad provider', id: 'bad-provider', reasoning: false },
+        { provider: 'local', id: ' bad-id', reasoning: false },
+        { provider: 'local', id: 'bad-name', reasoning: false, name: 42 },
+        { provider: 'local', id: 'bad-provider-name', reasoning: false, providerName: 'x'.repeat(257) },
+        { provider: 'local', id: 'bad-context', reasoning: false, contextWindow: 0 },
+        { provider: 'local', id: 'bad-output', reasoning: false, maxTokens: -1 },
+    ]
+    assert.deepEqual(sanitizeModels([first, ...invalid, last]), [
+        { providerId: 'local', modelId: 'first', reasoning: false },
+        { providerId: 'local', modelId: 'last', reasoning: true, contextWindow: 32000, maxOutputTokens: 4096 },
+    ])
+    assert.deepEqual(sanitizeModels(invalid), [])
+})
+
 test('model list and set use exact SDK snapshot objects and report current selection', async () => {
   const catalog = new SidecarSessionCatalog()
   const manager = makeManager()
   const first = { provider: 'local', id: 'model-1', name: 'One', contextWindow: 1000, maxTokens: 100, reasoning: false, apiKey: 'hidden' }
   const second = { provider: 'local', id: 'model-2', name: 'Two', contextWindow: 2000, maxTokens: 200, reasoning: true, headers: { Authorization: 'hidden' } }
-  const snapshot = [first, second]
+    // 无效记录与有效记录共用身份时，setModel 也不能误选前面的无效 SDK 对象。
+    const invalid = { provider: 'local', id: 'model-2', apiKey: 'hidden' }
+    const snapshot = [first, invalid, second]
   let selected: unknown
   const session: {
     abort(): Promise<void>
@@ -1302,6 +1326,10 @@ test('model list and set use exact SDK snapshot objects and report current selec
     ],
     current: { providerId: 'local', modelId: 'model-2', thinkingLevel: 'high' },
   })
+    snapshot.push({ provider: 'github-copilot', id: 'microsoft-decision-1', apiKey: 'hidden' })
+    assert.deepEqual(await bridge.handle('model.set', { cwd: '/work/proj', sessionId: 'pi_chat', providerId: 'github-copilot', modelId: 'microsoft-decision-1' }), {
+        status: 409, ok: false, body: { error: 'model_unavailable' },
+    })
   assert.deepEqual(await bridge.handle('model.set', { cwd: '/work/proj', sessionId: 'pi_chat', providerId: 'local', modelId: 'missing' }), {
     status: 409, ok: false, body: { error: 'model_unavailable' },
   })

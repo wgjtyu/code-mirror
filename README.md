@@ -18,6 +18,12 @@ account hints and authorized history revalidation. See
 live-update and cache-ordering decision. OpenCode support was removed in
 [ADR-0153](docs/ADR/0153.pi-only-product.md).
 
+The Pi bridge omits invalid individual model records while preserving catalog
+size and identity checks. The model picker shows loading, failure, unsupported,
+and empty states separately. Failed loads offer a retry; failed refreshes keep
+the last loaded list. See
+[ADR-0162](docs/ADR/0162.pi-model-catalog-record-isolation.md).
+
 ## Workspace
 
 - `apps/cloud`: Go Cloud server for auth, devices, WebSocket tunnels, and API routing.

@@ -46,34 +46,46 @@ export function optionalTokenLimit(value: unknown): number | undefined {
   return value as number
 }
 
-export function sanitizeModels(snapshot: readonly unknown[]): PiModelResult[] {
-  if (snapshot.length > MAX_MODELS) throw new Error('invalid model catalog')
-  const models: PiModelResult[] = []
-  const seen = new Set<string>()
-  for (const raw of snapshot) {
-    if (!raw || typeof raw !== 'object') throw new Error('invalid model catalog')
+function sanitizeModel(raw: unknown): PiModelResult | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
     const model = raw as { provider?: unknown; providerName?: unknown; id?: unknown; name?: unknown; contextWindow?: unknown; maxTokens?: unknown; reasoning?: unknown }
-    if (typeof model.provider !== 'string' || typeof model.id !== 'string' || !validProviderId(model.provider) || !validModelId(model.id)) {
-      throw new Error('invalid model catalog')
-    }
-    if (containsSensitiveLocator(model.id)) continue
-    const key = `${model.provider}\x00${model.id}`
-    if (seen.has(key)) throw new Error('invalid model catalog')
-    seen.add(key)
+    if (typeof model.provider !== 'string' || typeof model.id !== 'string'
+        || !validProviderId(model.provider) || !validModelId(model.id)
+        || typeof model.reasoning !== 'boolean' || containsSensitiveLocator(model.id)) return null
+
     const providerName = optionalDisplayName(model.providerName)
     const name = optionalDisplayName(model.name)
     const contextWindow = optionalTokenLimit(model.contextWindow)
     const maxOutputTokens = optionalTokenLimit(model.maxTokens)
-    if (typeof model.reasoning !== 'boolean') throw new Error('invalid model catalog')
-    models.push({
-      providerId: model.provider,
-      ...(providerName ? { providerName } : {}),
-      modelId: model.id,
-      ...(name ? { name } : {}),
-      ...(contextWindow ? { contextWindow } : {}),
-      ...(maxOutputTokens ? { maxOutputTokens } : {}),
-      reasoning: model.reasoning,
-    })
-  }
-  return models
+    return {
+        providerId: model.provider,
+        ...(providerName ? { providerName } : {}),
+        modelId: model.id,
+        ...(name ? { name } : {}),
+        ...(contextWindow ? { contextWindow } : {}),
+        ...(maxOutputTokens ? { maxOutputTokens } : {}),
+        reasoning: model.reasoning,
+    }
+}
+
+export function sanitizeModels(snapshot: readonly unknown[]): PiModelResult[] {
+    if (snapshot.length > MAX_MODELS) throw new Error('invalid model catalog')
+    const models: PiModelResult[] = []
+    const seen = new Set<string>()
+    for (const raw of snapshot) {
+        let model: PiModelResult | null
+        try {
+            // 单条供应商元数据不完整时仅隔离该记录，不猜测模型能力，也不泄露原始配置。
+            model = sanitizeModel(raw)
+        } catch {
+            continue
+        }
+        if (!model) continue
+        const key = `${model.providerId}\x00${model.modelId}`
+        // 有效身份重复会使 SDK 对象选择产生歧义，仍按目录级错误拒绝。
+        if (seen.has(key)) throw new Error('invalid model catalog')
+        seen.add(key)
+        models.push(model)
+    }
+    return models
 }
