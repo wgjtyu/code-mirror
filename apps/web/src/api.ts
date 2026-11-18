@@ -1,6 +1,7 @@
 import { DirectTransportUnavailableError, closeAllDirectTransports, closeDirectTransport, directTransportLevel, tryDirectPi, type DirectLevel, type DirectPayload } from "./directTransport";
 import { setDirectDiagnosticSink } from "./directDiagnostics";
 import { parsePiApprovalList } from "./piApproval";
+import { readablePiSidecarError } from "./piErrors";
 import { useWebStore } from "./store";
 
 export type Device = {
@@ -1149,7 +1150,10 @@ async function piCodingAgentSend<T>(
         const response = await tryDirectPi(deviceId, direct.payload, options.signal);
         if (response) {
           if (!response.ok && hasDirectFallbackHeader(response.headers)) throw new DirectTransportUnavailableError("direct request rejected");
-          if (!response.ok) throw new RequestError(response.error || `coding-agent returned ${response.status}`, response.status || 500, typeof response.error === "string" ? response.error : undefined);
+          if (!response.ok) {
+            const label = readablePiSidecarError(response.error);
+            throw new RequestError(label ?? (response.error || `coding-agent returned ${response.status}`), response.status || 500, typeof response.error === "string" ? response.error : undefined);
+          }
           // 直连与中继现在使用同一个原生会话 id，响应无需改写。
           return response.body as T;
         }

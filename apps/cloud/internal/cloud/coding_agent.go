@@ -399,6 +399,15 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 		unlockDevice()
 		unlockPiOperation()
 		unlockUser()
+		// Record the fixed code and status only. The Agent error field can carry
+		// free text for older Agents, so it never reaches the log verbatim. The
+		// true sidecar status is logged by the Agent itself.
+		zap.L().Warn("coding-agent sidecar failure",
+			zap.String("operation", operation),
+			zap.String("deviceID", deviceID),
+			zap.Int("agentStatus", response.Status),
+			zap.String("agentError", piSidecarLogCode(response.Error)),
+		)
 		if (operation == protocol.PiOpApprovalList || operation == protocol.PiOpApprovalRespond || operation == protocol.PiOpApprovalClear || operation == protocol.PiOpApprovalHistory) && response.Status == http.StatusNotImplemented {
 			writeError(w, http.StatusNotImplemented, "approval_operation_unsupported", "Pi tool approvals are not supported by this sidecar")
 			return
@@ -410,12 +419,12 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 			case http.StatusConflict:
 				writeError(w, http.StatusConflict, "approval_conflict", "approval is no longer pending")
 			default:
-				writeError(w, http.StatusBadGateway, "coding_agent_failed", "coding-agent approval operation failed")
+				writeError(w, http.StatusBadGateway, "coding_agent_failed", piSidecarFailureDetail("coding-agent approval operation failed", response.Error))
 			}
 			return
 		}
 		if operation == protocol.PiOpApprovalList || operation == protocol.PiOpApprovalClear || operation == protocol.PiOpApprovalHistory {
-			writeError(w, http.StatusBadGateway, "coding_agent_failed", "coding-agent approval operation failed")
+			writeError(w, http.StatusBadGateway, "coding_agent_failed", piSidecarFailureDetail("coding-agent approval operation failed", response.Error))
 			return
 		}
 		if operation == protocol.PiOpSessionNameRegenerate && response.Status == http.StatusConflict && response.Error == "session_busy" {
@@ -435,7 +444,7 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 			case "branch_failed":
 				writeError(w, http.StatusBadGateway, "branch_failed", "session branch failed")
 			default:
-				writeError(w, http.StatusBadGateway, "coding_agent_failed", "session branch failed")
+				writeError(w, http.StatusBadGateway, "coding_agent_failed", piSidecarFailureDetail("session branch failed", response.Error))
 			}
 			return
 		}
@@ -454,7 +463,7 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 				writeError(w, http.StatusConflict, "compaction_canceled", "compaction canceled")
 				return
 			}
-			writeError(w, http.StatusBadGateway, "coding_agent_failed", "compaction failed")
+			writeError(w, http.StatusBadGateway, "coding_agent_failed", piSidecarFailureDetail("compaction failed", response.Error))
 			return
 		}
 		if operation == protocol.PiOpModelList || operation == protocol.PiOpModelSet {
@@ -470,12 +479,15 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 				writeError(w, http.StatusNotImplemented, "model_operation_unsupported", "model operation is not supported")
 				return
 			}
-			writeError(w, http.StatusBadGateway, "coding_agent_failed", "coding-agent model operation failed")
+			writeError(w, http.StatusBadGateway, "coding_agent_failed", piSidecarFailureDetail("coding-agent model operation failed", response.Error))
 			return
 		}
-		msg := response.Error
-		if msg == "" {
-			msg = "coding-agent operation failed"
+		msg := "coding-agent operation failed"
+		if detail, ok := piSidecarFailureMessage(response.Error); ok {
+			msg = detail
+		} else if response.Error != "" {
+			// Older Agents send free text here. Keep it for compatibility.
+			msg = response.Error
 		}
 		writeError(w, http.StatusBadGateway, "coding_agent_failed", msg)
 		return
@@ -1131,6 +1143,42 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 	default:
 		return cmd, errors.New("unknown operation")
 	}
+}
+
+// piSidecarFailureMessage turns a fixed Agent error code into readable words.
+// Only lowercase snake_case tokens are accepted, so a malformed or hostile
+// Agent cannot inject paths, URLs or free text into a user-facing message.
+// Unknown text returns ok=false and the caller keeps its own fallback.
+func piSidecarFailureMessage(code string) (string, bool) {
+	if len(code) < 2 || len(code) > 64 || code[0] < 'a' || code[0] > 'z' {
+		return "", false
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return "", false
+		}
+	}
+	return strings.ReplaceAll(code, "_", " "), true
+}
+
+// piSidecarFailureDetail appends the readable sidecar failure to a fixed
+// operation message. Unknown codes keep only the operation context.
+func piSidecarFailureDetail(base string, code string) string {
+	if detail, ok := piSidecarFailureMessage(code); ok {
+		return base + ": " + detail
+	}
+	return base
+}
+
+// piSidecarLogCode keeps logs bounded to a fixed token. Free text from older
+// Agents is reported as "other" so no session id, path or provider message is
+// written to the log.
+func piSidecarLogCode(code string) string {
+	if _, ok := piSidecarFailureMessage(code); ok {
+		return code
+	}
+	return "other"
 }
 
 func (s *Server) respondCodingAgent(w *codedAgentResponseWriter, operation string, deviceID string, user User, authCtx piAuthContext, response protocol.Envelope, tunnel *agentTunnel) error {

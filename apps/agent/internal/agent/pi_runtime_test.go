@@ -1432,6 +1432,104 @@ func TestPiRuntimeChatCompactResponseAndErrors(t *testing.T) {
 	}
 }
 
+func TestPiSidecarErrorCodes(t *testing.T) {
+	rt := newTestRuntime(t, Config{})
+	cmd := protocol.PiAgentCommand{Operation: protocol.PiOpChatHistory, Cwd: "/work/proj", NativeID: "native_1"}
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"typed code", http.StatusConflict, `{"error":"session_busy"}`, "session_busy"},
+		{"fixed message", http.StatusInternalServerError, `{"error":"session not found"}`, "session_not_found"},
+		{"closing", http.StatusInternalServerError, `{"error":"session is closing"}`, "session_closing"},
+		{"runtime", http.StatusInternalServerError, `{"error":"chat runtime unavailable"}`, "chat_runtime_unavailable"},
+		{"dynamic suffix", http.StatusInternalServerError, `{"error":"cwd stability check failed: /work/proj now resolves to /tmp/link"}`, "workspace_changed"},
+		{"dynamic replacement", http.StatusInternalServerError, `{"error":"chat runtime replacement failed: boom; replacement cleanup failed: boom"}`, "chat_runtime_unavailable"},
+		{"capacity", http.StatusServiceUnavailable, `{"error":"concurrent operation limit reached"}`, "concurrency_limited"},
+		{"canceled", 499, `{"error":"canceled"}`, "operation_canceled"},
+		{"unknown text", http.StatusInternalServerError, `{"error":"provider secret-api-key rejected /home/user"}`, "internal_error"},
+		{"unknown conflict", http.StatusConflict, `{"error":"raw_failure"}`, "conflict"},
+		{"no body", http.StatusBadGateway, ``, "upstream_failed"},
+		{"extra key", http.StatusInternalServerError, `{"error":"session not found","detail":"secret"}`, "internal_error"},
+		{"duplicate key", http.StatusInternalServerError, `{"error":"session not found","error":"session not found"}`, "internal_error"},
+		{"non string", http.StatusInternalServerError, `{"error":42}`, "internal_error"},
+		{"too long", http.StatusInternalServerError, `{"error":"` + strings.Repeat("a", 600) + `"}`, "internal_error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := rt.validateAndBuildEnvelope("req_1", "/work/proj", "proj_x", cmd, piFrame{Kind: "result", ID: "req_1", Ok: false, Status: tc.status, Body: json.RawMessage(tc.body)})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if resp.Status != http.StatusBadGateway || resp.OK || resp.Error != tc.want {
+				t.Fatalf("envelope = status %d ok %v error %q, want 502 false %q", resp.Status, resp.OK, resp.Error, tc.want)
+			}
+			for _, secret := range []string{"secret", "/home", "/work", "boom"} {
+				if strings.Contains(resp.Error, secret) {
+					t.Fatalf("error %q leaked %q", resp.Error, secret)
+				}
+			}
+		})
+	}
+}
+
+func TestPiSidecarProtocolErrorsUseFixedCodes(t *testing.T) {
+	rt := newTestRuntime(t, Config{})
+	cmd := protocol.PiAgentCommand{Operation: protocol.PiOpChatHistory, Cwd: "/work/proj", NativeID: "native_1"}
+	cases := []struct {
+		name  string
+		frame piFrame
+		want  string
+	}{
+		{"id mismatch", piFrame{Kind: "result", ID: "other", Ok: false, Status: http.StatusInternalServerError}, "sidecar_protocol_error"},
+		{"invalid status", piFrame{Kind: "result", ID: "req_1", Ok: false, Status: 42}, "sidecar_protocol_error"},
+		{"error frame text", piFrame{Kind: "error", ID: "req_1", Error: "too many pending requests"}, "concurrency_limited"},
+		{"error frame unknown", piFrame{Kind: "error", ID: "req_1", Error: "raw Agent detail /work/proj"}, "sidecar_request_rejected"},
+		{"failure result", piFrame{Kind: "result", ID: "req_1", Ok: false, Status: http.StatusOK}, "sidecar_failure_result"},
+		{"empty body", piFrame{Kind: "result", ID: "req_1", Ok: true, Status: http.StatusOK}, "sidecar_empty_body"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := rt.validateAndBuildEnvelope("req_1", "/work/proj", "proj_x", cmd, tc.frame)
+			if err != nil || resp.Status != http.StatusBadGateway || resp.OK || resp.Error != tc.want {
+				t.Fatalf("envelope = %+v err=%v, want 502 %q", resp, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestPiSidecarFailureLogsStatusAndFixedCodeOnly(t *testing.T) {
+	rt := newTestRuntime(t, Config{})
+	core, logs := observer.New(zapcore.WarnLevel)
+	rt.logger = zap.New(core)
+	cmd := protocol.PiAgentCommand{Operation: protocol.PiOpChatHistory, Cwd: "/work/proj", NativeID: "native_1"}
+	const sensitive = "/Users/someone/private-session-file.json"
+	body := json.RawMessage(`{"error":"session not found: ` + sensitive + `"}`)
+	if _, err := rt.validateAndBuildEnvelope("req_1", "/work/proj", "proj_x", cmd, piFrame{Kind: "result", ID: "req_1", Ok: false, Status: http.StatusInternalServerError, Body: body}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	entries := logs.FilterMessage("pi sidecar request failed").All()
+	if len(entries) != 1 {
+		t.Fatalf("sidecar failure log entries = %d, want 1", len(entries))
+	}
+	fields := entries[0].ContextMap()
+	if fields["code"] != "internal_error" || fields["operation"] != "chat.history" || fields["requestID"] != "req_1" || fields["sidecarStatus"] != int64(http.StatusInternalServerError) {
+		t.Fatalf("sidecar failure fields = %#v", fields)
+	}
+	if strings.Contains(fmt.Sprintf("%#v", entries[0]), "private-session") || strings.Contains(fmt.Sprintf("%#v", entries[0]), "session not found") {
+		t.Fatalf("sidecar failure log leaked sidecar text: %#v", entries[0])
+	}
+	if _, err := rt.validateAndBuildEnvelope("req_2", "/work/proj", "proj_x", cmd, piFrame{Kind: "result", ID: "req_2", Ok: false, Status: http.StatusInternalServerError, Body: json.RawMessage(`{"error":"session not found"}`)}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	entries = logs.FilterMessage("pi sidecar request failed").All()
+	if len(entries) != 2 || entries[1].ContextMap()["code"] != "session_not_found" {
+		t.Fatalf("fixed sidecar code was not logged: %#v", entries)
+	}
+}
+
 func TestCodingAgentPromptSidecarParamsForwardBoundedAttachments(t *testing.T) {
 	rt := newTestRuntime(t, Config{})
 	plain, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpChatPrompt, Cwd: "/work/proj", NativeID: "native_1", Prompt: "hello"})

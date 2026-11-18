@@ -2792,9 +2792,17 @@ func (r *PiRuntime) buildSidecarParams(cmd protocol.PiAgentCommand) (json.RawMes
 func (r *PiRuntime) validateAndBuildEnvelope(id string, requestProjectPath string, requestProjectID string, cmd protocol.PiAgentCommand, frame piFrame) (protocol.Envelope, error) {
 	resp := protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse}
 	if frame.Kind == "error" || frame.ID != id || !validHTTPStatus(frame.Status) {
+		code := "sidecar_protocol_error"
+		if frame.Kind == "error" {
+			code = "sidecar_request_rejected"
+			if mapped, ok := sidecarErrorCodeFromText(frame.Error); ok {
+				code = mapped
+			}
+		}
+		r.logSidecarFailure(id, cmd.Operation, frame.Status, code)
 		resp.Status = http.StatusBadGateway
 		resp.OK = false
-		resp.Error = "pi request failed"
+		resp.Error = code
 		return resp, nil
 	}
 	if frame.Status == http.StatusConflict && !frame.Ok && (cmd.Operation == protocol.PiOpModelSet || cmd.Operation == protocol.PiOpSessionNameRegenerate) {
@@ -2828,28 +2836,36 @@ func (r *PiRuntime) validateAndBuildEnvelope(id string, requestProjectPath strin
 		return resp, nil
 	}
 	if frame.Status < 200 || frame.Status >= 300 {
+		// The sidecar error text can embed session ids, workspace paths,
+		// provider names and raw SDK messages. Map it to a fixed code so Cloud
+		// and Web can show a specific hint without leaking that text.
+		code := sidecarErrorCode(frame.Status, frame.Body)
+		r.logSidecarFailure(id, cmd.Operation, frame.Status, code)
 		resp.Status = http.StatusBadGateway
 		resp.OK = false
-		resp.Error = "pi sidecar returned error status"
+		resp.Error = code
 		return resp, nil
 	}
 	// A result with ok:false must never become success, even with a 2xx status (E12).
 	if !frame.Ok {
+		r.logSidecarFailure(id, cmd.Operation, frame.Status, "sidecar_failure_result")
 		resp.Status = http.StatusBadGateway
 		resp.OK = false
-		resp.Error = "pi sidecar returned failure result"
+		resp.Error = "sidecar_failure_result"
 		return resp, nil
 	}
 	if len(frame.Body) == 0 {
+		r.logSidecarFailure(id, cmd.Operation, frame.Status, "sidecar_empty_body")
 		resp.Status = http.StatusBadGateway
 		resp.OK = false
-		resp.Error = "pi sidecar returned empty body"
+		resp.Error = "sidecar_empty_body"
 		return resp, nil
 	}
 	if err := r.validateSidecarResponse(cmd.Operation, requestProjectPath, requestProjectID, cmd.Cwd, cmd.NativeID, cmd.ProviderID, cmd.ModelID, frame.Body); err != nil {
+		r.logSidecarFailure(id, cmd.Operation, frame.Status, "sidecar_invalid_response")
 		resp.Status = http.StatusBadGateway
 		resp.OK = false
-		resp.Error = "pi sidecar response invalid"
+		resp.Error = "sidecar_invalid_response"
 		return resp, nil
 	}
 	resp.Status = http.StatusOK
@@ -3090,46 +3106,247 @@ func (r *PiRuntime) validateSidecarResponse(operation string, requestProjectPath
 	}
 }
 
-func allowlistedModelError(body json.RawMessage) (string, bool) {
-	if hasDuplicateJSONKeys(body) {
+// logSidecarFailure records the sidecar status and the fixed code chosen for
+// it. The sidecar error text is never logged: it can embed session ids,
+// workspace paths, provider names or raw SDK messages.
+func (r *PiRuntime) logSidecarFailure(requestID string, operation string, sidecarStatus int, code string) {
+	fields := []zap.Field{
+		zap.String("requestID", requestID),
+		zap.String("operation", operation),
+		zap.String("code", code),
+	}
+	if validHTTPStatus(sidecarStatus) {
+		fields = append(fields, zap.Int("sidecarStatus", sidecarStatus))
+	}
+	r.logger.Warn("pi sidecar request failed", fields...)
+}
+
+// sidecarErrorText extracts the sidecar's single "error" string. The caller may
+// only compare it with the fixed catalogue below; it must never be returned to
+// Cloud or written to a log verbatim.
+func sidecarErrorText(body json.RawMessage) (string, bool) {
+	if len(body) == 0 || hasDuplicateJSONKeys(body) {
 		return "", false
 	}
 	var raw map[string]json.RawMessage
 	if err := decodeJSONExact(&raw, body); err != nil || len(raw) != 1 {
 		return "", false
 	}
-	var code string
-	if err := decodeJSONExact(&code, raw["error"]); err != nil {
+	var text string
+	if err := decodeJSONExact(&text, raw["error"]); err != nil {
+		return "", false
+	}
+	if text == "" || len(text) > 512 {
+		return "", false
+	}
+	return text, true
+}
+
+// sidecarErrorCatalogue maps the bridge's fixed error identifiers and fixed
+// error messages to stable cross-layer codes. Dynamic text never matches and
+// falls back to a status class code.
+var sidecarErrorCatalogue = map[string]string{
+	// Typed bridge error codes.
+	"session_busy":                  "session_busy",
+	"model_unavailable":             "model_unavailable",
+	"nothing_to_compact":            "nothing_to_compact",
+	"compaction_canceled":           "compaction_canceled",
+	"compact_unsupported":           "compact_unsupported",
+	"compact_failed":                "compact_failed",
+	"session_not_persisted":         "session_not_persisted",
+	"session_empty":                 "session_empty",
+	"fork_message_not_found":        "fork_message_not_found",
+	"branch_failed":                 "branch_failed",
+	"invalid_chat_attachment":       "invalid_chat_attachment",
+	"chat_attachment_too_large":     "chat_attachment_too_large",
+	"chat_attachment_not_text":      "chat_attachment_not_text",
+	"invalid_chat_image":            "invalid_chat_image",
+	"invalid_chat_prompt":           "invalid_chat_prompt",
+	"reviewer_invalid_response":     "reviewer_invalid_response",
+	"reviewer_runtime_unavailable":  "reviewer_runtime_unavailable",
+	"reviewer_model_unavailable":    "reviewer_model_unavailable",
+	"reviewer_model_conflict":       "reviewer_model_conflict",
+	"reviewer_auth_failed":          "reviewer_auth_failed",
+	"reviewer_rate_limited":         "reviewer_rate_limited",
+	"reviewer_provider_unavailable": "reviewer_provider_unavailable",
+	"reviewer_provider_timed_out":   "reviewer_provider_timed_out",
+	"reviewer_network_failed":       "reviewer_network_failed",
+	"reviewer_extension_failed":     "reviewer_extension_failed",
+	"reviewer_provider_failed":      "reviewer_provider_failed",
+
+	// Fixed bridge messages.
+	"chat cancel canceled":                     "operation_canceled",
+	"chat prompt already running":              "session_busy",
+	"chat prompt canceled":                     "operation_canceled",
+	"chat prompt completed without acceptance": "chat_prompt_failed",
+	"chat prompt rejected":                     "chat_prompt_rejected",
+	"chat runtime does not expose messages":    "chat_history_unavailable",
+	"chat runtime does not support prompt":     "chat_prompt_unsupported",
+	"chat runtime unavailable":                 "chat_runtime_unavailable",
+	"chat operation canceled":                  "operation_canceled",
+	"model returned an empty session name":     "session_name_generation_failed",
+	"model runtime unavailable":                "model_runtime_unavailable",
+	"session has no text messages":             "session_empty_text",
+	"session name regeneration canceled":       "operation_canceled",
+	"session is closing":                       "session_closing",
+	"session not active":                       "session_not_active",
+	"session not found":                        "session_not_found",
+	"session identity changed":                 "session_identity_changed",
+	"session path is not a file":               "session_path_invalid",
+	"SessionManager unavailable":               "session_manager_unavailable",
+	"invalid model catalog":                    "invalid_model_catalog",
+	"failed to read local chat credentials":    "credentials_unavailable",
+	"invalid local chat credentials":           "credentials_invalid",
+	"runtime factory not configured":           "runtime_unavailable",
+	"model catalog canceled":                   "operation_canceled",
+	"model list canceled":                      "operation_canceled",
+	"session create canceled":                  "operation_canceled",
+	"session get canceled":                     "operation_canceled",
+	"session branch canceled":                  "operation_canceled",
+	"session metadata discovery canceled":      "operation_canceled",
+	"session metadata discovery timed out":     "operation_timed_out",
+
+	// Fixed stdio and frame-writer errors.
+	"canceled":                                      "operation_canceled",
+	"line too long":                                 "invalid_request",
+	"malformed request":                             "invalid_request",
+	"malformed tool result":                         "invalid_request",
+	"unknown tool result":                           "invalid_request",
+	"duplicate request id":                          "duplicate_request",
+	"too many pending requests":                     "concurrency_limited",
+	"result too large":                              "response_too_large",
+	"output_closed":                                 "sidecar_output_unavailable",
+	"output_queue_full":                             "sidecar_output_unavailable",
+	"output_unavailable":                            "sidecar_output_unavailable",
+	"invalid tool input":                            "tool_input_invalid",
+	"invalid tool input field":                      "tool_input_invalid",
+	"invalid tool boolean input":                    "tool_input_invalid",
+	"invalid tool numeric input":                    "tool_input_invalid",
+	"invalid tool string input":                     "tool_input_invalid",
+	"invalid tool path":                             "tool_input_invalid",
+	"read tool path missing":                        "tool_input_invalid",
+	"search tool pattern missing":                   "tool_input_invalid",
+	"unexpected broker tool":                        "tool_rejected",
+	"unexpected read-only tool":                     "tool_rejected",
+	"tool path is unavailable or outside workspace": "tool_path_rejected",
+	"workspace changed while executing tool":        "workspace_changed",
+
+	// Fixed capability rejections.
+	"chat unavailable":             "chat_unavailable",
+	"model catalog unavailable":    "model_catalog_unavailable",
+	"model invocation unavailable": "model_invocation_unavailable",
+	"model selection unavailable":  "model_selection_unavailable",
+
+	// Fixed parameter rejections.
+	"cwd is required":                                       "invalid_request",
+	"cwd and sessionId are required":                        "invalid_request",
+	"cwd, sessionId and messageId are required":             "invalid_request",
+	"cwd, sessionId and prompt or attachments are required": "invalid_request",
+	"sessionId is required":                                 "invalid_request",
+	"valid subscriptionId is required":                      "invalid_request",
+	"invalid afterMessageId":                                "invalid_request",
+	"invalid messageId":                                     "invalid_request",
+	"invalid chat baseline":                                 "invalid_request",
+	"invalid limits.set values":                             "invalid_request",
+	"model.set params are required":                         "invalid_request",
+
+	// Fixed capacity rejections.
+	"concurrent operation limit reached": "concurrency_limited",
+	"reviewer_capacity_limited":          "concurrency_limited",
+}
+
+// sidecarErrorPrefixes covers bridge messages whose suffix is dynamic. Prefixes
+// are ordered from most to least specific.
+var sidecarErrorPrefixes = []struct {
+	prefix string
+	code   string
+}{
+	{"invalid credential for provider ", "credentials_invalid"},
+	{"command-backed credentials are not supported for provider ", "credentials_unsupported"},
+	{"cwd stability check failed", "workspace_changed"},
+	{"chat runtime replacement failed", "chat_runtime_unavailable"},
+	{"session name persistence failed", "session_name_persist_failed"},
+	{"session cleanup failed", "session_cleanup_failed"},
+	{"disposeAll", "session_cleanup_failed"},
+	{"missing chat tool", "tool_rejected"},
+	{"invalid tool ", "tool_input_invalid"},
+	{"invalid ", "invalid_request"},
+}
+
+// sidecarErrorCodeFromText maps fixed bridge error text to a stable code.
+func sidecarErrorCodeFromText(text string) (string, bool) {
+	if code, ok := sidecarErrorCatalogue[text]; ok {
+		return code, true
+	}
+	for _, entry := range sidecarErrorPrefixes {
+		if strings.HasPrefix(text, entry.prefix) {
+			return entry.code, true
+		}
+	}
+	return "", false
+}
+
+// sidecarErrorCodeForStatus is the fallback when the sidecar text is unknown or
+// absent. It keeps the failure class without exposing sidecar text.
+func sidecarErrorCodeForStatus(status int) string {
+	switch {
+	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+		return "invalid_request"
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return "unauthorized"
+	case status == http.StatusNotFound:
+		return "not_found"
+	case status == http.StatusConflict:
+		return "conflict"
+	case status == http.StatusRequestEntityTooLarge:
+		return "request_too_large"
+	case status == http.StatusTooManyRequests:
+		return "rate_limited"
+	case status == 499:
+		return "operation_canceled"
+	case status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout:
+		return "operation_timed_out"
+	case status == http.StatusNotImplemented:
+		return "unsupported"
+	case status == http.StatusBadGateway:
+		return "upstream_failed"
+	case status == http.StatusServiceUnavailable:
+		return "unavailable"
+	case status >= 500:
+		return "internal_error"
+	default:
+		return "request_rejected"
+	}
+}
+
+func sidecarErrorCode(status int, body json.RawMessage) string {
+	if text, ok := sidecarErrorText(body); ok {
+		if code, ok := sidecarErrorCodeFromText(text); ok {
+			return code
+		}
+	}
+	return sidecarErrorCodeForStatus(status)
+}
+
+func allowlistedModelError(body json.RawMessage) (string, bool) {
+	code, ok := sidecarErrorText(body)
+	if !ok {
 		return "", false
 	}
 	return code, code == "session_busy" || code == "model_unavailable"
 }
 
 func allowlistedCompactError(body json.RawMessage) (string, bool) {
-	if hasDuplicateJSONKeys(body) {
-		return "", false
-	}
-	var raw map[string]json.RawMessage
-	if err := decodeJSONExact(&raw, body); err != nil || len(raw) != 1 {
-		return "", false
-	}
-	var code string
-	if err := decodeJSONExact(&code, raw["error"]); err != nil {
+	code, ok := sidecarErrorText(body)
+	if !ok {
 		return "", false
 	}
 	return code, code == "session_busy" || code == "nothing_to_compact" || code == "compaction_canceled"
 }
 
 func allowlistedSessionBranchError(body json.RawMessage) (string, bool) {
-	if hasDuplicateJSONKeys(body) {
-		return "", false
-	}
-	var raw map[string]json.RawMessage
-	if err := decodeJSONExact(&raw, body); err != nil || len(raw) != 1 {
-		return "", false
-	}
-	var code string
-	if err := decodeJSONExact(&code, raw["error"]); err != nil {
+	code, ok := sidecarErrorText(body)
+	if !ok {
 		return "", false
 	}
 	switch code {

@@ -1815,3 +1815,39 @@ func TestAdminEnableSerializesWithInFlightCodingAgent(t *testing.T) {
 	loginWithCredentials(t, server, "victim-en", "password123", http.StatusOK)
 	_ = victimCookie
 }
+
+func TestPiSidecarFailureMessage(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want string
+		ok   bool
+	}{
+		{"session_not_found", "session not found", true},
+		{"internal_error", "internal error", true},
+		{"chat_runtime_unavailable", "chat runtime unavailable", true},
+		{"concurrent2_limited", "concurrent2 limited", true},
+		{"pi sidecar returned error status", "", false},
+		{"Session_not_found", "", false},
+		{"../etc/passwd", "", false},
+		{"", "", false},
+		{strings.Repeat("a", 65), "", false},
+	} {
+		got, ok := piSidecarFailureMessage(tc.code)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("piSidecarFailureMessage(%q) = %q,%v want %q,%v", tc.code, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	if got := piSidecarFailureDetail("compaction failed", "session_not_found"); got != "compaction failed: session not found" {
+		t.Errorf("detail with fixed code = %q", got)
+	}
+	if got := piSidecarFailureDetail("compaction failed", "pi sidecar returned error status"); got != "compaction failed" {
+		t.Errorf("detail with old Agent text = %q", got)
+	}
+	if got := piSidecarLogCode("session_not_found"); got != "session_not_found" {
+		t.Errorf("log code = %q", got)
+	}
+	if got := piSidecarLogCode("pi sidecar returned error status /private/path"); got != "other" {
+		t.Errorf("log code for free text = %q", got)
+	}
+}
