@@ -100,6 +100,8 @@ type agySession struct {
 	ID          string
 	Cwd         string
 	Title       string
+	CreatedAt   string
+	ModifiedAt  string
 	Messages    []protocol.PiChatMessage
 	Tools       map[string]agyToolState
 	Busy        bool
@@ -306,8 +308,12 @@ func (r *AgyRuntime) handleExit(err error) {
 	if client != nil {
 		_ = client.Close()
 	}
-	// 待审批请求随进程结束一起取消，避免 Web 永远等待。
+	// 待审批请求与进行中的轮次随进程结束一起取消，避免 Web 永远等待。
 	r.mu.Lock()
+	for _, cancel := range r.cancelTurns {
+		cancel()
+	}
+	r.cancelTurns = map[string]context.CancelFunc{}
 	for id, pending := range r.approvals {
 		select {
 		case pending.outcome <- acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}:
@@ -334,8 +340,14 @@ func (r *AgyRuntime) Stop() {
 		cancel()
 	}
 	r.cancelTurns = map[string]context.CancelFunc{}
+	for approvalID, pending := range r.approvals {
+		select {
+		case pending.outcome <- acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}:
+		default:
+		}
+		delete(r.approvals, approvalID)
+	}
 	r.sessions = map[string]*agySession{}
-	r.approvals = map[string]*agyPendingApproval{}
 	subscribers := make([]*agySubscriber, 0, len(r.subscribers))
 	for _, sub := range r.subscribers {
 		subscribers = append(subscribers, sub)
@@ -380,6 +392,17 @@ func (r *AgyRuntime) Capabilities() AgyCapabilities {
 
 func (r *AgyRuntime) unavailable(id string) protocol.Envelope {
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusServiceUnavailable, OK: false, Error: "agy backend is not available"}
+}
+
+// currentClient 返回稳定的客户端引用；后台轮次必须持有它，不能每步重读
+// r.client，否则 Stop 后的 goroutine 会解引用 nil。
+func (r *AgyRuntime) currentClient() (agyClient, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped || r.client == nil {
+		return nil, errors.New("agy backend is not available")
+	}
+	return r.client, nil
 }
 
 // Handle serves one coding-agent request for the Antigravity backend.
@@ -478,8 +501,12 @@ func (r *AgyRuntime) ensureSession(id, cwd string) (*agySession, error) {
 	if loaded {
 		return session, nil
 	}
+	client, err := r.currentClient()
+	if err != nil {
+		return nil, err
+	}
 	// 从 agent 的会话目录恢复；回放通知会填充消息。
-	options, err := r.client.LoadSession(context.Background(), id, cwd)
+	options, err := client.LoadSession(context.Background(), id, cwd)
 	if err != nil {
 		return nil, err
 	}
@@ -495,13 +522,18 @@ func (r *AgyRuntime) ensureSession(id, cwd string) (*agySession, error) {
 }
 
 func (r *AgyRuntime) newSessionLocked(id, cwd string) *agySession {
-	session := &agySession{ID: id, Cwd: cwd, Epoch: newAgyEpoch(), Tools: map[string]agyToolState{}}
+	now := agyTimestamp()
+	session := &agySession{ID: id, Cwd: cwd, CreatedAt: now, ModifiedAt: now, Epoch: newAgyEpoch(), Tools: map[string]agyToolState{}}
 	r.sessions[id] = session
 	return session
 }
 
 func (r *AgyRuntime) createSession(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
-	created, err := r.client.NewSession(ctx, cmd.Cwd, nil, "")
+	client, err := r.currentClient()
+	if err != nil {
+		return r.unavailable(id), nil
+	}
+	created, err := client.NewSession(ctx, cmd.Cwd, nil, "")
 	if err != nil {
 		return r.errorEnvelope(id, err), nil
 	}
@@ -516,7 +548,11 @@ func (r *AgyRuntime) createSession(ctx context.Context, id string, cmd protocol.
 }
 
 func (r *AgyRuntime) listSessions(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
-	listed, err := r.client.ListSessions(ctx)
+	client, err := r.currentClient()
+	if err != nil {
+		return r.unavailable(id), nil
+	}
+	listed, err := client.ListSessions(ctx)
 	if err != nil {
 		return r.errorEnvelope(id, err), nil
 	}
@@ -528,6 +564,11 @@ func (r *AgyRuntime) listSessions(ctx context.Context, id string, cmd protocol.P
 		}
 		if summary.Title != "" {
 			session.Title = summary.Title
+		}
+		if summary.UpdatedAt != "" {
+			if parsed, err := time.Parse(time.RFC3339Nano, summary.UpdatedAt); err == nil {
+				session.ModifiedAt = parsed.UTC().Format(time.RFC3339Nano)
+			}
 		}
 	}
 	sessions := make([]protocol.PiSession, 0, len(r.sessions))
@@ -560,7 +601,11 @@ func (r *AgyRuntime) getSession(ctx context.Context, id string, cmd protocol.PiA
 }
 
 func (r *AgyRuntime) closeSession(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
-	if err := r.client.CloseSession(ctx, cmd.NativeID); err != nil && !acp.IsAuthenticationRequired(err) {
+	client, clientErr := r.currentClient()
+	if clientErr != nil {
+		return r.unavailable(id), nil
+	}
+	if err := client.CloseSession(ctx, cmd.NativeID); err != nil && !acp.IsAuthenticationRequired(err) {
 		return r.errorEnvelope(id, err), nil
 	}
 	r.mu.Lock()
@@ -575,7 +620,9 @@ func (r *AgyRuntime) closeSession(ctx context.Context, id string, cmd protocol.P
 }
 
 func (r *AgyRuntime) deleteSession(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
-	_ = r.client.CloseSession(ctx, cmd.NativeID)
+	if client, clientErr := r.currentClient(); clientErr == nil {
+		_ = client.CloseSession(ctx, cmd.NativeID)
+	}
 	r.mu.Lock()
 	delete(r.sessions, cmd.NativeID)
 	r.mu.Unlock()
@@ -634,14 +681,19 @@ func (r *AgyRuntime) chatPrompt(ctx context.Context, id string, cmd protocol.PiA
 
 	// ACP 的 session/prompt 会阻塞到整轮结束；这里立即返回并把结果留给事件流，
 	// 否则 Cloud 的请求超时会中断长任务。
-	go r.runTurn(cmd.NativeID, cmd.Prompt, turnCtx, cancel)
+	client, clientErr := r.currentClient()
+	if clientErr != nil {
+		cancel()
+		return r.unavailable(id), nil
+	}
+	go r.runTurn(client, cmd.NativeID, cmd.Prompt, turnCtx, cancel)
 	body, _ := json.Marshal(protocol.PiChatPromptResult{Accepted: true})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
 
-func (r *AgyRuntime) runTurn(sessionID, prompt string, turnCtx context.Context, cancel context.CancelFunc) {
+func (r *AgyRuntime) runTurn(client agyClient, sessionID, prompt string, turnCtx context.Context, cancel context.CancelFunc) {
 	defer cancel()
-	result, err := r.client.Prompt(turnCtx, sessionID, []acp.ContentBlock{{Type: "text", Text: prompt}})
+	result, err := client.Prompt(turnCtx, sessionID, []acp.ContentBlock{{Type: "text", Text: prompt}})
 	r.mu.Lock()
 	delete(r.cancelTurns, sessionID)
 	session := r.sessions[sessionID]
@@ -665,7 +717,11 @@ func (r *AgyRuntime) runTurn(sessionID, prompt string, turnCtx context.Context, 
 }
 
 func (r *AgyRuntime) chatCancel(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
-	if err := r.client.Cancel(ctx, cmd.NativeID); err != nil {
+	client, clientErr := r.currentClient()
+	if clientErr != nil {
+		return r.unavailable(id), nil
+	}
+	if err := client.Cancel(ctx, cmd.NativeID); err != nil {
 		return r.errorEnvelope(id, err), nil
 	}
 	body, _ := json.Marshal(protocol.PiChatCancelResult{Canceled: true})
@@ -687,7 +743,12 @@ func (r *AgyRuntime) chatCompact(ctx context.Context, id string, cmd protocol.Pi
 	turnCtx, cancel := context.WithTimeout(context.Background(), agyTurnTimeout)
 	r.cancelTurns[cmd.NativeID] = cancel
 	r.mu.Unlock()
-	go r.runTurn(cmd.NativeID, "/compact", turnCtx, cancel)
+	client, clientErr := r.currentClient()
+	if clientErr != nil {
+		cancel()
+		return r.unavailable(id), nil
+	}
+	go r.runTurn(client, cmd.NativeID, "/compact", turnCtx, cancel)
 	body, _ := json.Marshal(protocol.PiChatCompactResult{Compacted: true})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
@@ -758,7 +819,11 @@ func (r *AgyRuntime) modelSet(ctx context.Context, id string, cmd protocol.PiAge
 	if cmd.ThinkingLevel != "" {
 		modelID = cmd.ModelID + "-" + cmd.ThinkingLevel
 	}
-	if err := r.client.SetModel(ctx, cmd.NativeID, modelID); err != nil {
+	client, clientErr := r.currentClient()
+	if clientErr != nil {
+		return r.unavailable(id), nil
+	}
+	if err := client.SetModel(ctx, cmd.NativeID, modelID); err != nil {
 		return r.errorEnvelope(id, err), nil
 	}
 	r.mu.Lock()
@@ -863,6 +928,7 @@ func (r *AgyRuntime) bumpLocked(session *agySession) {
 		session.Sequence = 1
 	}
 	session.LastEmit = time.Now()
+	session.ModifiedAt = session.LastEmit.UTC().Format(time.RFC3339Nano)
 }
 
 func newAgyEpoch() string {
@@ -882,10 +948,17 @@ func agyPublicSession(session *agySession) protocol.PiSession {
 	if messageCount > protocol.MaxPiMessageCount {
 		messageCount = protocol.MaxPiMessageCount
 	}
+	createdAt, modifiedAt := session.CreatedAt, session.ModifiedAt
+	if createdAt == "" {
+		createdAt = agyTimestamp()
+	}
+	if modifiedAt == "" {
+		modifiedAt = createdAt
+	}
 	return protocol.PiSession{
 		NativeID: session.ID, Backend: protocol.BackendAgy, Cwd: session.Cwd,
 		Title: session.Title, MessageCount: messageCount,
-		CreatedAt: agyTimestamp(), ModifiedAt: agyTimestamp(),
+		CreatedAt: createdAt, ModifiedAt: modifiedAt,
 		Persisted: true, Active: session.Loaded,
 	}
 }

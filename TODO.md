@@ -14,6 +14,7 @@
 - [x] Implement request/response RPC routing between Cloud and Agent.
 - [x] Implement Agent-side project instance management for multiple local projects.
 - [x] Implement Web UI login, device list, project list, session list, and chat view.
+- [x] Add Antigravity backend beside Pi with per-session backend selection.
 - [x] Add development, VPS deployment, and Agent setup documentation.
 
 ## Security Requirements

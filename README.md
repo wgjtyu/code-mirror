@@ -18,6 +18,11 @@ account hints and authorized history revalidation. See
 live-update and cache-ordering decision. OpenCode support was removed in
 [ADR-0153](docs/ADR/0153.pi-only-product.md).
 
+Devices can run Google Antigravity CLI (`agy`) beside Pi. Projects are shared
+between backends and a session chooses its backend when it is created; the
+choice is immutable. See [ADR-0163](docs/ADR/0163.shared-projects-session-backends.md)
+and [ADR-0164](docs/ADR/0164.dual-runtime-backend-routing.md).
+
 The Pi bridge omits invalid individual model records while preserving catalog
 size and identity checks. The model picker shows loading, failure, unsupported,
 and empty states separately. Failed loads offer a retry; failed refreshes keep
