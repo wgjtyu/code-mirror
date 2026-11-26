@@ -1191,6 +1191,33 @@ async function piCodingAgentSend<T>(
   return data as T;
 }
 
+// fetchCodingBackends 读取设备当前声明的编码后端。它只用于创建弹窗的可用性
+// 提示；失败时调用方按“未知”处理，不阻止用户尝试（ADR-0164）。
+export async function fetchCodingBackends(
+  deviceId: string,
+  options: RequestSignalOptions = {},
+): Promise<string[]> {
+  const response = await withAbortError(
+    fetch(`/api/devices/${deviceId}/rpc`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method: 'GET', path: '/cm/backend-capabilities' }),
+      signal: options.signal,
+    }),
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new RequestError(
+      data?.error?.message || `backend capabilities failed: ${response.status}`,
+      response.status,
+      data?.error?.code,
+    );
+  }
+  const body = data?.body ?? data;
+  return Array.isArray(body?.backends) ? body.backends.filter((value: unknown) => typeof value === "string") : [];
+}
+
 export async function listPiProjects(
   deviceId: string,
   options: RequestSignalOptions = {},

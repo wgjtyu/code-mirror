@@ -138,6 +138,21 @@ func TestAgyRuntimeCreateAndList(t *testing.T) {
 	if len(listed.Sessions) != 1 || listed.Sessions[0].Backend != protocol.BackendAgy {
 		t.Fatalf("listed sessions = %+v", listed.Sessions)
 	}
+
+	response, err = runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"model.list","cwd":"`+project+`","nativeId":"sess-1","backend":"agy"}`))
+	if err != nil || !response.OK {
+		t.Fatalf("model list: err=%v response=%+v", err, response)
+	}
+	var models protocol.PiModelListResult
+	if err := json.Unmarshal(response.Body, &models); err != nil {
+		t.Fatalf("decode models: %v", err)
+	}
+	if len(models.Models) != 1 || models.Models[0].ProviderID != "antigravity" || models.Models[0].ModelID != "gemini-4-hydrogen" {
+		t.Fatalf("models = %+v", models.Models)
+	}
+	if models.Current == nil || models.Current.ModelID != "gemini-4-hydrogen" {
+		t.Fatalf("current model = %+v", models.Current)
+	}
 }
 
 func TestAgyRuntimePromptStreamsAndApproval(t *testing.T) {
@@ -169,8 +184,10 @@ func TestAgyRuntimePromptStreamsAndApproval(t *testing.T) {
 	}
 
 	var permissionOption string
+	turnDone := make(chan struct{})
 	stub.mu.Lock()
 	stub.promptFn = func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error) {
+		defer close(turnDone)
 		stub.mu.Lock()
 		onNotify, onRequest := stub.onNotify, stub.onRequest
 		stub.mu.Unlock()
@@ -186,11 +203,10 @@ func TestAgyRuntimePromptStreamsAndApproval(t *testing.T) {
 	}
 	stub.mu.Unlock()
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.prompt","cwd":"`+project+`","nativeId":"sess-1","prompt":"hi","backend":"agy"}`))
-	}()
+	start, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.prompt","cwd":"`+project+`","nativeId":"sess-1","prompt":"hi","backend":"agy"}`))
+	if !start.OK {
+		t.Fatalf("prompt start failed: %+v", start)
+	}
 
 	var approval protocol.PiApprovalEvent
 	deadline := time.After(5 * time.Second)
@@ -213,7 +229,11 @@ func TestAgyRuntimePromptStreamsAndApproval(t *testing.T) {
 	if !respond.OK {
 		t.Fatalf("respond failed: %+v", respond)
 	}
-	<-done
+	select {
+	case <-turnDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn did not finish")
+	}
 	if permissionOption != "allow" {
 		t.Fatalf("permission option = %q", permissionOption)
 	}

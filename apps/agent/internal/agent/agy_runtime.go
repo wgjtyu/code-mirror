@@ -107,6 +107,8 @@ type agySession struct {
 	Model       string
 	Thought     string
 	Mode        string
+	Models      []acp.ModelInfo
+	Thoughts    []string
 	ContextUsed int64
 	ContextSize int64
 	Epoch       string
@@ -144,6 +146,7 @@ type AgyRuntime struct {
 	tier        string
 	sessions    map[string]*agySession
 	approvals   map[string]*agyPendingApproval
+	cancelTurns map[string]context.CancelFunc
 	subscribers map[string]*agySubscriber
 	nextSub     uint64
 	nextMsg     uint64
@@ -179,6 +182,7 @@ func NewAgyRuntime(config Config, logger *zap.Logger) *AgyRuntime {
 		state:       AgyStateStopped,
 		sessions:    map[string]*agySession{},
 		approvals:   map[string]*agyPendingApproval{},
+		cancelTurns: map[string]context.CancelFunc{},
 		subscribers: map[string]*agySubscriber{},
 	}
 }
@@ -323,6 +327,10 @@ func (r *AgyRuntime) Stop() {
 	client := r.client
 	r.client = nil
 	r.state = AgyStateStopped
+	for _, cancel := range r.cancelTurns {
+		cancel()
+	}
+	r.cancelTurns = map[string]context.CancelFunc{}
 	r.sessions = map[string]*agySession{}
 	r.approvals = map[string]*agyPendingApproval{}
 	subscribers := make([]*agySubscriber, 0, len(r.subscribers))
@@ -459,7 +467,8 @@ func (r *AgyRuntime) ensureSession(id, cwd string) (*agySession, error) {
 		return session, nil
 	}
 	// 从 agent 的会话目录恢复；回放通知会填充消息。
-	if _, err := r.client.LoadSession(context.Background(), id, cwd); err != nil {
+	loaded, err := r.client.LoadSession(context.Background(), id, cwd)
+	if err != nil {
 		return nil, err
 	}
 	r.mu.Lock()
@@ -467,6 +476,7 @@ func (r *AgyRuntime) ensureSession(id, cwd string) (*agySession, error) {
 	if session == nil {
 		session = r.newSessionLocked(id, cwd)
 	}
+	r.applySessionOptionsLocked(session, loaded)
 	r.mu.Unlock()
 	return session, nil
 }
@@ -484,17 +494,7 @@ func (r *AgyRuntime) createSession(ctx context.Context, id string, cmd protocol.
 	}
 	r.mu.Lock()
 	session := r.newSessionLocked(created.SessionID, cmd.Cwd)
-	if created.Models != nil {
-		session.Model = created.Models.CurrentModelID
-	}
-	if created.Modes != nil {
-		session.Mode = created.Modes.CurrentModeID
-	}
-	for _, option := range created.ConfigOptions {
-		if option.ID == "thought_level" {
-			session.Thought = option.CurrentValue
-		}
-	}
+	r.applySessionOptionsLocked(session, created)
 	snapshot := agyPublicSession(session)
 	r.mu.Unlock()
 	body, _ := json.Marshal(protocol.PiSessionResult{Session: snapshot})
@@ -596,39 +596,52 @@ func (r *AgyRuntime) chatPrompt(ctx context.Context, id string, cmd protocol.PiA
 		return r.errorEnvelope(id, err), nil
 	}
 	r.mu.Lock()
+	if session.Busy {
+		r.mu.Unlock()
+		return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusConflict, OK: false, Error: "session is busy"}, nil
+	}
 	session.Messages = append(session.Messages, protocol.PiChatMessage{
 		ID: r.nextMessageIDLocked(), Role: "user", Text: cmd.Prompt, CreatedAt: agyTimestamp(),
 	})
 	session.Busy = true
 	session.AssistantID = ""
 	r.bumpLocked(session)
-	sessionCopy := *session
+	snapshot := *session
+	snapshot.Messages = append([]protocol.PiChatMessage(nil), session.Messages...)
+	turnCtx, cancel := context.WithTimeout(context.Background(), agyTurnTimeout)
+	r.cancelTurns[cmd.NativeID] = cancel
 	r.mu.Unlock()
-	r.emitChat(&sessionCopy)
+	r.emitChat(&snapshot)
 
-	turnCtx, cancel := context.WithTimeout(ctx, agyTurnTimeout)
-	defer cancel()
-	result, err := r.client.Prompt(turnCtx, cmd.NativeID, []acp.ContentBlock{{Type: "text", Text: cmd.Prompt}})
-	r.mu.Lock()
-	if current := r.sessions[cmd.NativeID]; current != nil {
-		current.Busy = false
-		if result != nil && result.Usage != nil {
-			current.ContextUsed = result.Usage.TotalTokens
-		}
-		r.bumpLocked(current)
-		sessionCopy = *current
-	}
-	r.mu.Unlock()
-	r.emitChat(&sessionCopy)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			body, _ := json.Marshal(protocol.PiChatCancelResult{Canceled: true})
-			return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
-		}
-		return r.errorEnvelope(id, err), nil
-	}
+	// ACP 的 session/prompt 会阻塞到整轮结束；这里立即返回并把结果留给事件流，
+	// 否则 Cloud 的请求超时会中断长任务。
+	go r.runTurn(cmd.NativeID, cmd.Prompt, turnCtx, cancel)
 	body, _ := json.Marshal(protocol.PiChatPromptResult{Accepted: true})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) runTurn(sessionID, prompt string, turnCtx context.Context, cancel context.CancelFunc) {
+	defer cancel()
+	result, err := r.client.Prompt(turnCtx, sessionID, []acp.ContentBlock{{Type: "text", Text: prompt}})
+	r.mu.Lock()
+	delete(r.cancelTurns, sessionID)
+	session := r.sessions[sessionID]
+	if session == nil {
+		r.mu.Unlock()
+		return
+	}
+	session.Busy = false
+	if result != nil && result.Usage != nil {
+		session.ContextUsed = result.Usage.TotalTokens
+	}
+	r.bumpLocked(session)
+	snapshot := *session
+	snapshot.Messages = append([]protocol.PiChatMessage(nil), session.Messages...)
+	r.mu.Unlock()
+	r.emitChat(&snapshot)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		r.logger.Warn("agy turn failed", zap.String("session", sessionID), zap.Error(err))
+	}
 }
 
 func (r *AgyRuntime) chatCancel(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
@@ -644,24 +657,80 @@ func (r *AgyRuntime) chatCompact(ctx context.Context, id string, cmd protocol.Pi
 	if err != nil {
 		return r.errorEnvelope(id, err), nil
 	}
-	if _, err := r.client.Prompt(ctx, session.ID, []acp.ContentBlock{{Type: "text", Text: "/compact"}}); err != nil {
-		return r.errorEnvelope(id, err), nil
+	r.mu.Lock()
+	if session.Busy {
+		r.mu.Unlock()
+		return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusConflict, OK: false, Error: "session is busy"}, nil
 	}
+	session.Busy = true
+	r.bumpLocked(session)
+	turnCtx, cancel := context.WithTimeout(context.Background(), agyTurnTimeout)
+	r.cancelTurns[cmd.NativeID] = cancel
+	r.mu.Unlock()
+	go r.runTurn(cmd.NativeID, "/compact", turnCtx, cancel)
 	body, _ := json.Marshal(protocol.PiChatCompactResult{Compacted: true})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
 
 func (r *AgyRuntime) modelList(id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
-	models := []protocol.PiModel{{
-		ProviderID: "antigravity", ProviderName: "Antigravity", ModelID: "gemini-4-hydrogen", Name: "Gemini 4 Hydrogen",
-	}}
-	result := protocol.PiModelListResult{Models: models}
-	if session := r.session(cmd.NativeID); session != nil && session.Model != "" {
-		current := protocol.PiModelRef{ProviderID: "antigravity", ModelID: session.Model, ThinkingLevel: session.Thought}
-		result.Current = &current
+	models := []protocol.PiModel{}
+	current := protocol.PiModelRef{ProviderID: "antigravity", ModelID: "gemini-4-hydrogen", ThinkingLevel: "high"}
+	r.mu.Lock()
+	if session := r.sessions[cmd.NativeID]; session != nil {
+		for _, model := range session.Models {
+			models = append(models, protocol.PiModel{
+				ProviderID: "antigravity", ProviderName: "Antigravity", ModelID: model.ModelID, Name: model.Name,
+			})
+		}
+		if session.Model != "" {
+			current.ModelID = session.Model
+		}
+		if session.Thought != "" {
+			current.ThinkingLevel = session.Thought
+		}
 	}
+	r.mu.Unlock()
+	if len(models) == 0 {
+		models = append(models, protocol.PiModel{ProviderID: "antigravity", ProviderName: "Antigravity", ModelID: current.ModelID, Name: "Gemini 4 Hydrogen"})
+	}
+	result := protocol.PiModelListResult{Models: models, Current: &current}
 	body, _ := json.Marshal(result)
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) applySessionOptionsLocked(session *agySession, result *acp.NewSessionResult) {
+	if result == nil {
+		return
+	}
+	if result.Models != nil {
+		session.Model = result.Models.CurrentModelID
+		session.Models = append([]acp.ModelInfo(nil), result.Models.AvailableModels...)
+	}
+	if result.Modes != nil {
+		session.Mode = result.Modes.CurrentModeID
+	}
+	for _, option := range result.ConfigOptions {
+		switch option.ID {
+		case "model":
+			session.Model = option.CurrentValue
+			models := make([]acp.ModelInfo, 0, len(option.Options))
+			for _, value := range option.Options {
+				models = append(models, acp.ModelInfo{ModelID: value.Value, Name: value.Name})
+			}
+			if len(models) > 0 {
+				session.Models = models
+			}
+		case "thought_level":
+			session.Thought = option.CurrentValue
+			thoughts := make([]string, 0, len(option.Options))
+			for _, value := range option.Options {
+				thoughts = append(thoughts, value.Value)
+			}
+			if len(thoughts) > 0 {
+				session.Thoughts = thoughts
+			}
+		}
+	}
 }
 
 func (r *AgyRuntime) modelSet(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {

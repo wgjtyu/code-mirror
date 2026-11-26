@@ -111,6 +111,7 @@ import { interactionBusyKeyMatches } from "./interactionIdentity";
 import { DeviceLifecycleModal } from "./DeviceLifecycleModal";
 import { CreateSessionModal } from "./CreateSessionModal";
 import type { SessionBackend } from "./sessionBackend";
+import { fetchCodingBackends } from "./api";
 import { useDeviceLifecycleActions } from "./useDeviceLifecycleActions";
 import { useSessionDeletion } from "./useSessionDeletion";
 import { SessionDeletionModal } from "./SessionDeletionModal";
@@ -273,6 +274,8 @@ export function App() {
   };
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [createSessionOpen, setCreateSessionOpen] = useState(false);
+  const [availableBackends, setAvailableBackends] = useState<string[] | null>(null);
+  const [backendsLoading, setBackendsLoading] = useState(false);
   const authForms = useAuthForms({
     auth,
     refreshCurrentUser,
@@ -1953,6 +1956,13 @@ export function App() {
 
   function openCreateSession() {
     setCreateSessionOpen(true);
+    setAvailableBackends(null);
+    if (!selectedDeviceId) return;
+    setBackendsLoading(true);
+    void fetchCodingBackends(selectedDeviceId)
+      .then((backends) => setAvailableBackends(backends))
+      .catch(() => setAvailableBackends(null))
+      .finally(() => setBackendsLoading(false));
   }
   async function submitCreateSession(backend: SessionBackend, title: string) {
     setCreateSessionOpen(false);
@@ -1991,6 +2001,8 @@ export function App() {
             opened={createSessionOpen}
             busy={busyAction === "createSession"}
             projectLabel={activeDirectory}
+            availableBackends={availableBackends}
+            availabilityLoading={backendsLoading}
             onClose={() => setCreateSessionOpen(false)}
             onCreate={submitCreateSession}
           />

@@ -14,6 +14,8 @@ type CreateSessionModalProps = {
   opened: boolean;
   busy?: boolean;
   projectLabel?: string;
+  availableBackends?: string[] | null;
+  availabilityLoading?: boolean;
   onClose: () => void;
   onCreate: (backend: SessionBackend, title: string) => void;
 };
@@ -23,11 +25,18 @@ export function CreateSessionModal({
   opened,
   busy = false,
   projectLabel = "",
+  availableBackends = null,
+  availabilityLoading = false,
   onClose,
   onCreate,
 }: CreateSessionModalProps) {
   const [backend, setBackend] = useState<SessionBackend>("pi");
   const [title, setTitle] = useState("");
+
+  const backendAvailable = (id: SessionBackend) =>
+    availableBackends === null || availableBackends.includes(id);
+  const piAvailable = backendAvailable("pi");
+  const agyAvailable = backendAvailable("agy");
 
   useEffect(() => {
     if (opened) {
@@ -57,16 +66,29 @@ export function CreateSessionModal({
           <Stack gap="xs" mt="xs">
             <Radio
               value="pi"
+              disabled={!piAvailable}
               label="Pi"
               description="Local Pi SDK runtime. Supports forks and model catalog."
             />
             <Radio
               value="agy"
+              disabled={!agyAvailable}
               label="Antigravity"
               description="Google Antigravity CLI. Uses your signed-in plan and quota."
             />
           </Stack>
         </Radio.Group>
+        {availabilityLoading && (
+          <Text size="xs" c="dimmed">
+            Checking available backends…
+          </Text>
+        )}
+        {availableBackends !== null && !agyAvailable && (
+          <Text size="xs" c="dimmed">
+            Antigravity is not available on this device. Install and sign in to
+            `agy` to enable it.
+          </Text>
+        )}
         <TextInput
           label="Title"
           placeholder="Optional"
