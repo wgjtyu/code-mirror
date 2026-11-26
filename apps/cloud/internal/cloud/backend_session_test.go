@@ -119,3 +119,15 @@ func TestDefaultSessionBackendIsPi(t *testing.T) {
 		t.Fatalf("legacy backend = %q", stored.Backend)
 	}
 }
+
+func TestDefaultSessionTitleUsesBackend(t *testing.T) {
+	if got := defaultSessionTitle(protocol.BackendPi); got != "Pi session" {
+		t.Fatalf("pi title = %q", got)
+	}
+	if got := defaultSessionTitle(protocol.BackendAgy); got != "Antigravity session" {
+		t.Fatalf("agy title = %q", got)
+	}
+	if got := toPublicSession(&piSessionRow{Backend: protocol.BackendAgy, Cwd: "/work/proj"}).Title; got != "Antigravity session" {
+		t.Fatalf("public agy title = %q", got)
+	}
+}

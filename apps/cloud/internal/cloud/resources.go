@@ -83,6 +83,7 @@ type sessionResource struct {
 	ID               string    `json:"id"`
 	DeviceID         string    `json:"deviceId"`
 	ProjectID        string    `json:"projectId,omitempty"`
+	Backend          string    `json:"backend,omitempty"`
 	OwnerUserID      string    `json:"ownerUserId"`
 	Directory        string    `json:"directory,omitempty"`
 	Title            string    `json:"title,omitempty"`
@@ -535,7 +536,7 @@ func (s *resourceStore) listOwnedSharedPiSessions(ownerUserID string) ([]session
 		return nil, nil
 	}
 	rows, err := s.db.Query(`
-SELECT ps.id, ps.device_id, COALESCE(ps.project_id, ''), ps.owner_user_id, COALESCE(ps.cwd, ''), COALESCE(ps.title, ''), '' AS updated_at, 0 AS last_activity_time, ps.seen_at, NULL AS parent_id
+SELECT ps.id, ps.device_id, COALESCE(ps.project_id, ''), COALESCE(ps.backend, 'pi'), ps.owner_user_id, COALESCE(ps.cwd, ''), COALESCE(ps.title, ''), '' AS updated_at, 0 AS last_activity_time, ps.seen_at, NULL AS parent_id
 FROM pi_sessions ps
 WHERE ps.owner_user_id = ?
   AND EXISTS (SELECT 1 FROM resource_grants g WHERE g.resource_type = ? AND g.resource_id = ps.id)
@@ -549,7 +550,7 @@ ORDER BY ps.seen_at DESC, ps.title, ps.id`, ownerUserID, resourceTypeSession)
 		var session sessionResource
 		var seenAtText string
 		var parentID sql.NullString
-		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText, &parentID); err != nil {
+		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.Backend, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText, &parentID); err != nil {
 			return nil, err
 		}
 		session.AccessRole = "owner"

@@ -1013,7 +1013,7 @@ func (s *Server) handleListMyShares(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range sessions {
 		if strings.TrimSpace(sessions[i].Title) == "" {
-			sessions[i].Title = "Pi session"
+			sessions[i].Title = defaultSessionTitle(sessions[i].Backend)
 		}
 		sessions[i].Directory = ""
 	}

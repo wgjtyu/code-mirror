@@ -1863,7 +1863,7 @@ func (s *Server) piSessionFromSidecar(deviceID string, authCtx piAuthContext, sc
 	}
 	title := sc.Title
 	if title == "" {
-		title = "Pi session"
+		title = defaultSessionTitle(authCtx.backend)
 	}
 	now := time.Now().UTC()
 	createdAt, createdAtErr := time.Parse(time.RFC3339Nano, sc.CreatedAt)
@@ -2077,6 +2077,14 @@ func (s *Server) piProjectCatalogAccessRole(user User, project projectResource) 
 	return ""
 }
 
+// defaultSessionTitle 为没有标题的会话提供后端相关的占位名。
+func defaultSessionTitle(backend string) string {
+	if protocol.NormalizeBackend(backend) == protocol.BackendAgy {
+		return "Antigravity session"
+	}
+	return "Pi session"
+}
+
 func toPublicSession(meta *piSessionRow) publicPiSession {
 	title := strings.TrimSpace(meta.Title)
 	normalizedCWD := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(meta.Cwd), `\`, "/"), "/")
@@ -2089,7 +2097,7 @@ func toPublicSession(meta *piSessionRow) publicPiSession {
 		(normalizedCWD != "" && strings.Contains(lowerTitle, strings.ToLower(normalizedCWD))) ||
 		(cwdBase != "" && strings.EqualFold(title, cwdBase)) ||
 		(flattenedCWD != "" && collapseUnderscores(lowerTitle) == collapseUnderscores(strings.ToLower(flattenedCWD))) {
-		title = "Pi session"
+		title = defaultSessionTitle(meta.Backend)
 	}
 	return publicPiSession{
 		ID:           meta.ID,

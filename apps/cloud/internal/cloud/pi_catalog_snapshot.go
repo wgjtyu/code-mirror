@@ -263,7 +263,7 @@ WHERE device_id = ? AND backend = ? AND cwd = ? AND native_id = ?`,
 		}
 		insertTitle := title
 		if insertTitle == "" {
-			insertTitle = "Pi session"
+			insertTitle = defaultSessionTitle(ref.Backend)
 		}
 		_ = s.upsertPiSession(&piSessionRow{
 			ID:                     ref.SessionID,
@@ -346,7 +346,7 @@ FROM pi_sessions WHERE device_id = ? AND project_id = ?`, deviceID, project.ID)
 			title = strings.TrimSpace(fallback.title)
 		}
 		if title == "" {
-			title = "Pi session"
+			title = defaultSessionTitle(ref.Backend)
 		}
 		modifiedText := ref.ModifiedAt
 		if modifiedText == "" {
