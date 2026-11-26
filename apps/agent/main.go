@@ -132,13 +132,16 @@ func (a *DesktopApp) Status() map[string]any {
 
 func (a *DesktopApp) statusLocked() map[string]any {
 	piStatus := agent.PiRuntimeStatus{State: agent.PiStateStopped, Configured: true}
+	agyStatus := agent.AgyStatus{State: agent.AgyStateStopped}
 	piReady := false
 	if a.router != nil {
 		// Use the snapshot API instead of the raw pointer getter so we never
 		// expose the runtime and never touch it after Stop has detached it.
 		piStatus = a.router.PiStatus()
 		piReady = piStatus.State == agent.PiStateReady
+		agyStatus = a.router.AgyStatus()
 	}
+	agyReady := agyStatus.State == agent.AgyStateReady
 
 	connectionStatus := a.status
 	if a.config.CloudURL == "" || a.config.DeviceID == "" || a.config.DeviceToken == "" {
@@ -154,6 +157,8 @@ func (a *DesktopApp) statusLocked() map[string]any {
 		"connectionStatus": connectionStatus,
 		"runtimeAvailable": piReady,
 		"piRuntime":        piStatus,
+		"agyAvailable":     agyReady,
+		"agyStatus":        agyStatus,
 	}
 }
 

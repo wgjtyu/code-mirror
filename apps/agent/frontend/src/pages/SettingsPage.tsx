@@ -1,7 +1,7 @@
 import type { Dispatch, FormEvent, SetStateAction } from "react";
 import { Link, useNavigate } from "react-router";
 import { ConnectionCard } from "../components/ConnectionCard";
-import type { AgentConfig, ConnectionStatus, MessageState, PiReviewerModelOption, UpdateProgress } from "../types";
+import type { AgentConfig, AgyStatus, ConnectionStatus, MessageState, PiReviewerModelOption, UpdateProgress } from "../types";
 
 export type SettingsPageProps = {
   cloudHost: string;
@@ -10,6 +10,7 @@ export type SettingsPageProps = {
   connectionReady: boolean;
   connectionStatus: ConnectionStatus;
   runtimeAvailable: boolean;
+  agyStatus?: AgyStatus;
   message: MessageState | null;
   reloading: boolean;
   reload: () => Promise<void>;
@@ -30,7 +31,7 @@ export type SettingsPageProps = {
 };
 
 export function SettingsPage(props: SettingsPageProps) {
-  const { config, configured, connectionReady, connectionStatus, runtimeAvailable, cloudHost, message, reloading, reload, save, saving, setConfig, setWorkspaceRoots, version, workspaceRoots, updating, updateProgress, checkForUpdate, reviewerModels, reviewerModelsLoading, reviewerModelsError, piReviewerCatalogAvailable, reloadReviewerModels } = props;
+  const { config, configured, connectionReady, connectionStatus, runtimeAvailable, agyStatus, cloudHost, message, reloading, reload, save, saving, setConfig, setWorkspaceRoots, version, workspaceRoots, updating, updateProgress, checkForUpdate, reviewerModels, reviewerModelsLoading, reviewerModelsError, piReviewerCatalogAvailable, reloadReviewerModels } = props;
   const navigate = useNavigate();
   const providers = reviewerModels.filter((model, index) => reviewerModels.findIndex((candidate) => candidate.providerId === model.providerId) === index);
   const providerModels = reviewerModels.filter((model) => model.providerId === config.piApprovalReviewerProviderId);
@@ -104,6 +105,34 @@ export function SettingsPage(props: SettingsPageProps) {
             <span>Workspace Roots</span>
             <textarea value={workspaceRoots} onChange={(event) => setWorkspaceRoots(event.target.value)} placeholder="/Users/you/project" rows={5} />
           </label>
+        </section>
+
+        <section className="form-section">
+          <div className="section-copy">
+            <h3>Antigravity</h3>
+            <p>Optional Google Antigravity CLI backend. Install <code>agy</code> and sign in once with <code>agy acp --login</code>. Sessions choose this backend when they are created; the choice cannot be changed later.</p>
+            <p>
+              Status: {agyStatus ? `${agyStatus.state}${agyStatus.version ? ` · v${agyStatus.version}` : ""}${agyStatus.tier ? ` · ${agyStatus.tier}` : ""}${agyStatus.error ? ` · ${agyStatus.error}` : ""}` : "unknown"}
+            </p>
+          </div>
+          <div className="field-grid">
+            <label className="field wide">
+              <span>agy binary path</span>
+              <input
+                value={config.agyBinaryPath || ""}
+                onChange={(event) => setConfig({ ...config, agyBinaryPath: event.target.value })}
+                placeholder="agy (from PATH)"
+              />
+            </label>
+            <label className="toggle-card">
+              <input
+                type="checkbox"
+                checked={Boolean(config.agySandbox)}
+                onChange={(event) => setConfig({ ...config, agySandbox: event.target.checked })}
+              />
+              <span>Run agy with --sandbox</span>
+            </label>
+          </div>
         </section>
 
         {(

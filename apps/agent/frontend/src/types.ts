@@ -12,7 +12,17 @@ export type AgentConfig = {
    piApprovalReviewerTimeoutSeconds: number;
    piApprovalReviewerMaxConcurrent: number;
    piApprovalReviewerMaxQueued: number;
+   agyBinaryPath?: string;
+   agySandbox?: boolean;
  };
+
+export type AgyStatus = {
+  state: string;
+  version?: string;
+  configured?: boolean;
+  tier?: string;
+  error?: string;
+};
 
 export type PiReviewerModelOption = {
   providerId: string;
@@ -69,6 +79,7 @@ export type AgentStatus = {
    connectionStatus?: ConnectionStatus;
    runtimeAvailable?: boolean;
    piRuntime?: PiRuntimeStatus;
+   agyStatus?: AgyStatus;
  };
 
 export type MessageState = {

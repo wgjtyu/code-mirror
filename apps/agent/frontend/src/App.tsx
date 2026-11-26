@@ -45,6 +45,7 @@ export function App() {
   }), []);
 
   const piRuntime = status.piRuntime as PiRuntimeStatus | undefined;
+  const agyStatus = status.agyStatus;
   const piReviewerCatalogAvailable = Boolean(
     piRuntime?.state === "ready"
       && piRuntime.capabilities?.modelCatalog
@@ -213,6 +214,7 @@ export function App() {
     reload,
     version,
     workspaceRoots,
+    agyStatus,
     updating,
     updateProgress,
     checkForUpdate,
