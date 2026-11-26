@@ -162,7 +162,7 @@ func (rt *BackendRouter) Handle(ctx context.Context, request protocol.Envelope) 
 		if backend != "" && backend != protocol.BackendPi {
 			return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "unsupported backend"}, nil
 		}
-		if operation == protocol.PiOpSessionList {
+		if operation == protocol.PiOpSessionList && backend == "" {
 			return rt.handleSessionListMerged(ctx, request, pi)
 		}
 		if pi == nil {
@@ -314,8 +314,12 @@ func (rt *BackendRouter) aggregateBackendCapabilities(request protocol.Envelope)
 		}
 	}
 	if rt.agy != nil {
-		resp.Backends = append(resp.Backends, protocol.BackendAgy)
 		capabilities := rt.agy.Capabilities()
+		// 只有就绪的后端才进入可创建列表；未安装或未登录的原因保留在
+		// capabilities 里供桌面端展示（ADR-0164）。
+		if capabilities.Chat {
+			resp.Backends = append(resp.Backends, protocol.BackendAgy)
+		}
 		resp.Agy = &capabilities
 	}
 	body, err := json.Marshal(resp)
