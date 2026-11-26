@@ -353,6 +353,28 @@ func TestAgyRuntimeEmitsSessionIndex(t *testing.T) {
 	}
 }
 
+func TestAgyRuntimeHistoryLoadsSession(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubAgyClient{nextID: "sess-3", loadReplay: true, sessions: []acp.SessionSummary{{SessionID: "sess-3", Cwd: project, Title: "Replayed"}}}
+	runtime := newTestAgyRuntime(t, stub, root)
+
+	history, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.history","cwd":"`+project+`","nativeId":"sess-3","backend":"agy"}`))
+	if !history.OK {
+		t.Fatalf("history failed: %+v", history)
+	}
+	var snapshot protocol.PiChatHistoryResult
+	if err := json.Unmarshal(history.Body, &snapshot); err != nil {
+		t.Fatalf("decode history: %v", err)
+	}
+	if len(snapshot.Messages) != 1 || snapshot.Messages[0].Text != "replayed" {
+		t.Fatalf("history = %+v", snapshot.Messages)
+	}
+}
+
 func TestAgyRuntimeStatus(t *testing.T) {
 	stub := &stubAgyClient{nextID: "sess-1"}
 	runtime := newTestAgyRuntime(t, stub, t.TempDir())

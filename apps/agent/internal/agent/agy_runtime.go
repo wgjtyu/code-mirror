@@ -154,6 +154,7 @@ type AgyRuntime struct {
 	nextMsg     uint64
 	indexEpoch  string
 	indexSeq    uint64
+	doneCh      chan struct{}
 	stopped     bool
 }
 
@@ -184,6 +185,7 @@ func NewAgyRuntime(config Config, logger *zap.Logger) *AgyRuntime {
 		workspace:   roots,
 		workspaceOK: ok,
 		state:       AgyStateStopped,
+		doneCh:      make(chan struct{}),
 		sessions:    map[string]*agySession{},
 		approvals:   map[string]*agyPendingApproval{},
 		cancelTurns: map[string]context.CancelFunc{},
@@ -262,6 +264,7 @@ func (r *AgyRuntime) Start(ctx context.Context) error {
 	r.lastErr = nil
 	r.mu.Unlock()
 	client.OnExit(r.handleExit)
+	go r.refreshLoop()
 	r.logger.Info("agy backend ready", zap.String("version", info.AgentInfo.Version), zap.Int("pid", client.PID()))
 	return nil
 }
@@ -333,6 +336,7 @@ func (r *AgyRuntime) Stop() {
 		return
 	}
 	r.stopped = true
+	close(r.doneCh)
 	client := r.client
 	r.client = nil
 	r.state = AgyStateStopped
@@ -448,7 +452,7 @@ func (r *AgyRuntime) Handle(ctx context.Context, request protocol.Envelope) (pro
 	case protocol.PiOpSessionDelete:
 		return r.deleteSession(ctx, request.ID, cmd)
 	case protocol.PiOpChatHistory:
-		return r.chatHistory(request.ID, cmd)
+		return r.chatHistory(ctx, request.ID, cmd)
 	case protocol.PiOpChatPrompt:
 		return r.chatPrompt(ctx, request.ID, cmd)
 	case protocol.PiOpChatCancel:
@@ -631,9 +635,10 @@ func (r *AgyRuntime) deleteSession(ctx context.Context, id string, cmd protocol.
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
 
-func (r *AgyRuntime) chatHistory(id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
-	session := r.session(cmd.NativeID)
-	if session == nil {
+func (r *AgyRuntime) chatHistory(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	// Agent 重启后内存里没有会话；读取历史前先向 agent 恢复一次（ADR-0163）。
+	session, err := r.ensureSession(cmd.NativeID, cmd.Cwd)
+	if err != nil {
 		return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusNotFound, OK: false, Error: "session not found"}, nil
 	}
 	r.mu.Lock()
@@ -751,6 +756,60 @@ func (r *AgyRuntime) chatCompact(ctx context.Context, id string, cmd protocol.Pi
 	go r.runTurn(client, cmd.NativeID, "/compact", turnCtx, cancel)
 	body, _ := json.Marshal(protocol.PiChatCompactResult{Compacted: true})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+// refreshLoop 定期刷新 Antigravity 的会话目录，让终端里新建的会话也能进入
+// Cloud 目录。只有存在事件订阅时才扫描，避免空闲时的额外请求。
+func (r *AgyRuntime) refreshLoop() {
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.doneCh:
+			return
+		case <-ticker.C:
+		}
+		r.mu.Lock()
+		client := r.client
+		hasSubscribers := len(r.subscribers) > 0
+		r.mu.Unlock()
+		if client == nil || !hasSubscribers {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		listed, err := client.ListSessions(ctx)
+		cancel()
+		if err != nil {
+			continue
+		}
+		if r.mergeListedSessions(listed) {
+			r.emitSessionIndex()
+		}
+	}
+}
+
+// mergeListedSessions 把 agent 列出的会话并入本地状态，返回索引是否变化。
+func (r *AgyRuntime) mergeListedSessions(listed []acp.SessionSummary) bool {
+	changed := false
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, summary := range listed {
+		session := r.sessions[summary.SessionID]
+		if session == nil {
+			session = r.newSessionLocked(summary.SessionID, summary.Cwd)
+			changed = true
+		}
+		if summary.Title != "" && summary.Title != session.Title {
+			session.Title = summary.Title
+			changed = true
+		}
+		if summary.UpdatedAt != "" {
+			if parsed, err := time.Parse(time.RFC3339Nano, summary.UpdatedAt); err == nil {
+				session.ModifiedAt = parsed.UTC().Format(time.RFC3339Nano)
+			}
+		}
+	}
+	return changed
 }
 
 func (r *AgyRuntime) modelList(id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
