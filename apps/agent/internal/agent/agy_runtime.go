@@ -816,8 +816,14 @@ func (r *AgyRuntime) applySessionOptionsLocked(session *agySession, result *acp.
 
 func (r *AgyRuntime) modelSet(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
 	modelID := cmd.ModelID
-	if cmd.ThinkingLevel != "" {
-		modelID = cmd.ModelID + "-" + cmd.ThinkingLevel
+	// Antigravity 没有 off / minimal 档位；把它们收敛到 low，避免生成
+	// 不存在的模型变体（ADR-0165）。
+	level := cmd.ThinkingLevel
+	if level == "off" || level == "minimal" {
+		level = "low"
+	}
+	if level != "" {
+		modelID = cmd.ModelID + "-" + level
 	}
 	client, clientErr := r.currentClient()
 	if clientErr != nil {

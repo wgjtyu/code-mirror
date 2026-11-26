@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"code-mirror/packages/protocol"
 )
 
 const (
@@ -922,6 +924,14 @@ func projectMetadataIDWithSecret(deviceID string, directory string, secret strin
 	return "projmeta_" + hex.EncodeToString(sum[:16])
 }
 
+func tombstoneBackend(value string) string {
+	backend := protocol.NormalizeBackend(value)
+	if err := protocol.ValidateBackendID(backend); err != nil {
+		return protocol.BackendPi
+	}
+	return backend
+}
+
 func cleanDirectory(value string) string {
 	return strings.TrimSpace(value)
 }
@@ -1421,6 +1431,21 @@ ON CONFLICT(user_id, device_id, project_id) DO UPDATE SET revision = revision + 
 	//    an authorized caller is idempotent and unauthorized callers see an
 	//    indistinguishable 404. Tombstones are PERMANENT — no expires_at
 	//    column.
+	// 删除前记录每个会话的后端，墓碑必须保留归属（ADR-0163）。
+	sessionBackends := make(map[string]string, len(sessionIDs))
+	if rows, err := tx.QueryContext(ctx, `SELECT id, COALESCE(backend, 'pi') FROM pi_sessions WHERE device_id = ? AND id IN (`+placeholders+`)`, append([]any{deviceID}, args...)...); err != nil {
+		return result, err
+	} else {
+		for rows.Next() {
+			var id, backend string
+			if scanErr := rows.Scan(&id, &backend); scanErr == nil {
+				sessionBackends[id] = backend
+			}
+		}
+		if closeErr := rows.Close(); closeErr != nil {
+			return result, closeErr
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM pi_sessions WHERE device_id = ? AND id IN (`+placeholders+`)`, append([]any{deviceID}, args...)...); err != nil {
 		return result, err
 	}
@@ -1443,16 +1468,17 @@ ON CONFLICT(user_id, device_id, project_id) DO UPDATE SET revision = revision + 
 	confirmed := strings.Join(sessionIDs, ",")
 	for _, id := range sessionIDs {
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO session_deletion_tombstones (session_id, device_id, project_id, session_owner_user_id, device_owner_user_id, deleted_by_user_id, deleted_at, confirmed_session_ids)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO session_deletion_tombstones (session_id, device_id, backend, project_id, session_owner_user_id, device_owner_user_id, deleted_by_user_id, deleted_at, confirmed_session_ids)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(session_id) DO UPDATE SET
   device_id = excluded.device_id,
+  backend = excluded.backend,
   project_id = excluded.project_id,
   session_owner_user_id = excluded.session_owner_user_id,
   device_owner_user_id = excluded.device_owner_user_id,
   deleted_by_user_id = excluded.deleted_by_user_id,
   confirmed_session_ids = excluded.confirmed_session_ids`,
-			id, deviceID, projectID, nullString(sessionOwnerID), nullString(deviceOwnerID), nullString(deletedBy), nowText, confirmed); err != nil {
+			id, deviceID, tombstoneBackend(sessionBackends[id]), projectID, nullString(sessionOwnerID), nullString(deviceOwnerID), nullString(deletedBy), nowText, confirmed); err != nil {
 			return result, err
 		}
 	}
