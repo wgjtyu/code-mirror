@@ -148,6 +148,7 @@ type AgyRuntime struct {
 	tier        string
 	sessions    map[string]*agySession
 	approvals   map[string]*agyPendingApproval
+	loadLocks   map[string]*sync.Mutex
 	cancelTurns map[string]context.CancelFunc
 	subscribers map[string]*agySubscriber
 	nextSub     uint64
@@ -188,6 +189,7 @@ func NewAgyRuntime(config Config, logger *zap.Logger) *AgyRuntime {
 		doneCh:      make(chan struct{}),
 		sessions:    map[string]*agySession{},
 		approvals:   map[string]*agyPendingApproval{},
+		loadLocks:   map[string]*sync.Mutex{},
 		cancelTurns: map[string]context.CancelFunc{},
 		subscribers: map[string]*agySubscriber{},
 	}
@@ -460,7 +462,7 @@ func (r *AgyRuntime) Handle(ctx context.Context, request protocol.Envelope) (pro
 	case protocol.PiOpChatCompact:
 		return r.chatCompact(ctx, request.ID, cmd)
 	case protocol.PiOpModelList:
-		return r.modelList(request.ID, cmd)
+		return r.modelList(ctx, request.ID, cmd)
 	case protocol.PiOpModelSet:
 		return r.modelSet(ctx, request.ID, cmd)
 	case protocol.PiOpApprovalList:
@@ -498,6 +500,12 @@ func (r *AgyRuntime) session(id string) *agySession {
 }
 
 func (r *AgyRuntime) ensureSession(id, cwd string) (*agySession, error) {
+	// 同一会话的 history 与 model.list 可能并发到达，load 必须串行化，否则
+	// 会重复回放消息。
+	loadMu := r.loadLock(id)
+	loadMu.Lock()
+	defer loadMu.Unlock()
+
 	r.mu.Lock()
 	session := r.sessions[id]
 	loaded := session != nil && session.Loaded
@@ -523,6 +531,17 @@ func (r *AgyRuntime) ensureSession(id, cwd string) (*agySession, error) {
 	r.applySessionOptionsLocked(session, options)
 	r.mu.Unlock()
 	return session, nil
+}
+
+func (r *AgyRuntime) loadLock(id string) *sync.Mutex {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	lock := r.loadLocks[id]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		r.loadLocks[id] = lock
+	}
+	return lock
 }
 
 func (r *AgyRuntime) newSessionLocked(id, cwd string) *agySession {
@@ -629,6 +648,7 @@ func (r *AgyRuntime) deleteSession(ctx context.Context, id string, cmd protocol.
 	}
 	r.mu.Lock()
 	delete(r.sessions, cmd.NativeID)
+	delete(r.loadLocks, cmd.NativeID)
 	r.mu.Unlock()
 	r.emitSessionIndex()
 	body, _ := json.Marshal(protocol.PiSessionCloseResult{Ok: true, SessionID: cmd.NativeID})
@@ -812,7 +832,11 @@ func (r *AgyRuntime) mergeListedSessions(listed []acp.SessionSummary) bool {
 	return changed
 }
 
-func (r *AgyRuntime) modelList(id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+func (r *AgyRuntime) modelList(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	// 模型选择器可能早于历史请求到达；先加载会话才能拿到完整模型目录。
+	if session := r.session(cmd.NativeID); session == nil || !session.Loaded {
+		_, _ = r.ensureSession(cmd.NativeID, cmd.Cwd)
+	}
 	models := []protocol.PiModel{}
 	current := protocol.PiModelRef{ProviderID: "antigravity", ModelID: "gemini-4-hydrogen", ThinkingLevel: "high"}
 	r.mu.Lock()

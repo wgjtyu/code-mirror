@@ -168,6 +168,27 @@ func ValidateConfig(config Config) error {
 			return fmt.Errorf("invalid Pi approval reviewer model: %w", err)
 		}
 	}
+	if err := validateAgyBinaryPath(config.AgyBinaryPath); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateAgyBinaryPath 接受裸命令名或绝对路径，拒绝控制字符与相对目录。
+func validateAgyBinaryPath(value string) error {
+	if value == "" {
+		return nil
+	}
+	if len(value) > 4096 || strings.ContainsRune(value, '\x00') || strings.ContainsAny(value, "\r\n\t") {
+		return fmt.Errorf("invalid agyBinaryPath")
+	}
+	path := strings.TrimSpace(value)
+	if path != value || path == "" {
+		return fmt.Errorf("invalid agyBinaryPath")
+	}
+	if strings.ContainsAny(path, `/\\`) && !filepath.IsAbs(path) {
+		return fmt.Errorf("agyBinaryPath must be absolute or a bare command name")
+	}
 	return nil
 }
 

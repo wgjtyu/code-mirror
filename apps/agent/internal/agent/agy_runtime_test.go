@@ -22,6 +22,7 @@ type stubAgyClient struct {
 	sessions   []acp.SessionSummary
 	nextID     string
 	loadReplay bool
+	loadCount  int
 	promptFn   func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error)
 	closed     bool
 }
@@ -48,10 +49,13 @@ func (s *stubAgyClient) NewSession(ctx context.Context, cwd string, _ []string, 
 	}, nil
 }
 func (s *stubAgyClient) LoadSession(ctx context.Context, sessionID, cwd string) (*acp.NewSessionResult, error) {
-	if s.loadReplay {
-		s.mu.Lock()
-		onNotify := s.onNotify
-		s.mu.Unlock()
+	s.mu.Lock()
+	s.loadCount++
+	replay := s.loadReplay
+	onNotify := s.onNotify
+	s.mu.Unlock()
+	time.Sleep(100 * time.Millisecond)
+	if replay && onNotify != nil {
 		onNotify("session/update", json.RawMessage(`{"sessionId":"`+sessionID+`","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"replayed"}}}`))
 	}
 	return &acp.NewSessionResult{
@@ -372,6 +376,35 @@ func TestAgyRuntimeHistoryLoadsSession(t *testing.T) {
 	}
 	if len(snapshot.Messages) != 1 || snapshot.Messages[0].Text != "replayed" {
 		t.Fatalf("history = %+v", snapshot.Messages)
+	}
+}
+
+func TestAgyRuntimeLoadsSessionOnce(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubAgyClient{nextID: "sess-4", sessions: []acp.SessionSummary{{SessionID: "sess-4", Cwd: project, Title: "Concurrent"}}}
+	runtime := newTestAgyRuntime(t, stub, root)
+
+	var wg sync.WaitGroup
+	for _, body := range []string{
+		`{"operation":"session.get","cwd":"` + project + `","nativeId":"sess-4","backend":"agy"}`,
+		`{"operation":"model.list","cwd":"` + project + `","nativeId":"sess-4","backend":"agy"}`,
+	} {
+		wg.Add(1)
+		go func(payload string) {
+			defer wg.Done()
+			_, _ = runtime.Handle(context.Background(), agyEnvelope(t, payload))
+		}(body)
+	}
+	wg.Wait()
+	stub.mu.Lock()
+	count := stub.loadCount
+	stub.mu.Unlock()
+	if count != 1 {
+		t.Fatalf("load calls = %d, want 1", count)
 	}
 }
 

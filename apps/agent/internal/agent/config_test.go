@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -77,6 +78,11 @@ func TestValidateConfig(t *testing.T) {
 	if err := ValidateConfig(validReviewer); err != nil {
 		t.Fatalf("valid Pi reviewer rejected: %v", err)
 	}
+	for _, validAgy := range []string{"", "agy", "/opt/homebrew/bin/agy"} {
+		if err := ValidateConfig(Config{AgyBinaryPath: validAgy}); err != nil {
+			t.Fatalf("valid agyBinaryPath %q rejected: %v", validAgy, err)
+		}
+	}
 	for _, invalid := range []Config{
 		{PiApprovalReviewerEnabled: true},
 		{PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "bad provider", PiApprovalReviewerModelID: "model"},
@@ -86,6 +92,9 @@ func TestValidateConfig(t *testing.T) {
 		{PiApprovalReviewerMaxConcurrent: MaxPiApprovalReviewerMaxConcurrent + 1},
 		{PiApprovalReviewerMaxQueued: -1},
 		{PiApprovalReviewerMaxQueued: MaxPiApprovalReviewerMaxQueued + 1},
+		{AgyBinaryPath: "relative/bin/agy"},
+		{AgyBinaryPath: "agy\n"},
+		{AgyBinaryPath: strings.Repeat("a", 4097)},
 	} {
 		if err := ValidateConfig(invalid); err == nil {
 			t.Fatalf("invalid Pi reviewer accepted: %+v", invalid)
