@@ -9,7 +9,11 @@ import {
 import { ResourceAccessRole, Session } from "./api";
 import { canDeleteSession, canOperate, canShare } from "./accessRoles";
 import { SessionStatusBadge } from "./SessionStatusBadge";
-import { sessionBackendColor, sessionBackendLabel } from "./sessionBackend";
+import {
+  normalizeSessionBackend,
+  sessionBackendColor,
+  sessionBackendLabel,
+} from "./sessionBackend";
 import { SessionCardStatus } from "./sessionCardStatus";
 import {
   SessionActivity,
@@ -56,7 +60,9 @@ export function SessionCard({
 }: SessionCardProps) {
   const showShareAction =
     !archived && Boolean(onShareSession) && canShare(accessRole);
+  // Antigravity 自动生成标题，不提供重命名或重新生成入口（ADR-0163）。
   const showRegenerateAction =
+    normalizeSessionBackend(session.backend) === "pi" &&
     !archived &&
     Boolean(onRegenerateSessionTitle) &&
     canOperate(accessRole) &&

@@ -439,7 +439,15 @@ func (r *AgyRuntime) Handle(ctx context.Context, request protocol.Envelope) (pro
 		return r.approvalRespond(request.ID, cmd)
 	case protocol.PiOpApprovalClear:
 		return r.approvalClear(request.ID, cmd)
-	case protocol.PiOpSessionFork, protocol.PiOpSessionClone, protocol.PiOpSessionNameRegenerate, protocol.PiOpApprovalHistory:
+	case protocol.PiOpSessionNameRegenerate:
+		// Antigravity 自动生成标题；接口保留为返回当前快照，避免旧客户端报错。
+		return r.getSession(ctx, request.ID, cmd)
+	case protocol.PiOpApprovalHistory:
+		// Antigravity 不提供历史审计；返回空页而不是错误，收件箱继续可用（ADR-0165）。
+		history := protocol.PiApprovalHistoryResult{Items: []protocol.PiApprovalHistoryItem{}, Offset: cmd.Offset, Total: cmd.Offset}
+		body, _ := json.Marshal(history)
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+	case protocol.PiOpSessionFork, protocol.PiOpSessionClone:
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "agy backend does not support this operation"}, nil
 	default:
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "unknown operation"}, nil
@@ -462,12 +470,13 @@ func (r *AgyRuntime) session(id string) *agySession {
 func (r *AgyRuntime) ensureSession(id, cwd string) (*agySession, error) {
 	r.mu.Lock()
 	session := r.sessions[id]
+	loaded := session != nil && session.Loaded
 	r.mu.Unlock()
-	if session != nil {
+	if loaded {
 		return session, nil
 	}
 	// 从 agent 的会话目录恢复；回放通知会填充消息。
-	loaded, err := r.client.LoadSession(context.Background(), id, cwd)
+	options, err := r.client.LoadSession(context.Background(), id, cwd)
 	if err != nil {
 		return nil, err
 	}
@@ -476,13 +485,14 @@ func (r *AgyRuntime) ensureSession(id, cwd string) (*agySession, error) {
 	if session == nil {
 		session = r.newSessionLocked(id, cwd)
 	}
-	r.applySessionOptionsLocked(session, loaded)
+	session.Loaded = true
+	r.applySessionOptionsLocked(session, options)
 	r.mu.Unlock()
 	return session, nil
 }
 
 func (r *AgyRuntime) newSessionLocked(id, cwd string) *agySession {
-	session := &agySession{ID: id, Cwd: cwd, Loaded: true, Epoch: newAgyEpoch(), Tools: map[string]agyToolState{}}
+	session := &agySession{ID: id, Cwd: cwd, Epoch: newAgyEpoch(), Tools: map[string]agyToolState{}}
 	r.sessions[id] = session
 	return session
 }

@@ -34,6 +34,8 @@ func (r *AgyRuntime) handleNotification(method string, params json.RawMessage) {
 	if session == nil {
 		session = r.newSessionLocked(notification.SessionID, "")
 	}
+	// 收到实时更新说明会话已经在运行；后续读取不应再次 load。
+	session.Loaded = true
 	changed := r.applyUpdateLocked(session, notification.Update)
 	if !changed {
 		r.mu.Unlock()

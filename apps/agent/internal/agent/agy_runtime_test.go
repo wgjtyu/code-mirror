@@ -15,14 +15,15 @@ import (
 )
 
 type stubAgyClient struct {
-	mu        sync.Mutex
-	onRequest acp.RequestHandler
-	onNotify  acp.NotificationHandler
-	onExit    func(error)
-	sessions  []acp.SessionSummary
-	nextID    string
-	promptFn  func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error)
-	closed    bool
+	mu         sync.Mutex
+	onRequest  acp.RequestHandler
+	onNotify   acp.NotificationHandler
+	onExit     func(error)
+	sessions   []acp.SessionSummary
+	nextID     string
+	loadReplay bool
+	promptFn   func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error)
+	closed     bool
 }
 
 func (s *stubAgyClient) Initialize(ctx context.Context) (*acp.InitializeResult, error) {
@@ -47,7 +48,16 @@ func (s *stubAgyClient) NewSession(ctx context.Context, cwd string, _ []string, 
 	}, nil
 }
 func (s *stubAgyClient) LoadSession(ctx context.Context, sessionID, cwd string) (*acp.NewSessionResult, error) {
-	return &acp.NewSessionResult{SessionID: sessionID}, nil
+	if s.loadReplay {
+		s.mu.Lock()
+		onNotify := s.onNotify
+		s.mu.Unlock()
+		onNotify("session/update", json.RawMessage(`{"sessionId":"`+sessionID+`","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"replayed"}}}`))
+	}
+	return &acp.NewSessionResult{
+		SessionID: sessionID,
+		Models:    &acp.SessionModelState{CurrentModelID: "gemini-4-hydrogen", AvailableModels: []acp.ModelInfo{{ModelID: "gemini-4-hydrogen", Name: "Gemini 4 Hydrogen"}}},
+	}, nil
 }
 func (s *stubAgyClient) ListSessions(ctx context.Context) ([]acp.SessionSummary, error) {
 	s.mu.Lock()
@@ -266,6 +276,29 @@ func TestAgyRuntimeRejectsWrongBackendAndOutsideRoots(t *testing.T) {
 	outside, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.list","cwd":"/etc","backend":"agy"}`))
 	if outside.Status != http.StatusBadRequest {
 		t.Fatalf("outside roots status = %d", outside.Status)
+	}
+}
+
+func TestAgyRuntimeGetLoadsSession(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubAgyClient{nextID: "sess-2", loadReplay: true, sessions: []acp.SessionSummary{{SessionID: "sess-2", Cwd: project, Title: "Replayed"}}}
+	runtime := newTestAgyRuntime(t, stub, root)
+
+	response, err := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.get","cwd":"`+project+`","nativeId":"sess-2","backend":"agy"}`))
+	if err != nil || !response.OK {
+		t.Fatalf("get: err=%v response=%+v", err, response)
+	}
+	history, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.history","cwd":"`+project+`","nativeId":"sess-2","backend":"agy"}`))
+	var snapshot protocol.PiChatHistoryResult
+	if err := json.Unmarshal(history.Body, &snapshot); err != nil {
+		t.Fatalf("decode history: %v", err)
+	}
+	if len(snapshot.Messages) != 1 || snapshot.Messages[0].Text != "replayed" {
+		t.Fatalf("history = %+v", snapshot.Messages)
 	}
 }
 

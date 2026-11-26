@@ -14,6 +14,7 @@ import {
   ResourceAccessRole,
   Session,
 } from "./api";
+import { normalizeSessionBackend } from "./sessionBackend";
 import { ConsoleLayoutProps } from "./ConsoleLayout";
 import { messageGroupSegments } from "./messageRendering";
 import {
@@ -295,7 +296,9 @@ export function buildConsoleLayoutProps({
     sessionProject?.title?.trim() ||
     (sessionDirectory ? projectDirectoryName(sessionDirectory) : "Project");
   // fork/clone 会在项目下创建新会话。只读、忙或正在执行其他动作时不展示入口。
+  // Antigravity 不支持 fork / clone；入口在会话层隐藏（ADR-0163）。
   const branchActionAllowed =
+    normalizeSessionBackend(selectedSession?.backend) === "pi" &&
     !selectedSessionViewOnly &&
     (busyAction === null || busyAction === "forkSession" || busyAction === "cloneSession") &&
     (sessionStatus === "idle" || sessionStatus === "unknown");
