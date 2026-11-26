@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -426,16 +427,17 @@ func agyApproval(request acp.PermissionRequest, cwd string) (protocol.PiApproval
 }
 
 func agyApprovalScope(call acp.ToolCall) (path string, command string) {
-	if len(call.Locations) > 0 {
-		path = call.Locations[0].Path
-	}
+	// 优先使用工具参数里的路径；locations 可能是 file:// URI。
 	var input map[string]any
 	_ = json.Unmarshal(call.RawInput, &input)
 	for _, key := range []string{"Path", "path", "TargetFile", "file_path", "directory_path"} {
 		if value, ok := input[key].(string); ok && value != "" {
-			path = value
+			path = agyWirePath(value)
 			break
 		}
+	}
+	if path == "" && len(call.Locations) > 0 {
+		path = agyWirePath(call.Locations[0].Path)
 	}
 	for _, key := range []string{"CommandLine", "command", "Command"} {
 		if value, ok := input[key].(string); ok && value != "" {
@@ -499,18 +501,16 @@ func agyToolStatus(status string) string {
 
 func agyToolInput(call acp.ToolCall, cwd string) map[string]any {
 	path := ""
-	if len(call.Locations) > 0 {
-		path = call.Locations[0].Path
-	}
 	var raw map[string]any
 	_ = json.Unmarshal(call.RawInput, &raw)
-	if path == "" {
-		for _, key := range []string{"Path", "path", "TargetFile", "file_path", "directory_path"} {
-			if value, ok := raw[key].(string); ok && value != "" {
-				path = value
-				break
-			}
+	for _, key := range []string{"Path", "path", "TargetFile", "file_path", "directory_path"} {
+		if value, ok := raw[key].(string); ok && value != "" {
+			path = agyWirePath(value)
+			break
 		}
+	}
+	if path == "" && len(call.Locations) > 0 {
+		path = agyWirePath(call.Locations[0].Path)
 	}
 	path = publicToolPath(path, cwd)
 	switch agyToolName(call.Kind) {
@@ -553,6 +553,16 @@ func publicToolPath(path, cwd string) string {
 		}
 	}
 	return filepath.Base(path)
+}
+
+// agyWirePath 把 file:// URI 归一化成文件系统路径。
+func agyWirePath(value string) string {
+	if strings.HasPrefix(value, "file://") {
+		if parsed, err := url.Parse(value); err == nil && parsed.Path != "" {
+			return parsed.Path
+		}
+	}
+	return value
 }
 
 func truncateText(value string, limit int) string {

@@ -365,3 +365,34 @@ func TestAgyRuntimeStatus(t *testing.T) {
 		t.Fatalf("capabilities = %+v", capabilities)
 	}
 }
+
+func TestAgyWirePathNormalization(t *testing.T) {
+	if got := agyWirePath("file:///work/proj/a.txt"); got != "/work/proj/a.txt" {
+		t.Fatalf("wire path = %q", got)
+	}
+	if got := agyWirePath("/work/proj/a.txt"); got != "/work/proj/a.txt" {
+		t.Fatalf("plain path = %q", got)
+	}
+}
+
+func TestAgyToolInputPrefersRawPath(t *testing.T) {
+	call := acp.ToolCall{
+		Kind:      "edit",
+		Locations: []acp.ToolLocation{{Path: "file:///work/proj/other.txt"}},
+		RawInput:  json.RawMessage(`{"Path":"/work/proj/a.txt"}`),
+	}
+	input := agyToolInput(call, "/work/proj")
+	if input["path"] != "a.txt" {
+		t.Fatalf("tool input = %+v", input)
+	}
+}
+
+func TestAgyApprovalScopeNormalizesFileURI(t *testing.T) {
+	path, command := agyApprovalScope(acp.ToolCall{
+		Kind:      "edit",
+		Locations: []acp.ToolLocation{{Path: "file:///work/proj/a.txt"}},
+	})
+	if path != "/work/proj/a.txt" || command != "" {
+		t.Fatalf("scope = (%q, %q)", path, command)
+	}
+}
