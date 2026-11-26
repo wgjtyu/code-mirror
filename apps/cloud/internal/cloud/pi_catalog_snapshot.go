@@ -103,6 +103,7 @@ func (s *Server) mergePiCatalogProjectSnapshot(deviceID, directory string, metas
 		}
 		ref := protocol.PiSessionStatusIndexRef{
 			SessionID:  meta.NativeID,
+			Backend:    protocol.NormalizeBackend(meta.Backend),
 			Cwd:        meta.Cwd,
 			Status:     "idle",
 			Title:      meta.Title,
@@ -232,14 +233,14 @@ UPDATE pi_sessions SET
   title = CASE WHEN ? <> '' THEN ? ELSE title END,
   modified_at = CASE WHEN ? <> '' THEN ? ELSE modified_at END,
   seen_at = ?
-WHERE device_id = ? AND cwd = ? AND native_id = ?`,
+WHERE device_id = ? AND backend = ? AND cwd = ? AND native_id = ?`,
 			title, title, modifiedText, modifiedText, now.Format(time.RFC3339Nano),
-			deviceID, ref.Cwd, ref.SessionID); err != nil {
+			deviceID, protocol.NormalizeBackend(ref.Backend), ref.Cwd, ref.SessionID); err != nil {
 			continue
 		}
 		var existing int
-		if err := s.resources.db.QueryRow(`SELECT 1 FROM pi_sessions WHERE device_id = ? AND cwd = ? AND native_id = ?`,
-			deviceID, ref.Cwd, ref.SessionID).Scan(&existing); err == nil {
+		if err := s.resources.db.QueryRow(`SELECT 1 FROM pi_sessions WHERE device_id = ? AND backend = ? AND cwd = ? AND native_id = ?`,
+			deviceID, protocol.NormalizeBackend(ref.Backend), ref.Cwd, ref.SessionID).Scan(&existing); err == nil {
 			continue
 		}
 		created := now
@@ -258,6 +259,7 @@ WHERE device_id = ? AND cwd = ? AND native_id = ?`,
 			ID:                     ref.SessionID,
 			DeviceID:               deviceID,
 			ProjectID:              project.ID,
+			Backend:                protocol.NormalizeBackend(ref.Backend),
 			OwnerUserID:            ownerUserID,
 			NativeID:               ref.SessionID,
 			Cwd:                    ref.Cwd,

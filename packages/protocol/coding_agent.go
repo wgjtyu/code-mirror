@@ -1353,8 +1353,11 @@ const PiSessionStatusIndexEventReplaced = "session-status-index.replaced"
 // state needed by account-level status presentation.
 type PiSessionStatusIndexRef struct {
 	SessionID string `json:"sessionId"`
-	Cwd       string `json:"cwd"`
-	Status    string `json:"status"`
+	// Backend 与 PiSession.Backend 同义。它参与索引去重键，避免两个后端
+	// 的同名会话被折叠成一条（ADR-0164）。
+	Backend string `json:"backend,omitempty"`
+	Cwd     string `json:"cwd"`
+	Status  string `json:"status"`
 	// Title 是会话标题。Cloud 用推送结果直接组装项目目录，不再逐次向设备读取
 	// （ADR-0113）。
 	Title string `json:"title,omitempty"`
@@ -1368,6 +1371,11 @@ type PiSessionStatusIndexRef struct {
 func (e PiSessionStatusIndexRef) Validate() error {
 	if err := validatePiApprovalSessionID(e.SessionID); err != nil {
 		return err
+	}
+	if e.Backend != "" {
+		if err := ValidateBackendID(e.Backend); err != nil {
+			return err
+		}
 	}
 	if len(e.Cwd) > MaxPiApprovalIndexCWDBytes || !utf8.ValidString(e.Cwd) || strings.ContainsRune(e.Cwd, '\x00') || !isCleanWirePath(e.Cwd) {
 		return fmt.Errorf("invalid pi session status cwd")
@@ -1390,7 +1398,7 @@ func (e PiSessionStatusIndexRef) Validate() error {
 }
 
 func (e *PiSessionStatusIndexRef) UnmarshalJSON(data []byte) error {
-	allowed := map[string]bool{"sessionId": true, "cwd": true, "status": true, "title": true, "createdAt": true, "modifiedAt": true}
+	allowed := map[string]bool{"sessionId": true, "backend": true, "cwd": true, "status": true, "title": true, "createdAt": true, "modifiedAt": true}
 	if err := checkExactObjectKeys(data, "PiSessionStatusIndexRef", allowed); err != nil {
 		return err
 	}
@@ -1427,6 +1435,7 @@ func (e PiSessionStatusIndexEvent) Validate() error {
 		return err
 	}
 	type indexKey struct {
+		backend         string
 		nativeSessionID string
 		cwd             string
 	}
@@ -1435,7 +1444,7 @@ func (e PiSessionStatusIndexEvent) Validate() error {
 		if err := ref.Validate(); err != nil {
 			return err
 		}
-		key := indexKey{nativeSessionID: ref.SessionID, cwd: ref.Cwd}
+		key := indexKey{backend: NormalizeBackend(ref.Backend), nativeSessionID: ref.SessionID, cwd: ref.Cwd}
 		if _, duplicate := seen[key]; duplicate {
 			return fmt.Errorf("duplicate pi session status index entry")
 		}
@@ -1670,7 +1679,10 @@ type PiProject struct {
 }
 
 type PiSession struct {
-	NativeID     string `json:"nativeId"`
+	NativeID string `json:"nativeId"`
+	// Backend 是会话所属编码后端。空值等价于 pi，旧 sidecar 与旧 Cloud 数据
+	// 因此保持原语义（ADR-0163）。
+	Backend      string `json:"backend,omitempty"`
 	Cwd          string `json:"cwd"`
 	Title        string `json:"title"`
 	MessageCount int    `json:"messageCount"`
@@ -1684,7 +1696,10 @@ type PiSession struct {
 }
 
 type PiAgentCommand struct {
-	Operation     string `json:"operation"`
+	Operation string `json:"operation"`
+	// Backend 选择会话所属的编码后端。省略时按 pi 处理，旧 Cloud 与旧 Agent
+	// 保持兼容；非 pi 值只会发往已声明支持该后端的设备。
+	Backend       string `json:"backend,omitempty"`
 	Cwd           string `json:"cwd"`
 	Title         string `json:"title"`
 	NativeID      string `json:"nativeId"`
@@ -1708,9 +1723,14 @@ type PiAgentCommand struct {
 }
 
 func (c PiAgentCommand) Validate() error {
+	if c.Backend != "" {
+		if err := ValidateBackendID(c.Backend); err != nil {
+			return err
+		}
+	}
 	switch c.Operation {
 	case PiOpProjectList:
-		if c.Cwd != "" || c.Title != "" || c.NativeID != "" || c.Prompt != "" {
+		if c.Cwd != "" || c.Title != "" || c.NativeID != "" || c.Prompt != "" || c.Backend != "" {
 			return fmt.Errorf("project.list takes no params")
 		}
 	case PiOpSessionList:
@@ -1865,6 +1885,11 @@ func (s PiSession) Validate() error {
 	if s.NativeID == "" {
 		return fmt.Errorf("nativeId required")
 	}
+	if s.Backend != "" {
+		if err := ValidateBackendID(s.Backend); err != nil {
+			return err
+		}
+	}
 	if len(s.NativeID) > MaxPiNativeIDBytes {
 		return fmt.Errorf("nativeId too long")
 	}
@@ -1916,6 +1941,7 @@ func (s PiSession) Validate() error {
 // rejects case-variant aliases (e.g. "NativeId").
 type piSessionRaw struct {
 	NativeID     *string `json:"nativeId"`
+	Backend      *string `json:"backend"`
 	Cwd          *string `json:"cwd"`
 	Title        *string `json:"title"`
 	MessageCount *int    `json:"messageCount"`
@@ -1955,6 +1981,7 @@ func (s *PiSession) UnmarshalJSON(data []byte) error {
 // carry. Case matters: a case-variant like "NativeId" is not in this set.
 var piSessionFieldNames = map[string]bool{
 	"nativeId":     true,
+	"backend":      true,
 	"cwd":          true,
 	"title":        true,
 	"messageCount": true,
@@ -2030,6 +2057,10 @@ func (s *PiSession) assignFromRaw(raw *piSessionRaw) error {
 		return fmt.Errorf("PiSession missing or null required field")
 	}
 	s.NativeID = *raw.NativeID
+	s.Backend = ""
+	if raw.Backend != nil {
+		s.Backend = *raw.Backend
+	}
 	s.Cwd = *raw.Cwd
 	s.Title = *raw.Title
 	s.MessageCount = *raw.MessageCount

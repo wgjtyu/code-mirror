@@ -3166,3 +3166,42 @@ func TestCodingAgentSessionBranchErrorAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestPiRuntimeRejectsNonPiBackend(t *testing.T) {
+	script := piFakeBridgeScript(t)
+	fb := startFakeBridge(t, script, "PI_OFFLINE=1")
+	defer fb.stop()
+	readFirstFrame(t, fb)
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node", WorkspaceRoots: []string{"/work"}})
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer rt.Stop()
+
+	cases := []struct {
+		name   string
+		body   string
+		status int
+	}{
+		{
+			name:   "known but unwired backend",
+			body:   `{"operation":"session.list","cwd":"/work/proj","backend":"agy"}`,
+			status: http.StatusNotImplemented,
+		},
+		{
+			name:   "unknown backend",
+			body:   `{"operation":"session.list","cwd":"/work/proj","backend":"opencode"}`,
+			status: http.StatusBadRequest,
+		},
+	}
+	for _, tc := range cases {
+		env := protocol.Envelope{ID: "x", Type: protocol.MessageTypeRequest, Method: http.MethodPost, Path: "/cm/coding-agent", CloudOrigin: true, Body: []byte(tc.body)}
+		resp, err := rt.Handle(context.Background(), env)
+		if err != nil {
+			t.Fatalf("%s: unexpected err: %v", tc.name, err)
+		}
+		if resp.Status != tc.status {
+			t.Errorf("%s: status = %d, want %d (error=%q)", tc.name, resp.Status, tc.status, resp.Error)
+		}
+	}
+}

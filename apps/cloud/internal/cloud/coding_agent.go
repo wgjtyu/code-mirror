@@ -130,6 +130,8 @@ type piSessionCreateRequest struct {
 	Operation string `json:"operation"`
 	ProjectID string `json:"projectId"`
 	Title     string `json:"title,omitempty"`
+	// Backend 选择会话后端。省略时按 pi 处理，兼容旧 Web 与旧 Agent。
+	Backend string `json:"backend,omitempty"`
 }
 
 type piSessionActionRequest struct {
@@ -185,6 +187,7 @@ type piSessionRow struct {
 	ID                     string
 	DeviceID               string
 	ProjectID              string
+	Backend                string
 	NativeID               string
 	Cwd                    string
 	Title                  string
@@ -205,6 +208,7 @@ type publicPiSession struct {
 	ID           string `json:"id"`
 	DeviceID     string `json:"deviceId"`
 	ProjectID    string `json:"projectId,omitempty"`
+	Backend      string `json:"backend"`
 	AccessRole   string `json:"accessRole"`
 	Title        string `json:"title,omitempty"`
 	MessageCount int    `json:"messageCount"`
@@ -881,6 +885,7 @@ func piAuthErrorStatus(err error) (int, string, string) {
 type piAuthContext struct {
 	projectID       string
 	projectPath     string
+	backend         string
 	nativeID        string
 	sessionID       string
 	deviceOwner     string
@@ -956,6 +961,11 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 		if len(req.Title) > protocol.MaxPiTitleBytes {
 			return ctx, piForbidden("title too long")
 		}
+		backend := protocol.NormalizeBackend(req.Backend)
+		if err := protocol.ValidateBackendID(backend); err != nil {
+			return ctx, piForbidden(err.Error())
+		}
+		ctx.backend = backend
 		return ctx, nil
 	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionClone, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear, protocol.PiOpApprovalHistory, protocol.PiOpSessionFork:
 		var req piSessionActionRequest
@@ -1052,6 +1062,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 		ctx.projectID = meta.ProjectID
 		ctx.projectPath = meta.Cwd
 		ctx.sessionID = meta.ID
+		ctx.backend = protocol.NormalizeBackend(meta.Backend)
 		return ctx, nil
 	default:
 		return ctx, piForbidden("unknown operation")
@@ -1075,8 +1086,23 @@ func (s *Server) getProjectAndAuthorize(user User, deviceID string, projectID st
 	return project, nil
 }
 
+// wireBackend 返回需要写进 Agent 报文的 backend 值。pi 是缺省值，不写进报文，
+// 这样升级后的 Cloud 仍然能向旧 Agent 发送 pi 请求。
+func wireBackend(value string) string {
+	backend := protocol.NormalizeBackend(value)
+	if backend == protocol.BackendPi {
+		return ""
+	}
+	return backend
+}
+
 func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body json.RawMessage) (protocol.PiAgentCommand, error) {
 	cmd := protocol.PiAgentCommand{Operation: operation}
+	// 只有非 pi 后端才在线上携带 backend：旧 Agent 使用严格解码，会拒绝未知
+	// 字段；pi 会话因此保持与升级前完全一致的报文。
+	if backend := wireBackend(authCtx.backend); backend != "" {
+		cmd.Backend = backend
+	}
 	switch operation {
 	case protocol.PiOpProjectList:
 		return cmd, nil
@@ -1807,9 +1833,9 @@ func (s *Server) piSessionByID(id string) (*piSessionRow, error) {
 	var createdAt, modifiedAt, seenAt string
 	var projectID, title sql.NullString
 	err := s.resources.db.QueryRow(`
-SELECT id, device_id, COALESCE(project_id, ''), owner_user_id, native_id, cwd, COALESCE(title, ''), message_count, persisted, active, created_at, modified_at, seen_at
+SELECT id, device_id, COALESCE(project_id, ''), COALESCE(backend, 'pi'), owner_user_id, native_id, cwd, COALESCE(title, ''), message_count, persisted, active, created_at, modified_at, seen_at
 FROM pi_sessions WHERE id = ?`, id).Scan(
-		&row.ID, &row.DeviceID, &projectID, &row.OwnerUserID, &row.NativeID, &row.Cwd, &title,
+		&row.ID, &row.DeviceID, &projectID, &row.Backend, &row.OwnerUserID, &row.NativeID, &row.Cwd, &title,
 		&row.MessageCount, &row.Persisted, &row.Active, &createdAt, &modifiedAt, &seenAt)
 	if err != nil {
 		return nil, err
@@ -1852,6 +1878,7 @@ func (s *Server) piSessionFromSidecar(deviceID string, authCtx piAuthContext, sc
 		ID:                     nativeID,
 		DeviceID:               deviceID,
 		ProjectID:              projectID,
+		Backend:                protocol.NormalizeBackend(authCtx.backend),
 		NativeID:               nativeID,
 		Cwd:                    cwd,
 		Title:                  title,
@@ -1921,8 +1948,8 @@ func piSessionUpsertTx(ctx context.Context, tx *sql.Tx, meta *piSessionRow, lega
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `
-INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO pi_sessions (id, device_id, project_id, backend, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(device_id, cwd, native_id) DO UPDATE SET
   title = excluded.title,
   message_count = excluded.message_count,
@@ -1933,11 +1960,12 @@ ON CONFLICT(device_id, cwd, native_id) DO UPDATE SET
   seen_at = excluded.seen_at
 WHERE device_id = excluded.device_id
   AND project_id = excluded.project_id
+  AND backend = excluded.backend
   AND owner_user_id = excluded.owner_user_id
   AND native_id = excluded.native_id
   AND cwd = excluded.cwd
   AND id = excluded.id`,
-		meta.ID, meta.DeviceID, meta.ProjectID, meta.OwnerUserID, meta.NativeID,
+		meta.ID, meta.DeviceID, meta.ProjectID, protocol.NormalizeBackend(meta.Backend), meta.OwnerUserID, meta.NativeID,
 		meta.Cwd, nullString(meta.Title), meta.MessageCount, piBoolToInt(meta.Persisted), piBoolToInt(meta.Active),
 		meta.CreatedAt.Format(time.RFC3339Nano), meta.ModifiedAt.Format(time.RFC3339Nano), meta.SeenAt.Format(time.RFC3339Nano), meta.CreatedAtAuthoritative)
 	if err != nil {
@@ -1957,12 +1985,12 @@ WHERE device_id = excluded.device_id
 // end state, and rollback atomicity is intact because everything shares one
 // transaction. The session.list request is serialized behind the per-device Pi
 // operation lock, so the returned set is authoritative.
-func piSessionReconcileActiveTx(ctx context.Context, tx *sql.Tx, deviceID, projectID string) error {
+func piSessionReconcileActiveTx(ctx context.Context, tx *sql.Tx, deviceID, projectID, backend string) error {
 	if deviceID == "" || projectID == "" {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE pi_sessions SET active = 0, seen_at = ? WHERE device_id = ? AND project_id = ? AND active = 1`,
-		time.Now().UTC().Format(time.RFC3339Nano), deviceID, projectID)
+	_, err := tx.ExecContext(ctx, `UPDATE pi_sessions SET active = 0, seen_at = ? WHERE device_id = ? AND project_id = ? AND backend = ? AND active = 1`,
+		time.Now().UTC().Format(time.RFC3339Nano), deviceID, projectID, protocol.NormalizeBackend(backend))
 	return err
 }
 
@@ -1992,7 +2020,7 @@ func (s *Server) upsertAndReconcilePiSessionsContext(ctx context.Context, device
 	// active value for each returned row. This ordering is what lets the
 	// reconciliation stay bounded (no unbounded IN clause).
 	if projectID != "" {
-		if err := piSessionReconcileActiveTx(ctx, tx, deviceID, projectID); err != nil {
+		if err := piSessionReconcileActiveTx(ctx, tx, deviceID, projectID, authCtx.backend); err != nil {
 			return err
 		}
 	}
@@ -2067,6 +2095,7 @@ func toPublicSession(meta *piSessionRow) publicPiSession {
 		ID:           meta.ID,
 		DeviceID:     meta.DeviceID,
 		ProjectID:    meta.ProjectID,
+		Backend:      protocol.NormalizeBackend(meta.Backend),
 		Title:        title,
 		MessageCount: meta.MessageCount,
 		SizeBytes:    meta.SizeBytes,

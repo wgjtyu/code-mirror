@@ -24,8 +24,8 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 32 {
-		t.Fatalf("expected 31 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 33 {
+		t.Fatalf("expected 33 applied migrations, got %d", count)
 	}
 	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at", "idx_web_push_subscriptions_user", "idx_web_push_subscriptions_session", "idx_push_outbox_pending", "idx_push_outbox_subscription", "idx_push_outbox_notification", "idx_push_outbox_deliveries_outbox", "idx_push_outbox_state_updated", "idx_push_outbox_deliveries_created", "idx_push_outbox_subscription_session", "idx_push_outbox_pending_created", "idx_projects_owner_user_id", "idx_projects_device_id", "idx_pi_sessions_device_id", "idx_pi_sessions_project_id", "idx_pi_sessions_native_id", "idx_serverchan_push_outbox_pending", "idx_serverchan_push_outbox_user", "idx_project_deletion_tombstones_device", "idx_web_clients_connected", "idx_web_push_subscriptions_client"} {
 		if !testIndexExists(t, db, index) {
@@ -45,8 +45,8 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 32 {
-		t.Fatalf("expected 31 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 33 {
+		t.Fatalf("expected 33 applied migrations after rerun, got %d", count)
 	}
 }
 
@@ -382,8 +382,8 @@ func TestNativePiSessionIDMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 32 {
-		t.Fatalf("expected 32 migrations, got %d", len(migrations))
+	if len(migrations) != 33 {
+		t.Fatalf("expected 33 migrations, got %d", len(migrations))
 	}
 	if err := runCloudMigrationList(context.Background(), db, migrations[:31]); err != nil {
 		t.Fatal(err)

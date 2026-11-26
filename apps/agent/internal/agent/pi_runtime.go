@@ -2586,6 +2586,14 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 	if err := cmd.Validate(); err != nil {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: err.Error()}, nil
 	}
+	// 会话请求可以指定后端。本运行时只服务 pi；已知但未接线的后端返回 501，
+	// 语法合法但未知的后端返回 400，避免把 agy 请求误当成 pi 执行（ADR-0163）。
+	if backend := protocol.NormalizeBackend(cmd.Backend); backend != protocol.BackendPi {
+		if protocol.IsKnownBackend(backend) {
+			return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "backend is not available"}, nil
+		}
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "unsupported backend"}, nil
+	}
 	if isPiChatOperation(cmd.Operation) && !r.supportsChat() {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "pi chat is not supported by this sidecar"}, nil
 	}
