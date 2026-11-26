@@ -131,3 +131,37 @@ func TestPiAgentCommandBackendScope(t *testing.T) {
 		t.Fatal("invalid backend must be rejected")
 	}
 }
+
+func TestSessionStatusIndexEventBackend(t *testing.T) {
+	event := PiSessionStatusIndexEvent{
+		Type:     PiSessionStatusIndexEventReplaced,
+		Backend:  BackendAgy,
+		Epoch:    "epoch-0000000001",
+		Sequence: 1,
+		Refs: []PiSessionStatusIndexRef{
+			{SessionID: "sess-1", Backend: BackendAgy, Cwd: "/work/proj", Status: "idle"},
+		},
+	}
+	if err := event.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded PiSessionStatusIndexEvent
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if decoded.Backend != BackendAgy {
+		t.Fatalf("backend = %q", decoded.Backend)
+	}
+
+	legacy := PiSessionStatusIndexEvent{
+		Type: PiSessionStatusIndexEventReplaced, Epoch: "epoch-0000000001", Sequence: 1,
+		Refs: []PiSessionStatusIndexRef{{SessionID: "sess-1", Cwd: "/work/proj", Status: "idle"}},
+	}
+	if err := legacy.Validate(); err != nil {
+		t.Fatalf("legacy event rejected: %v", err)
+	}
+}

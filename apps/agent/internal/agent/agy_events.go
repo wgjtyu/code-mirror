@@ -192,6 +192,50 @@ func (r *AgyRuntime) broadcast(envelope protocol.Envelope) {
 	}
 }
 
+// emitSessionIndex 推送 Antigravity 后端的完整会话目录快照。Cloud 按后端合并，
+// 因此 Pi 的快照不会被覆盖（ADR-0164）。
+func (r *AgyRuntime) emitSessionIndex() {
+	r.mu.Lock()
+	if r.state != AgyStateReady && r.indexEpoch == "" {
+		r.mu.Unlock()
+		return
+	}
+	r.indexSeq++
+	epoch := r.indexEpoch
+	sequence := r.indexSeq
+	refs := make([]protocol.PiSessionStatusIndexRef, 0, len(r.sessions))
+	for _, session := range r.sessions {
+		if _, ok := r.canonicalCwd(session.Cwd); !ok {
+			continue
+		}
+		status := "idle"
+		if session.Busy {
+			status = "busy"
+		}
+		ref := protocol.PiSessionStatusIndexRef{
+			SessionID: session.ID, Backend: protocol.BackendAgy, Cwd: session.Cwd,
+			Status: status, Title: session.Title,
+		}
+		if ref.Validate() == nil {
+			refs = append(refs, ref)
+		}
+	}
+	r.mu.Unlock()
+	event := protocol.PiSessionStatusIndexEvent{
+		Type: protocol.PiSessionStatusIndexEventReplaced, Backend: protocol.BackendAgy,
+		Epoch: epoch, Sequence: sequence, Refs: refs,
+	}
+	if err := event.Validate(); err != nil {
+		r.logger.Debug("agy session index rejected", zap.Error(err))
+		return
+	}
+	body, err := json.Marshal(event)
+	if err != nil {
+		return
+	}
+	r.broadcast(protocol.Envelope{Event: "pi-session-status-index", Body: body})
+}
+
 // SubscribeEvents registers one event stream. Pi 的事件信封被复用，因为会话
 // ID 在全设备范围内唯一（ADR-0163）。
 func (r *AgyRuntime) SubscribeEvents(ctx context.Context, request protocol.Envelope, emit func(protocol.Envelope) error) error {

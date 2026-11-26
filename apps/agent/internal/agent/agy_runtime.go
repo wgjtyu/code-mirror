@@ -150,6 +150,8 @@ type AgyRuntime struct {
 	subscribers map[string]*agySubscriber
 	nextSub     uint64
 	nextMsg     uint64
+	indexEpoch  string
+	indexSeq    uint64
 	stopped     bool
 }
 
@@ -253,6 +255,7 @@ func (r *AgyRuntime) Start(ctx context.Context) error {
 	r.mu.Lock()
 	r.client = client
 	r.version = info.AgentInfo.Version
+	r.indexEpoch = newAgyEpoch()
 	r.state = AgyStateReady
 	r.lastErr = nil
 	r.mu.Unlock()
@@ -507,6 +510,7 @@ func (r *AgyRuntime) createSession(ctx context.Context, id string, cmd protocol.
 	r.applySessionOptionsLocked(session, created)
 	snapshot := agyPublicSession(session)
 	r.mu.Unlock()
+	r.emitSessionIndex()
 	body, _ := json.Marshal(protocol.PiSessionResult{Session: snapshot})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
@@ -537,6 +541,7 @@ func (r *AgyRuntime) listSessions(ctx context.Context, id string, cmd protocol.P
 		sessions = append(sessions, agyPublicSession(session))
 	}
 	r.mu.Unlock()
+	r.emitSessionIndex()
 	body, _ := json.Marshal(protocol.PiSessionListResults{Sessions: sessions})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
@@ -549,6 +554,7 @@ func (r *AgyRuntime) getSession(ctx context.Context, id string, cmd protocol.PiA
 	r.mu.Lock()
 	snapshot := agyPublicSession(session)
 	r.mu.Unlock()
+	r.emitSessionIndex()
 	body, _ := json.Marshal(protocol.PiSessionResult{Session: snapshot})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
@@ -563,6 +569,7 @@ func (r *AgyRuntime) closeSession(ctx context.Context, id string, cmd protocol.P
 		session.Busy = false
 	}
 	r.mu.Unlock()
+	r.emitSessionIndex()
 	body, _ := json.Marshal(protocol.PiSessionCloseResult{Ok: true, SessionID: cmd.NativeID})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
@@ -572,6 +579,7 @@ func (r *AgyRuntime) deleteSession(ctx context.Context, id string, cmd protocol.
 	r.mu.Lock()
 	delete(r.sessions, cmd.NativeID)
 	r.mu.Unlock()
+	r.emitSessionIndex()
 	body, _ := json.Marshal(protocol.PiSessionCloseResult{Ok: true, SessionID: cmd.NativeID})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
@@ -622,6 +630,7 @@ func (r *AgyRuntime) chatPrompt(ctx context.Context, id string, cmd protocol.PiA
 	r.cancelTurns[cmd.NativeID] = cancel
 	r.mu.Unlock()
 	r.emitChat(&snapshot)
+	r.emitSessionIndex()
 
 	// ACP 的 session/prompt 会阻塞到整轮结束；这里立即返回并把结果留给事件流，
 	// 否则 Cloud 的请求超时会中断长任务。
@@ -649,6 +658,7 @@ func (r *AgyRuntime) runTurn(sessionID, prompt string, turnCtx context.Context, 
 	snapshot.Messages = append([]protocol.PiChatMessage(nil), session.Messages...)
 	r.mu.Unlock()
 	r.emitChat(&snapshot)
+	r.emitSessionIndex()
 	if err != nil && !errors.Is(err, context.Canceled) {
 		r.logger.Warn("agy turn failed", zap.String("session", sessionID), zap.Error(err))
 	}

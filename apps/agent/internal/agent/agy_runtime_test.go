@@ -302,6 +302,57 @@ func TestAgyRuntimeGetLoadsSession(t *testing.T) {
 	}
 }
 
+func TestAgyRuntimeEmitsSessionIndex(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubAgyClient{nextID: "sess-1"}
+	runtime := newTestAgyRuntime(t, stub, root)
+
+	events := make(chan protocol.Envelope, 16)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = runtime.SubscribeEvents(ctx, protocol.Envelope{
+			Method: http.MethodGet, Path: "/event", SubscriptionID: "sub-index",
+			Target: protocol.RouteTargetPi,
+		}, func(event protocol.Envelope) error {
+			events <- event
+			return nil
+		})
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.create","cwd":"`+project+`","backend":"agy"}`)); !response.OK {
+		t.Fatalf("create failed: %+v", response)
+	}
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case event := <-events:
+			if event.Event != "pi-session-status-index" {
+				continue
+			}
+			var index protocol.PiSessionStatusIndexEvent
+			if err := json.Unmarshal(event.Body, &index); err != nil {
+				t.Fatalf("decode index: %v", err)
+			}
+			if protocol.NormalizeBackend(index.Backend) != protocol.BackendAgy {
+				t.Fatalf("index backend = %q", index.Backend)
+			}
+			canonical, _ := filepath.EvalSymlinks(project)
+			if len(index.Refs) != 1 || index.Refs[0].SessionID != "sess-1" || index.Refs[0].Cwd != canonical {
+				t.Fatalf("index refs = %+v", index.Refs)
+			}
+			return
+		case <-deadline:
+			t.Fatal("session index not received")
+		}
+	}
+}
+
 func TestAgyRuntimeStatus(t *testing.T) {
 	stub := &stubAgyClient{nextID: "sess-1"}
 	runtime := newTestAgyRuntime(t, stub, t.TempDir())

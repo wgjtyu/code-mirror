@@ -1325,7 +1325,7 @@ func (e *PiApprovalIndexEvent) UnmarshalJSON(data []byte) error {
 	if len(data) > MaxPiApprovalIndexBytes {
 		return fmt.Errorf("pi approval index event too large")
 	}
-	allowed := map[string]bool{"type": true, "epoch": true, "sequence": true, "refs": true}
+	allowed := map[string]bool{"type": true, "backend": true, "epoch": true, "sequence": true, "refs": true}
 	if err := checkExactObjectKeys(data, "PiApprovalIndexEvent", allowed); err != nil {
 		return err
 	}
@@ -1421,7 +1421,10 @@ func (e *PiSessionStatusIndexRef) UnmarshalJSON(data []byte) error {
 }
 
 type PiSessionStatusIndexEvent struct {
-	Type     string                    `json:"type"`
+	Type string `json:"type"`
+	// Backend 标记这份快照属于哪个后端。省略时按 pi 处理，兼容旧 bridge
+	// （ADR-0164）。
+	Backend  string                    `json:"backend,omitempty"`
 	Epoch    string                    `json:"epoch"`
 	Sequence uint64                    `json:"sequence"`
 	Refs     []PiSessionStatusIndexRef `json:"refs"`
@@ -1430,6 +1433,11 @@ type PiSessionStatusIndexEvent struct {
 func (e PiSessionStatusIndexEvent) Validate() error {
 	if e.Type != PiSessionStatusIndexEventReplaced || e.Sequence == 0 || e.Refs == nil || len(e.Refs) > MaxPiStatusIndexEntries {
 		return fmt.Errorf("invalid pi session status index event")
+	}
+	if e.Backend != "" {
+		if err := ValidateBackendID(e.Backend); err != nil {
+			return err
+		}
 	}
 	if err := (PiChatCursor{Epoch: e.Epoch, Sequence: e.Sequence}).Validate(); err != nil {
 		return err
@@ -1461,7 +1469,7 @@ func (e *PiSessionStatusIndexEvent) UnmarshalJSON(data []byte) error {
 	if len(data) > MaxPiStatusIndexBytes {
 		return fmt.Errorf("pi session status index event too large")
 	}
-	allowed := map[string]bool{"type": true, "epoch": true, "sequence": true, "refs": true}
+	allowed := map[string]bool{"type": true, "backend": true, "epoch": true, "sequence": true, "refs": true}
 	if err := checkExactObjectKeys(data, "PiSessionStatusIndexEvent", allowed); err != nil {
 		return err
 	}

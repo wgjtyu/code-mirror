@@ -50,8 +50,9 @@ func (s *Server) storePiCatalogSnapshot(deviceID string, event protocol.PiSessio
 	if s.piCatalog == nil {
 		s.piCatalog = map[string]piCatalogSnapshot{}
 	}
+	backend := protocol.NormalizeBackend(event.Backend)
 	previous, exists := s.piCatalog[deviceID]
-	if exists && previous.Epoch == event.Epoch && previous.Sequence >= event.Sequence {
+	if backend == protocol.BackendPi && exists && previous.Epoch == event.Epoch && previous.Sequence >= event.Sequence {
 		return
 	}
 	now := time.Now().UTC()
@@ -59,11 +60,20 @@ func (s *Server) storePiCatalogSnapshot(deviceID string, event protocol.PiSessio
 	for _, ref := range refs {
 		delete(emptyProjects, cleanDirectory(ref.Cwd))
 	}
+	// 每个后端只替换自己的 refs，另一个后端的会话继续保留（ADR-0164）。
+	merged := make([]protocol.PiSessionStatusIndexRef, 0, len(previous.Refs)+len(refs))
+	for _, ref := range previous.Refs {
+		if protocol.NormalizeBackend(ref.Backend) == backend {
+			continue
+		}
+		merged = append(merged, ref)
+	}
+	merged = append(merged, refs...)
 	s.piCatalog[deviceID] = piCatalogSnapshot{
 		Epoch:         event.Epoch,
 		Sequence:      event.Sequence,
 		AppliedAt:     now,
-		Refs:          refs,
+		Refs:          merged,
 		EmptyProjects: emptyProjects,
 	}
 }
@@ -186,14 +196,6 @@ func (s piCatalogSnapshot) emptyProjectFresh(directory string) bool {
 	return ok && time.Since(at) <= piEmptyCatalogMaxAge
 }
 
-func (s *Server) deviceHasAgySessions(deviceID string) bool {
-	if s == nil || s.resources == nil || s.resources.db == nil || deviceID == "" {
-		return false
-	}
-	var found int
-	return s.resources.db.QueryRow(`SELECT 1 FROM pi_sessions WHERE device_id = ? AND backend = ? LIMIT 1`, deviceID, protocol.BackendAgy).Scan(&found) == nil
-}
-
 func (s *Server) cachedPiCatalogSnapshot(deviceID string) (piCatalogSnapshot, bool) {
 	if s == nil || deviceID == "" {
 		return piCatalogSnapshot{}, false
@@ -306,11 +308,6 @@ func (s *Server) piCatalogProject(deviceID string, ownerUserID string, cwd strin
 // piCatalogCards 从设备快照组装某个项目的目录卡片。
 // 返回 false 表示没有可用快照，调用方应回退到隧道读取。
 func (s *Server) piCatalogCards(deviceID string, project projectResource) ([]protocol.SessionCatalogCard, string, bool) {
-	// 状态索引目前只由 Pi 桥接推送。设备存在 Antigravity 会话时，快照不完整，
-	// 必须回退到隧道读取，由 Agent 合并两个后端的目录（ADR-0164）。
-	if s.deviceHasAgySessions(deviceID) {
-		return nil, "", false
-	}
 	snapshot, ok := s.cachedPiCatalogSnapshot(deviceID)
 	if !ok {
 		return nil, "", false

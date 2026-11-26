@@ -383,3 +383,43 @@ func TestInvalidatePiCatalogProjectDropsOnlyThatProject(t *testing.T) {
 		t.Fatalf("other project must keep its derived snapshot")
 	}
 }
+
+func TestPiCatalogSnapshotMergesBackends(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	device := createDeviceForTest(t, server, cookie, "pi").Device
+	scope, err := server.piInteractionScope(owner, device.ID)
+	if err != nil {
+		t.Fatalf("scope: %v", err)
+	}
+	const projectDir = "/work/backend-merge"
+	pushPiCatalogIndex(t, server, device, owner, "sess-pi", projectDir, "Pi session", 1)
+
+	agyEvent := protocol.PiSessionStatusIndexEvent{
+		Type:     protocol.PiSessionStatusIndexEventReplaced,
+		Backend:  protocol.BackendAgy,
+		Epoch:    "agyabcdefghijklmn",
+		Sequence: 1,
+		Refs: []protocol.PiSessionStatusIndexRef{{
+			SessionID: "sess-agy", Backend: protocol.BackendAgy, Cwd: projectDir,
+			Status: "idle", Title: "Antigravity session",
+		}},
+	}
+	server.applyPiCatalogIndex(device.ID, agyEvent, scope)
+
+	snapshot, ok := server.cachedPiCatalogSnapshot(device.ID)
+	if !ok {
+		t.Fatal("snapshot missing")
+	}
+	if len(snapshot.Refs) != 2 {
+		t.Fatalf("refs = %+v", snapshot.Refs)
+	}
+	var agyRowBackend string
+	if err := server.resources.db.QueryRow(`SELECT COALESCE(backend, '') FROM pi_sessions WHERE id = ?`, "sess-agy").Scan(&agyRowBackend); err != nil {
+		t.Fatalf("read agy row: %v", err)
+	}
+	if agyRowBackend != protocol.BackendAgy {
+		t.Fatalf("agy row backend = %q", agyRowBackend)
+	}
+}
