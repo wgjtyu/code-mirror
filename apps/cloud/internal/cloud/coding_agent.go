@@ -1668,7 +1668,7 @@ func (s *Server) bestEffortCloseSession(authCtx piAuthContext, nativeID string, 
 	if tunnel == nil || nativeID == "" || authCtx.projectPath == "" {
 		return
 	}
-	cmd := protocol.PiAgentCommand{Operation: protocol.PiOpSessionClose, Cwd: authCtx.projectPath, NativeID: nativeID}
+	cmd := protocol.PiAgentCommand{Operation: protocol.PiOpSessionClose, Backend: wireBackend(authCtx.backend), Cwd: authCtx.projectPath, NativeID: nativeID}
 	body, err := json.Marshal(cmd)
 	if err != nil {
 		return

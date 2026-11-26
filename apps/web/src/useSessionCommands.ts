@@ -99,7 +99,7 @@ export function useSessionCommands({
     }
   }
 
-  async function createSession() {
+  async function createSession(backend: string = "pi", title: string = "") {
     const requestDirectory = activeDirectory || projectPathInput.trim();
     const requestUserId = currentUserId;
     const requestIdentityGeneration = identityRef.current.generation;
@@ -110,7 +110,7 @@ export function useSessionCommands({
       const piProjectId = piProjectIdFromWorkspaceKey(requestDirectory);
       if (!piProjectId) throw new Error("Select a Pi project before creating a session");
       const data = {
-        ...await createPiSession(selectedDeviceId, piProjectId),
+        ...await createPiSession(selectedDeviceId, piProjectId, title || undefined, backend),
         directory: requestDirectory,
       };
       const current = useWebStore.getState();

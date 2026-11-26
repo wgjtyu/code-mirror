@@ -1,0 +1,810 @@
+package agent
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"code-mirror/apps/agent/internal/acp"
+	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
+)
+
+// Antigravity（agy）后端状态。与 Pi 的状态机保持同样的语义，便于 Cloud 与
+// 桌面端复用健康检查（ADR-0164）。
+type AgyState string
+
+const (
+	AgyStateStopped       AgyState = "stopped"
+	AgyStateStarting      AgyState = "starting"
+	AgyStateReady         AgyState = "ready"
+	AgyStateUnhealthy     AgyState = "unhealthy"
+	AgyStateNotConfigured AgyState = "not_configured"
+)
+
+const (
+	agyReadyTimeout  = 30 * time.Second
+	agyTurnTimeout   = 30 * time.Minute
+	agyApprovalLimit = 30 * time.Minute
+	agyEmitInterval  = 80 * time.Millisecond
+	agyMaxMessages   = protocol.MaxPiHistoryMessages
+)
+
+// AgyStatus 是设备健康页与创建弹窗读取的后端状态快照。
+type AgyStatus struct {
+	State      AgyState `json:"state"`
+	Version    string   `json:"version,omitempty"`
+	PID        int      `json:"pid,omitempty"`
+	Configured bool     `json:"configured"`
+	Tier       string   `json:"tier,omitempty"`
+	Error      string   `json:"error,omitempty"`
+}
+
+// AgyCapabilities 声明 Antigravity 后端支持的操作。字段与 Pi 的能力文档保
+// 持同名，Web 可以用同一套渲染逻辑。
+type AgyCapabilities struct {
+	Health          bool   `json:"health"`
+	Chat            bool   `json:"chat"`
+	Events          bool   `json:"events"`
+	Direct          bool   `json:"direct"`
+	ModelCatalog    bool   `json:"modelCatalog"`
+	ModelSelection  bool   `json:"modelSelection"`
+	ModelInvocation bool   `json:"modelInvocation"`
+	ToolApprovals   bool   `json:"toolApprovals"`
+	Projects        bool   `json:"projects"`
+	SessionCatalog  bool   `json:"sessionCatalog"`
+	SessionCreate   bool   `json:"sessionCreate"`
+	SessionClose    bool   `json:"sessionClose"`
+	MultiProject    bool   `json:"multiProject"`
+	SessionFork     bool   `json:"sessionFork"`
+	SessionClone    bool   `json:"sessionClone"`
+	SessionDelete   bool   `json:"sessionDelete"`
+	Backend         string `json:"backend"`
+	Version         string `json:"version,omitempty"`
+}
+
+type agyClient interface {
+	Initialize(ctx context.Context) (*acp.InitializeResult, error)
+	NewSession(ctx context.Context, cwd string, additionalDirs []string, systemPromptAppend string) (*acp.NewSessionResult, error)
+	LoadSession(ctx context.Context, sessionID, cwd string) (*acp.NewSessionResult, error)
+	ListSessions(ctx context.Context) ([]acp.SessionSummary, error)
+	CloseSession(ctx context.Context, sessionID string) error
+	Prompt(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error)
+	Cancel(ctx context.Context, sessionID string) error
+	SetModel(ctx context.Context, sessionID, modelID string) error
+	SetMode(ctx context.Context, sessionID, modeID string) error
+	Authenticate(ctx context.Context, methodID string) error
+	Logout(ctx context.Context) error
+	Close() error
+	SetHandlers(onRequest acp.RequestHandler, onNotification acp.NotificationHandler)
+	OnExit(func(error))
+	PID() int
+	Done() <-chan struct{}
+}
+
+type agyToolState struct {
+	index int
+}
+
+type agySession struct {
+	ID          string
+	Cwd         string
+	Title       string
+	Messages    []protocol.PiChatMessage
+	Tools       map[string]agyToolState
+	Busy        bool
+	Loaded      bool
+	Model       string
+	Thought     string
+	Mode        string
+	ContextUsed int64
+	ContextSize int64
+	Epoch       string
+	Sequence    uint64
+	AssistantID string
+	LastEmit    time.Time
+}
+
+type agyPendingApproval struct {
+	approval protocol.PiApproval
+	options  []acp.PermissionOption
+	outcome  chan acp.PermissionResponse
+	session  string
+}
+
+type agySubscriber struct {
+	events chan protocol.Envelope
+}
+
+// AgyRuntime supervises one `agy acp` child and serves the same coding-agent
+// operation surface as Pi. Events reuse the Pi envelope names because native
+// session ids are unique across backends.
+type AgyRuntime struct {
+	config      Config
+	logger      *zap.Logger
+	newClient   func(ctx context.Context) (agyClient, error)
+	workspace   []string
+	workspaceOK bool
+
+	mu          sync.Mutex
+	state       AgyState
+	lastErr     error
+	client      agyClient
+	version     string
+	tier        string
+	sessions    map[string]*agySession
+	approvals   map[string]*agyPendingApproval
+	subscribers map[string]*agySubscriber
+	nextSub     uint64
+	nextMsg     uint64
+	stopped     bool
+}
+
+// NewAgyRuntime builds the Antigravity runtime. Binary discovery is deferred to
+// Start so the Agent can report a clear not_configured state.
+func NewAgyRuntime(config Config, logger *zap.Logger) *AgyRuntime {
+	if logger == nil {
+		logger = zap.L()
+	}
+	roots := make([]string, 0, len(config.WorkspaceRoots))
+	ok := len(config.WorkspaceRoots) > 0
+	for _, root := range config.WorkspaceRoots {
+		resolved, err := filepath.Abs(root)
+		if err != nil {
+			ok = false
+			continue
+		}
+		// canonicalizeContained 先解析符号链接，根目录也必须先解析，否则 macOS
+		// 的 /var → /private/var 会让合法目录被判为越界。
+		if evaluated, evalErr := filepath.EvalSymlinks(resolved); evalErr == nil {
+			resolved = evaluated
+		}
+		roots = append(roots, resolved)
+	}
+	return &AgyRuntime{
+		config:      config,
+		logger:      logger,
+		workspace:   roots,
+		workspaceOK: ok,
+		state:       AgyStateStopped,
+		sessions:    map[string]*agySession{},
+		approvals:   map[string]*agyPendingApproval{},
+		subscribers: map[string]*agySubscriber{},
+	}
+}
+
+func (r *AgyRuntime) binaryPath() string {
+	if path := strings.TrimSpace(r.config.AgyBinaryPath); path != "" {
+		return path
+	}
+	if path, err := exec.LookPath("agy"); err == nil {
+		return path
+	}
+	return ""
+}
+
+// Start launches the ACP server and completes the initialize handshake.
+func (r *AgyRuntime) Start(ctx context.Context) error {
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		return errors.New("agy runtime is stopped")
+	}
+	if r.state == AgyStateReady && r.client != nil {
+		r.mu.Unlock()
+		return nil
+	}
+	r.state = AgyStateStarting
+	r.mu.Unlock()
+
+	path := r.binaryPath()
+	if path == "" {
+		r.mu.Lock()
+		r.state = AgyStateNotConfigured
+		r.lastErr = errors.New("agy binary not found")
+		r.mu.Unlock()
+		return r.lastErr
+	}
+
+	client, err := r.makeClient(ctx, path)
+	if err != nil {
+		r.mu.Lock()
+		r.state = AgyStateUnhealthy
+		r.lastErr = err
+		r.mu.Unlock()
+		return err
+	}
+	client.SetHandlers(r.handlePermissionRequest, r.handleNotification)
+	readyCtx, cancel := context.WithTimeout(ctx, agyReadyTimeout)
+	defer cancel()
+	info, err := client.Initialize(readyCtx)
+	if err != nil {
+		_ = client.Close()
+		r.mu.Lock()
+		r.state = AgyStateUnhealthy
+		r.lastErr = err
+		r.mu.Unlock()
+		return err
+	}
+	if info.ProtocolVersion != acp.ProtocolVersion {
+		_ = client.Close()
+		err := fmt.Errorf("agy ACP protocol %d is not supported", info.ProtocolVersion)
+		r.mu.Lock()
+		r.state = AgyStateUnhealthy
+		r.lastErr = err
+		r.mu.Unlock()
+		return err
+	}
+
+	r.mu.Lock()
+	r.client = client
+	r.version = info.AgentInfo.Version
+	r.state = AgyStateReady
+	r.lastErr = nil
+	r.mu.Unlock()
+	client.OnExit(r.handleExit)
+	r.logger.Info("agy backend ready", zap.String("version", info.AgentInfo.Version), zap.Int("pid", client.PID()))
+	return nil
+}
+
+func (r *AgyRuntime) makeClient(ctx context.Context, path string) (agyClient, error) {
+	if r.newClient != nil {
+		return r.newClient(ctx)
+	}
+	env := append(os.Environ(),
+		// 后台自动更新会换掉后端行为；版本由 Agent 与用户安装流程负责（ADR-0165）。
+		"AGY_CLI_DISABLE_AUTO_UPDATE=1",
+	)
+	args := []string{"acp", "--disable-telemetry"}
+	if r.config.AgySandbox {
+		args = append(args, "--sandbox")
+	}
+	return acp.Start(acp.Options{
+		BinaryPath:     path,
+		Args:           args,
+		WorkDir:        agyWorkDir(r.workspace),
+		Env:            env,
+		OnRequest:      r.handlePermissionRequest,
+		OnNotification: r.handleNotification,
+	})
+}
+
+func agyWorkDir(roots []string) string {
+	if len(roots) > 0 {
+		return roots[0]
+	}
+	return ""
+}
+
+func (r *AgyRuntime) handleExit(err error) {
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		return
+	}
+	r.state = AgyStateUnhealthy
+	r.lastErr = err
+	client := r.client
+	r.mu.Unlock()
+	if client != nil {
+		_ = client.Close()
+	}
+	// 待审批请求随进程结束一起取消，避免 Web 永远等待。
+	r.mu.Lock()
+	for id, pending := range r.approvals {
+		select {
+		case pending.outcome <- acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}:
+		default:
+		}
+		delete(r.approvals, id)
+	}
+	r.mu.Unlock()
+	r.logger.Warn("agy backend exited", zap.Error(err))
+}
+
+// Stop terminates the ACP child and releases sessions.
+func (r *AgyRuntime) Stop() {
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		return
+	}
+	r.stopped = true
+	client := r.client
+	r.client = nil
+	r.state = AgyStateStopped
+	r.sessions = map[string]*agySession{}
+	r.approvals = map[string]*agyPendingApproval{}
+	subscribers := make([]*agySubscriber, 0, len(r.subscribers))
+	for _, sub := range r.subscribers {
+		subscribers = append(subscribers, sub)
+	}
+	r.subscribers = map[string]*agySubscriber{}
+	r.mu.Unlock()
+	for _, sub := range subscribers {
+		close(sub.events)
+	}
+	if client != nil {
+		_ = client.Close()
+	}
+}
+
+// Status returns a snapshot of the backend state.
+func (r *AgyRuntime) Status() AgyStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	status := AgyStatus{State: r.state, Configured: r.binaryPath() != "", Version: r.version, Tier: r.tier}
+	if r.client != nil {
+		status.PID = r.client.PID()
+	}
+	if r.lastErr != nil {
+		status.Error = r.lastErr.Error()
+	}
+	return status
+}
+
+// Capabilities reports the operations the Antigravity backend exposes.
+func (r *AgyRuntime) Capabilities() AgyCapabilities {
+	status := r.Status()
+	ready := status.State == AgyStateReady
+	return AgyCapabilities{
+		Health: true, Chat: ready, Events: ready, Direct: false,
+		ModelCatalog: ready, ModelSelection: ready, ModelInvocation: false,
+		ToolApprovals: ready, Projects: false, SessionCatalog: ready,
+		SessionCreate: ready, SessionClose: ready, MultiProject: ready,
+		SessionFork: false, SessionClone: false, SessionDelete: false,
+		Backend: protocol.BackendAgy, Version: status.Version,
+	}
+}
+
+func (r *AgyRuntime) unavailable(id string) protocol.Envelope {
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusServiceUnavailable, OK: false, Error: "agy backend is not available"}
+}
+
+// Handle serves one coding-agent request for the Antigravity backend.
+func (r *AgyRuntime) Handle(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	if request.Method != http.MethodPost || request.Path != "/cm/coding-agent" {
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "agy backend does not support this request"}, nil
+	}
+	if !request.CloudOrigin {
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusForbidden, OK: false, Error: "coding-agent requires cloud origin"}, nil
+	}
+	if hasDuplicateJSONKeys(request.Body) {
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "duplicate JSON keys"}, nil
+	}
+	var cmd protocol.PiAgentCommand
+	if err := decodeJSONExact(&cmd, request.Body); err != nil {
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "invalid coding-agent body"}, nil
+	}
+	if err := cmd.Validate(); err != nil {
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: err.Error()}, nil
+	}
+	if protocol.NormalizeBackend(cmd.Backend) != protocol.BackendAgy {
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "unsupported backend"}, nil
+	}
+	if r.Status().State != AgyStateReady {
+		return r.unavailable(request.ID), nil
+	}
+	if cmd.Cwd != "" {
+		canonical, ok := r.canonicalCwd(cmd.Cwd)
+		if !ok {
+			return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "path not under configured roots"}, nil
+		}
+		cmd.Cwd = canonical
+	}
+	switch cmd.Operation {
+	case protocol.PiOpSessionCreate:
+		return r.createSession(ctx, request.ID, cmd)
+	case protocol.PiOpSessionList:
+		return r.listSessions(ctx, request.ID, cmd)
+	case protocol.PiOpSessionGet:
+		return r.getSession(ctx, request.ID, cmd)
+	case protocol.PiOpSessionClose:
+		return r.closeSession(ctx, request.ID, cmd)
+	case protocol.PiOpSessionDelete:
+		return r.deleteSession(ctx, request.ID, cmd)
+	case protocol.PiOpChatHistory:
+		return r.chatHistory(request.ID, cmd)
+	case protocol.PiOpChatPrompt:
+		return r.chatPrompt(ctx, request.ID, cmd)
+	case protocol.PiOpChatCancel:
+		return r.chatCancel(ctx, request.ID, cmd)
+	case protocol.PiOpChatCompact:
+		return r.chatCompact(ctx, request.ID, cmd)
+	case protocol.PiOpModelList:
+		return r.modelList(request.ID, cmd)
+	case protocol.PiOpModelSet:
+		return r.modelSet(ctx, request.ID, cmd)
+	case protocol.PiOpApprovalList:
+		return r.approvalList(request.ID, cmd)
+	case protocol.PiOpApprovalRespond:
+		return r.approvalRespond(request.ID, cmd)
+	case protocol.PiOpApprovalClear:
+		return r.approvalClear(request.ID, cmd)
+	case protocol.PiOpSessionFork, protocol.PiOpSessionClone, protocol.PiOpSessionNameRegenerate, protocol.PiOpApprovalHistory:
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "agy backend does not support this operation"}, nil
+	default:
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "unknown operation"}, nil
+	}
+}
+
+func (r *AgyRuntime) canonicalCwd(cwd string) (string, bool) {
+	if !r.workspaceOK {
+		return "", false
+	}
+	return canonicalizeContained(cwd, r.workspace)
+}
+
+func (r *AgyRuntime) session(id string) *agySession {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sessions[id]
+}
+
+func (r *AgyRuntime) ensureSession(id, cwd string) (*agySession, error) {
+	r.mu.Lock()
+	session := r.sessions[id]
+	r.mu.Unlock()
+	if session != nil {
+		return session, nil
+	}
+	// 从 agent 的会话目录恢复；回放通知会填充消息。
+	if _, err := r.client.LoadSession(context.Background(), id, cwd); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	session = r.sessions[id]
+	if session == nil {
+		session = r.newSessionLocked(id, cwd)
+	}
+	r.mu.Unlock()
+	return session, nil
+}
+
+func (r *AgyRuntime) newSessionLocked(id, cwd string) *agySession {
+	session := &agySession{ID: id, Cwd: cwd, Loaded: true, Epoch: newAgyEpoch(), Tools: map[string]agyToolState{}}
+	r.sessions[id] = session
+	return session
+}
+
+func (r *AgyRuntime) createSession(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	created, err := r.client.NewSession(ctx, cmd.Cwd, nil, "")
+	if err != nil {
+		return r.errorEnvelope(id, err), nil
+	}
+	r.mu.Lock()
+	session := r.newSessionLocked(created.SessionID, cmd.Cwd)
+	if created.Models != nil {
+		session.Model = created.Models.CurrentModelID
+	}
+	if created.Modes != nil {
+		session.Mode = created.Modes.CurrentModeID
+	}
+	for _, option := range created.ConfigOptions {
+		if option.ID == "thought_level" {
+			session.Thought = option.CurrentValue
+		}
+	}
+	snapshot := agyPublicSession(session)
+	r.mu.Unlock()
+	body, _ := json.Marshal(protocol.PiSessionResult{Session: snapshot})
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) listSessions(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	listed, err := r.client.ListSessions(ctx)
+	if err != nil {
+		return r.errorEnvelope(id, err), nil
+	}
+	r.mu.Lock()
+	for _, summary := range listed {
+		session := r.sessions[summary.SessionID]
+		if session == nil {
+			session = r.newSessionLocked(summary.SessionID, summary.Cwd)
+		}
+		if summary.Title != "" {
+			session.Title = summary.Title
+		}
+	}
+	sessions := make([]protocol.PiSession, 0, len(r.sessions))
+	for _, session := range r.sessions {
+		if cmd.Cwd != "" && session.Cwd != cmd.Cwd {
+			continue
+		}
+		if _, ok := r.canonicalCwd(session.Cwd); !ok {
+			continue
+		}
+		sessions = append(sessions, agyPublicSession(session))
+	}
+	r.mu.Unlock()
+	body, _ := json.Marshal(protocol.PiSessionListResults{Sessions: sessions})
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) getSession(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	session, err := r.ensureSession(cmd.NativeID, cmd.Cwd)
+	if err != nil {
+		return r.errorEnvelope(id, err), nil
+	}
+	r.mu.Lock()
+	snapshot := agyPublicSession(session)
+	r.mu.Unlock()
+	body, _ := json.Marshal(protocol.PiSessionResult{Session: snapshot})
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) closeSession(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	if err := r.client.CloseSession(ctx, cmd.NativeID); err != nil && !acp.IsAuthenticationRequired(err) {
+		return r.errorEnvelope(id, err), nil
+	}
+	r.mu.Lock()
+	if session := r.sessions[cmd.NativeID]; session != nil {
+		session.Loaded = false
+		session.Busy = false
+	}
+	r.mu.Unlock()
+	body, _ := json.Marshal(protocol.PiSessionCloseResult{Ok: true, SessionID: cmd.NativeID})
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) deleteSession(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	_ = r.client.CloseSession(ctx, cmd.NativeID)
+	r.mu.Lock()
+	delete(r.sessions, cmd.NativeID)
+	r.mu.Unlock()
+	body, _ := json.Marshal(protocol.PiSessionCloseResult{Ok: true, SessionID: cmd.NativeID})
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) chatHistory(id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	session := r.session(cmd.NativeID)
+	if session == nil {
+		return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusNotFound, OK: false, Error: "session not found"}, nil
+	}
+	r.mu.Lock()
+	messages := append([]protocol.PiChatMessage(nil), session.Messages...)
+	cursor := protocol.PiChatCursor{Epoch: session.Epoch, Sequence: session.Sequence}
+	status := "idle"
+	if session.Busy {
+		status = "busy"
+	}
+	usage := agyContextUsage(session)
+	r.mu.Unlock()
+	body, _ := json.Marshal(protocol.PiChatHistoryResult{
+		Messages: messages, Cursor: cursor, Status: status, ContextUsage: usage,
+		AnchorFound: false, Truncated: false,
+	})
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) chatPrompt(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	if len(cmd.Attachments) > 0 {
+		return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "agy backend does not support attachments yet"}, nil
+	}
+	session, err := r.ensureSession(cmd.NativeID, cmd.Cwd)
+	if err != nil {
+		return r.errorEnvelope(id, err), nil
+	}
+	r.mu.Lock()
+	session.Messages = append(session.Messages, protocol.PiChatMessage{
+		ID: r.nextMessageIDLocked(), Role: "user", Text: cmd.Prompt, CreatedAt: agyTimestamp(),
+	})
+	session.Busy = true
+	session.AssistantID = ""
+	r.bumpLocked(session)
+	sessionCopy := *session
+	r.mu.Unlock()
+	r.emitChat(&sessionCopy)
+
+	turnCtx, cancel := context.WithTimeout(ctx, agyTurnTimeout)
+	defer cancel()
+	result, err := r.client.Prompt(turnCtx, cmd.NativeID, []acp.ContentBlock{{Type: "text", Text: cmd.Prompt}})
+	r.mu.Lock()
+	if current := r.sessions[cmd.NativeID]; current != nil {
+		current.Busy = false
+		if result != nil && result.Usage != nil {
+			current.ContextUsed = result.Usage.TotalTokens
+		}
+		r.bumpLocked(current)
+		sessionCopy = *current
+	}
+	r.mu.Unlock()
+	r.emitChat(&sessionCopy)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			body, _ := json.Marshal(protocol.PiChatCancelResult{Canceled: true})
+			return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+		}
+		return r.errorEnvelope(id, err), nil
+	}
+	body, _ := json.Marshal(protocol.PiChatPromptResult{Accepted: true})
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) chatCancel(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	if err := r.client.Cancel(ctx, cmd.NativeID); err != nil {
+		return r.errorEnvelope(id, err), nil
+	}
+	body, _ := json.Marshal(protocol.PiChatCancelResult{Canceled: true})
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) chatCompact(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	session, err := r.ensureSession(cmd.NativeID, cmd.Cwd)
+	if err != nil {
+		return r.errorEnvelope(id, err), nil
+	}
+	if _, err := r.client.Prompt(ctx, session.ID, []acp.ContentBlock{{Type: "text", Text: "/compact"}}); err != nil {
+		return r.errorEnvelope(id, err), nil
+	}
+	body, _ := json.Marshal(protocol.PiChatCompactResult{Compacted: true})
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) modelList(id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	models := []protocol.PiModel{{
+		ProviderID: "antigravity", ProviderName: "Antigravity", ModelID: "gemini-4-hydrogen", Name: "Gemini 4 Hydrogen",
+	}}
+	result := protocol.PiModelListResult{Models: models}
+	if session := r.session(cmd.NativeID); session != nil && session.Model != "" {
+		current := protocol.PiModelRef{ProviderID: "antigravity", ModelID: session.Model, ThinkingLevel: session.Thought}
+		result.Current = &current
+	}
+	body, _ := json.Marshal(result)
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) modelSet(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	modelID := cmd.ModelID
+	if cmd.ThinkingLevel != "" {
+		modelID = cmd.ModelID + "-" + cmd.ThinkingLevel
+	}
+	if err := r.client.SetModel(ctx, cmd.NativeID, modelID); err != nil {
+		return r.errorEnvelope(id, err), nil
+	}
+	r.mu.Lock()
+	if session := r.sessions[cmd.NativeID]; session != nil {
+		session.Model = cmd.ModelID
+		session.Thought = cmd.ThinkingLevel
+	}
+	r.mu.Unlock()
+	body, _ := json.Marshal(protocol.PiModelSetResult{Model: protocol.PiModelRef{ProviderID: "antigravity", ModelID: cmd.ModelID, ThinkingLevel: cmd.ThinkingLevel}})
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) approvalList(id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	r.mu.Lock()
+	approvals := make([]protocol.PiApproval, 0)
+	for _, pending := range r.approvals {
+		if pending.session == cmd.NativeID {
+			approvals = append(approvals, pending.approval)
+		}
+	}
+	session := r.sessions[cmd.NativeID]
+	cursor := protocol.PiApprovalCursor{Epoch: newAgyEpoch(), Sequence: 1}
+	if session != nil {
+		cursor = protocol.PiApprovalCursor{Epoch: session.Epoch, Sequence: session.Sequence + 1}
+	}
+	r.mu.Unlock()
+	result := protocol.PiApprovalListResult{Approvals: approvals, Cursor: cursor}
+	if err := result.Validate(cmd.NativeID); err != nil {
+		return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusInternalServerError, OK: false, Error: "approval snapshot invalid"}, nil
+	}
+	body, _ := json.Marshal(result)
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) approvalRespond(id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	r.mu.Lock()
+	pending := r.approvals[cmd.ApprovalID]
+	if pending == nil || pending.session != cmd.NativeID {
+		r.mu.Unlock()
+		return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusNotFound, OK: false, Error: "approval not found"}, nil
+	}
+	delete(r.approvals, cmd.ApprovalID)
+	r.mu.Unlock()
+
+	optionID := ""
+	wantKind := "allow_once"
+	if cmd.Decision == protocol.PiApprovalDecisionReject {
+		wantKind = "reject_once"
+	}
+	for _, option := range pending.options {
+		if option.Kind == wantKind {
+			optionID = option.OptionID
+			break
+		}
+	}
+	response := acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}
+	if optionID != "" {
+		response.Outcome = acp.PermissionOutcome{Outcome: "selected", OptionID: optionID}
+	}
+	select {
+	case pending.outcome <- response:
+	default:
+	}
+	result := protocol.PiApprovalRespondResult{Ok: true, ApprovalID: cmd.ApprovalID}
+	body, _ := json.Marshal(result)
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) approvalClear(id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	r.mu.Lock()
+	for approvalID, pending := range r.approvals {
+		if pending.session != cmd.NativeID {
+			continue
+		}
+		delete(r.approvals, approvalID)
+		select {
+		case pending.outcome <- acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}:
+		default:
+		}
+	}
+	r.mu.Unlock()
+	body, _ := json.Marshal(protocol.PiApprovalClearResult{Cleared: true})
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) errorEnvelope(id string, err error) protocol.Envelope {
+	status := http.StatusBadGateway
+	if acp.IsAuthenticationRequired(err) {
+		status = http.StatusUnauthorized
+	}
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: status, OK: false, Error: "agy request failed"}
+}
+
+func (r *AgyRuntime) nextMessageIDLocked() string {
+	r.nextMsg++
+	return fmt.Sprintf("pim_agy_%d", r.nextMsg)
+}
+
+func (r *AgyRuntime) bumpLocked(session *agySession) {
+	session.Sequence++
+	if session.Sequence == 0 {
+		session.Sequence = 1
+	}
+	session.LastEmit = time.Now()
+}
+
+func newAgyEpoch() string {
+	buffer := make([]byte, 10)
+	if _, err := rand.Read(buffer); err != nil {
+		return "agy0000000000000000"
+	}
+	return "agy" + hex.EncodeToString(buffer)
+}
+
+func agyTimestamp() string {
+	return time.Now().UTC().Format(time.RFC3339Nano)
+}
+
+func agyPublicSession(session *agySession) protocol.PiSession {
+	messageCount := len(session.Messages)
+	if messageCount > protocol.MaxPiMessageCount {
+		messageCount = protocol.MaxPiMessageCount
+	}
+	return protocol.PiSession{
+		NativeID: session.ID, Backend: protocol.BackendAgy, Cwd: session.Cwd,
+		Title: session.Title, MessageCount: messageCount,
+		CreatedAt: agyTimestamp(), ModifiedAt: agyTimestamp(),
+		Persisted: true, Active: session.Loaded,
+	}
+}
+
+func agyContextUsage(session *agySession) *protocol.PiContextUsage {
+	if session.ContextSize <= 0 {
+		return nil
+	}
+	used := session.ContextUsed
+	return &protocol.PiContextUsage{Tokens: &used, ContextWindow: session.ContextSize}
+}

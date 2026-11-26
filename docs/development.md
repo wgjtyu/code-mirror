@@ -188,6 +188,30 @@ still cancels the pending request. The Agent returns bounded error categories
 such as `tool_timed_out` and `approval_rejected` without exposing the command or
 its output.
 
+## Antigravity backend
+
+The Agent can run Google Antigravity CLI (`agy`) next to Pi. The backend is
+optional and starts only when the binary is available.
+
+Install and sign in on the device:
+
+```sh
+brew install --cask antigravity-cli   # versioned install, auto-update disabled
+agy acp --login                       # browser sign-in; paste the code over SSH
+agy models                            # confirm the account's model list
+```
+
+The Agent resolves `agy` from `PATH`. Set `agyBinaryPath` in the Agent config to
+use an explicit path, and `agySandbox` to add `--sandbox` to the ACP server. The
+Agent always sets `AGY_CLI_DISABLE_AUTO_UPDATE=1` so the backend cannot change
+under a running session (ADR-0165).
+
+A session chooses its backend when it is created; the choice is immutable. The
+Agent validates `cwd` against `workspaceRoots` before calling `session/new`, and
+Antigravity runs its own tools inside that process (ADR-0165). If `agy` is not
+installed or not signed in, creation fails with a clear error instead of falling
+back to Pi.
+
 ## Verification
 
 Run the current checks before committing:

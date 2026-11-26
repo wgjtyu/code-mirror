@@ -1,0 +1,517 @@
+package agent
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"code-mirror/apps/agent/internal/acp"
+	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
+)
+
+// handleNotification maps one ACP session/update into the runtime's message
+// state and broadcasts a Pi-compatible chat event.
+func (r *AgyRuntime) handleNotification(method string, params json.RawMessage) {
+	if method != "session/update" {
+		return
+	}
+	var notification struct {
+		SessionID string     `json:"sessionId"`
+		Update    acp.Update `json:"update"`
+	}
+	if err := json.Unmarshal(params, &notification); err != nil || notification.SessionID == "" {
+		return
+	}
+	r.mu.Lock()
+	session := r.sessions[notification.SessionID]
+	if session == nil {
+		session = r.newSessionLocked(notification.SessionID, "")
+	}
+	changed := r.applyUpdateLocked(session, notification.Update)
+	if !changed {
+		r.mu.Unlock()
+		return
+	}
+	r.bumpLocked(session)
+	snapshot := *session
+	snapshot.Messages = append([]protocol.PiChatMessage(nil), session.Messages...)
+	r.mu.Unlock()
+	r.emitChat(&snapshot)
+}
+
+func (r *AgyRuntime) applyUpdateLocked(session *agySession, update acp.Update) bool {
+	switch update.SessionUpdate {
+	case "user_message_chunk":
+		if update.Content == nil || update.Content.Type != "text" || update.Content.Text == "" {
+			return false
+		}
+		session.Messages = append(session.Messages, protocol.PiChatMessage{
+			ID: r.nextMessageIDLocked(), Role: "user", Text: truncateText(update.Content.Text, protocol.MaxPiPromptBytes), CreatedAt: agyTimestamp(),
+		})
+		session.AssistantID = ""
+		r.trimMessagesLocked(session)
+		return true
+	case "agent_message_chunk":
+		if update.Content == nil || update.Content.Type != "text" || update.Content.Text == "" {
+			return false
+		}
+		index := r.assistantIndexLocked(session)
+		session.Messages[index].Text = truncateText(session.Messages[index].Text+update.Content.Text, protocol.MaxPiPromptBytes)
+		return true
+	case "agent_thought_chunk":
+		if update.Content == nil || update.Content.Type != "text" || update.Content.Text == "" {
+			return false
+		}
+		index := r.assistantIndexLocked(session)
+		session.Messages[index].Thinking = truncateText(session.Messages[index].Thinking+update.Content.Text, protocol.MaxPiThinkingBytes)
+		return true
+	case "tool_call", "tool_call_update":
+		if update.ToolCall == nil {
+			return false
+		}
+		index := r.assistantIndexLocked(session)
+		r.applyToolCallLocked(session, index, *update.ToolCall)
+		return true
+	case "usage_update":
+		if update.Size > 0 {
+			session.ContextUsed = update.Used
+			session.ContextSize = update.Size
+		}
+		return false
+	case "session_info_update":
+		if update.Title == "" {
+			return false
+		}
+		session.Title = truncateText(update.Title, protocol.MaxPiTitleBytes)
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *AgyRuntime) assistantIndexLocked(session *agySession) int {
+	if session.AssistantID != "" {
+		for index := len(session.Messages) - 1; index >= 0; index-- {
+			if session.Messages[index].ID == session.AssistantID {
+				return index
+			}
+		}
+	}
+	session.AssistantID = r.nextMessageIDLocked()
+	session.Messages = append(session.Messages, protocol.PiChatMessage{ID: session.AssistantID, Role: "assistant", CreatedAt: agyTimestamp()})
+	r.trimMessagesLocked(session)
+	return len(session.Messages) - 1
+}
+
+func (r *AgyRuntime) trimMessagesLocked(session *agySession) {
+	if len(session.Messages) <= agyMaxMessages {
+		return
+	}
+	session.Messages = session.Messages[len(session.Messages)-agyMaxMessages:]
+}
+
+func (r *AgyRuntime) applyToolCallLocked(session *agySession, messageIndex int, call acp.ToolCall) {
+	message := &session.Messages[messageIndex]
+	tool := protocol.PiToolCall{
+		ID:     sanitizeToolID(call.ToolCallID),
+		Name:   agyToolName(call.Kind),
+		Input:  agyToolInput(call, session.Cwd),
+		Status: agyToolStatus(call.Status),
+	}
+	if tool.Name != "write" && tool.Name != "edit" && tool.Status == "completed" {
+		tool.Output = truncateText(string(call.RawOutput), protocol.MaxPiToolOutputBytes)
+	}
+	if tool.ID == "" {
+		tool.ID = sanitizeToolID(call.Title)
+	}
+	if state, ok := session.Tools[tool.ID]; ok && state.index < len(message.Tools) {
+		message.Tools[state.index] = tool
+		return
+	}
+	if len(message.Tools) >= protocol.MaxPiToolCallsPerMessage {
+		return
+	}
+	session.Tools[tool.ID] = agyToolState{index: len(message.Tools)}
+	message.Tools = append(message.Tools, tool)
+}
+
+func (r *AgyRuntime) emitChat(session *agySession) {
+	if session == nil || len(session.Messages) == 0 {
+		return
+	}
+	status := "idle"
+	if session.Busy {
+		status = "busy"
+	}
+	event := protocol.PiChatEvent{
+		Type: "chat.replaced", SessionID: session.ID, Cwd: session.Cwd,
+		Epoch: session.Epoch, Sequence: session.Sequence, Status: status,
+		Messages: session.Messages, ContextUsage: agyContextUsage(session),
+	}
+	if err := event.Validate(); err != nil {
+		r.logger.Debug("agy chat event rejected", zap.Error(err))
+		return
+	}
+	body, err := json.Marshal(event)
+	if err != nil {
+		return
+	}
+	r.broadcast(protocol.Envelope{Event: "pi", ProjectPath: session.Cwd, Body: body})
+}
+
+func (r *AgyRuntime) broadcast(envelope protocol.Envelope) {
+	r.mu.Lock()
+	subscribers := make([]*agySubscriber, 0, len(r.subscribers))
+	for _, subscriber := range r.subscribers {
+		subscribers = append(subscribers, subscriber)
+	}
+	r.mu.Unlock()
+	for _, subscriber := range subscribers {
+		select {
+		case subscriber.events <- envelope:
+		default:
+			// 保留最新事件；Web 会用权威历史快照修复序号缺口。
+			select {
+			case <-subscriber.events:
+			default:
+			}
+			select {
+			case subscriber.events <- envelope:
+			default:
+			}
+		}
+	}
+}
+
+// SubscribeEvents registers one event stream. Pi 的事件信封被复用，因为会话
+// ID 在全设备范围内唯一（ADR-0163）。
+func (r *AgyRuntime) SubscribeEvents(ctx context.Context, request protocol.Envelope, emit func(protocol.Envelope) error) error {
+	if request.Method != http.MethodGet || request.Path != "/event" || request.SubscriptionID == "" || request.Target != protocol.RouteTargetPi {
+		return errors.New("invalid agy event subscription")
+	}
+	if r.Status().State != AgyStateReady {
+		return errors.New("agy backend is not available")
+	}
+	token := r.registerSubscriber(request.SubscriptionID)
+	defer r.unregisterSubscriber(request.SubscriptionID, token)
+
+	r.mu.Lock()
+	snapshots := make([]protocol.Envelope, 0, len(r.sessions))
+	for _, session := range r.sessions {
+		if len(session.Messages) == 0 {
+			continue
+		}
+		snapshot := *session
+		snapshot.Messages = append([]protocol.PiChatMessage(nil), session.Messages...)
+		status := "idle"
+		if session.Busy {
+			status = "busy"
+		}
+		event := protocol.PiChatEvent{
+			Type: "chat.replaced", SessionID: session.ID, Cwd: session.Cwd,
+			Epoch: session.Epoch, Sequence: session.Sequence, Status: status,
+			Messages: snapshot.Messages, ContextUsage: agyContextUsage(session),
+		}
+		if body, err := json.Marshal(event); err == nil && event.Validate() == nil {
+			snapshots = append(snapshots, protocol.Envelope{Event: "pi", ProjectPath: session.Cwd, Body: body})
+		}
+	}
+	r.mu.Unlock()
+
+	r.mu.Lock()
+	subscriber := r.subscribers[request.SubscriptionID]
+	r.mu.Unlock()
+	if subscriber == nil {
+		return errors.New("agy event subscriber vanished")
+	}
+	for _, snapshot := range snapshots {
+		if err := emit(snapshot); err != nil {
+			return err
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case event, ok := <-subscriber.events:
+			if !ok {
+				return nil
+			}
+			if err := emit(event); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (r *AgyRuntime) registerSubscriber(id string) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nextSub++
+	r.subscribers[id] = &agySubscriber{events: make(chan protocol.Envelope, 16)}
+	return r.nextSub
+}
+
+func (r *AgyRuntime) unregisterSubscriber(id string, token uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if token != r.nextSub {
+		return
+	}
+	delete(r.subscribers, id)
+}
+
+// handlePermissionRequest turns an ACP permission request into a pending
+// approval and blocks this request handler until the user answers. It runs on
+// its own goroutine, so the ACP reader keeps processing updates (ADR-0165).
+func (r *AgyRuntime) handlePermissionRequest(method string, params json.RawMessage) (any, error) {
+	if method != "session/request_permission" {
+		return nil, &acp.RPCError{Code: -32601, Message: "unsupported request " + method}
+	}
+	var request acp.PermissionRequest
+	if err := json.Unmarshal(params, &request); err != nil {
+		return nil, &acp.RPCError{Code: -32602, Message: "invalid permission request"}
+	}
+	sessionCwd := ""
+	r.mu.Lock()
+	if session := r.sessions[request.SessionID]; session != nil {
+		sessionCwd = session.Cwd
+	}
+	r.mu.Unlock()
+	approval, err := agyApproval(request, sessionCwd)
+	if err != nil {
+		return nil, &acp.RPCError{Code: -32602, Message: err.Error()}
+	}
+	pending := &agyPendingApproval{approval: approval, options: request.Options, outcome: make(chan acp.PermissionResponse, 1), session: request.SessionID}
+	r.mu.Lock()
+	r.approvals[approval.ID] = pending
+	session := r.sessions[request.SessionID]
+	if session != nil {
+		r.bumpLocked(session)
+	}
+	r.mu.Unlock()
+	r.emitApprovals(request.SessionID)
+
+	select {
+	case response := <-pending.outcome:
+		r.emitApprovals(request.SessionID)
+		return response, nil
+	case <-time.After(agyApprovalLimit):
+		r.mu.Lock()
+		delete(r.approvals, approval.ID)
+		r.mu.Unlock()
+		r.emitApprovals(request.SessionID)
+		return acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}, nil
+	}
+}
+
+func (r *AgyRuntime) emitApprovals(sessionID string) {
+	r.mu.Lock()
+	session := r.sessions[sessionID]
+	epoch, sequence := newAgyEpoch(), uint64(1)
+	cwd := ""
+	if session != nil {
+		epoch, sequence, cwd = session.Epoch, session.Sequence+1, session.Cwd
+	}
+	approvals := make([]protocol.PiApproval, 0)
+	for _, pending := range r.approvals {
+		if pending.session == sessionID {
+			approvals = append(approvals, pending.approval)
+		}
+	}
+	r.mu.Unlock()
+	event := protocol.PiApprovalEvent{Type: protocol.PiApprovalEventReplaced, SessionID: sessionID, Cwd: cwd, Epoch: epoch, Sequence: sequence, Approvals: approvals}
+	if err := event.Validate(); err != nil {
+		r.logger.Debug("agy approval event rejected", zap.Error(err))
+		return
+	}
+	body, err := json.Marshal(event)
+	if err != nil {
+		return
+	}
+	r.broadcast(protocol.Envelope{Event: "pi-approval", ProjectPath: cwd, Body: body})
+}
+
+func agyApproval(request acp.PermissionRequest, cwd string) (protocol.PiApproval, error) {
+	call := request.ToolCall
+	if call == nil {
+		call = &acp.ToolCall{}
+	}
+	path, command := agyApprovalScope(*call)
+	tool := "bash"
+	if command == "" {
+		tool = "edit"
+		if strings.Contains(call.Kind, "read") || strings.Contains(call.Kind, "search") {
+			tool = "read"
+		}
+	}
+	if tool == "bash" && command == "" {
+		command = "antigravity:" + sanitizeToolID(call.Title)
+	}
+	approval := protocol.PiApproval{
+		ID:        newApprovalID(),
+		SessionID: request.SessionID,
+		Tool:      tool,
+		CreatedAt: agyTimestamp(),
+	}
+	if tool == "bash" {
+		approval.Command = truncateText(command, protocol.MaxPiApprovalCommandBytes)
+	} else {
+		// 审批路径必须是绝对且 clean 的路径；工具卡片仍使用工作区相对路径。
+		if path == "" {
+			path = cwd
+		}
+		if !filepath.IsAbs(path) && cwd != "" {
+			path = filepath.Join(cwd, path)
+		}
+		approval.Path = truncateText(filepath.Clean(path), protocol.MaxPiApprovalPathBytes)
+	}
+	if err := approval.Validate(); err != nil {
+		return protocol.PiApproval{}, err
+	}
+	return approval, nil
+}
+
+func agyApprovalScope(call acp.ToolCall) (path string, command string) {
+	if len(call.Locations) > 0 {
+		path = call.Locations[0].Path
+	}
+	var input map[string]any
+	_ = json.Unmarshal(call.RawInput, &input)
+	for _, key := range []string{"Path", "path", "TargetFile", "file_path", "directory_path"} {
+		if value, ok := input[key].(string); ok && value != "" {
+			path = value
+			break
+		}
+	}
+	for _, key := range []string{"CommandLine", "command", "Command"} {
+		if value, ok := input[key].(string); ok && value != "" {
+			command = value
+			break
+		}
+	}
+	return path, command
+}
+
+func newApprovalID() string {
+	buffer := make([]byte, 8)
+	if _, err := rand.Read(buffer); err != nil {
+		return "pia_agy00000000"
+	}
+	return "pia_" + hex.EncodeToString(buffer)
+}
+
+func sanitizeToolID(value string) string {
+	var builder strings.Builder
+	for _, char := range value {
+		if (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') || (char >= '0' && char <= '9') || char == '_' || char == '-' || char == '.' {
+			builder.WriteRune(char)
+		}
+	}
+	id := builder.String()
+	if id == "" {
+		id = "call"
+	}
+	if len(id) > 64 {
+		id = id[:64]
+	}
+	return id
+}
+
+func agyToolName(kind string) string {
+	switch kind {
+	case "read":
+		return "read"
+	case "search":
+		return "grep"
+	case "edit", "delete", "move":
+		return "write"
+	case "execute":
+		return "bash"
+	default:
+		return "read"
+	}
+}
+
+func agyToolStatus(status string) string {
+	switch status {
+	case "completed":
+		return "completed"
+	case "failed":
+		return "error"
+	default:
+		return "running"
+	}
+}
+
+func agyToolInput(call acp.ToolCall, cwd string) map[string]any {
+	path := ""
+	if len(call.Locations) > 0 {
+		path = call.Locations[0].Path
+	}
+	var raw map[string]any
+	_ = json.Unmarshal(call.RawInput, &raw)
+	if path == "" {
+		for _, key := range []string{"Path", "path", "TargetFile", "file_path", "directory_path"} {
+			if value, ok := raw[key].(string); ok && value != "" {
+				path = value
+				break
+			}
+		}
+	}
+	path = publicToolPath(path, cwd)
+	switch agyToolName(call.Kind) {
+	case "bash":
+		command := ""
+		for _, key := range []string{"CommandLine", "command", "Command"} {
+			if value, ok := raw[key].(string); ok && value != "" {
+				command = value
+				break
+			}
+		}
+		if command == "" {
+			command = "antigravity:" + sanitizeToolID(call.Title)
+		}
+		return map[string]any{"command": truncateText(command, protocol.MaxPiToolCommandBytes)}
+	case "grep":
+		pattern := "*"
+		for _, key := range []string{"Query", "query", "Pattern", "pattern"} {
+			if value, ok := raw[key].(string); ok && value != "" {
+				pattern = value
+				break
+			}
+		}
+		return map[string]any{"path": path, "pattern": truncateText(pattern, 200)}
+	default:
+		return map[string]any{"path": path}
+	}
+}
+
+func publicToolPath(path, cwd string) string {
+	if path == "" {
+		return "."
+	}
+	if cwd != "" {
+		if relative, err := filepath.Rel(cwd, path); err == nil && !strings.HasPrefix(relative, "..") {
+			if relative == "." {
+				return "."
+			}
+			return filepath.ToSlash(relative)
+		}
+	}
+	return filepath.Base(path)
+}
+
+func truncateText(value string, limit int) string {
+	if limit <= 0 || len(value) <= limit {
+		return value
+	}
+	return value[:limit]
+}

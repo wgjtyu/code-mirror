@@ -28,6 +28,7 @@ type BackendRouter struct {
 	config   Config
 	logger   *zap.Logger
 	pi       *PiRuntime
+	agy      *AgyRuntime
 	direct   *DirectManager
 	piNotify *PiNotifyEmitter
 
@@ -52,6 +53,7 @@ func NewBackendRouterWithDiagnostics(config Config, logger *zap.Logger, diagnost
 	piNotify := NewPiNotifyEmitter(logger)
 	rt.piNotify = piNotify
 	rt.pi = NewPiRuntimeWithObservability(config, logger, diagnostics, piNotify)
+	rt.agy = NewAgyRuntime(config, logger)
 	// The direct data plane is device-scoped. NewDirectManager takes the
 	// router as its backend, so the assignment must stay after pi is set.
 	rt.direct = NewDirectManager(config.DeviceID, rt)
@@ -150,6 +152,19 @@ func (rt *BackendRouter) Handle(ctx context.Context, request protocol.Envelope) 
 	}
 	switch target {
 	case protocol.RouteTargetPi:
+		backend, operation, _ := routerBackendAndOperation(request.Body)
+		if backend == protocol.BackendAgy {
+			if rt.agy == nil {
+				return rt.unavailable(request.ID, "agy backend is not available"), nil
+			}
+			return rt.agy.Handle(ctx, request)
+		}
+		if backend != "" && backend != protocol.BackendPi {
+			return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "unsupported backend"}, nil
+		}
+		if operation == protocol.PiOpSessionList {
+			return rt.handleSessionListMerged(ctx, request, pi)
+		}
 		if pi == nil {
 			return rt.unavailable(request.ID, "pi backend is not available"), nil
 		}
@@ -293,10 +308,15 @@ func (rt *BackendRouter) handleAgent(ctx context.Context, request protocol.Envel
 func (rt *BackendRouter) aggregateBackendCapabilities(request protocol.Envelope) (protocol.Envelope, error) {
 	resp := backendCapabilities{}
 	if rt.pi != nil {
-		resp.Backends = append(resp.Backends, "pi")
+		resp.Backends = append(resp.Backends, protocol.BackendPi)
 		if status := rt.pi.Status(); status.Capabilities != nil {
 			resp.Pi = status.Capabilities
 		}
+	}
+	if rt.agy != nil {
+		resp.Backends = append(resp.Backends, protocol.BackendAgy)
+		capabilities := rt.agy.Capabilities()
+		resp.Agy = &capabilities
 	}
 	body, err := json.Marshal(resp)
 	if err != nil {
@@ -311,6 +331,12 @@ func (rt *BackendRouter) aggregateGlobalHealth(request protocol.Envelope) (proto
 	if rt.pi != nil {
 		resp.Pi = rt.piHealth()
 		if !resp.Pi.Healthy {
+			resp.Degraded = true
+		}
+	}
+	if rt.agy != nil {
+		resp.Agy = rt.agyHealth()
+		if !resp.Agy.Healthy {
 			resp.Degraded = true
 		}
 	}
@@ -368,11 +394,38 @@ func (rt *BackendRouter) EventHandler() EventHandler {
 		defer rt.decrementActive()
 		rt.mu.Lock()
 		pi := rt.pi
+		agy := rt.agy
 		rt.mu.Unlock()
-		if env.Target == protocol.RouteTargetPi && pi != nil {
-			return pi.SubscribeEvents(ctx, env, emit)
+		if env.Target != protocol.RouteTargetPi {
+			return fmt.Errorf("unsupported event target")
 		}
-		return fmt.Errorf("unsupported event target")
+		var wg sync.WaitGroup
+		results := make(chan error, 2)
+		subscribe := func(run func() error) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				results <- run()
+			}()
+		}
+		if pi != nil {
+			subscribe(func() error { return pi.SubscribeEvents(ctx, env, emit) })
+		}
+		if agy != nil && agy.Status().State == AgyStateReady {
+			subscribe(func() error { return agy.SubscribeEvents(ctx, env, emit) })
+		}
+		wg.Wait()
+		close(results)
+		var firstErr error
+		for err := range results {
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		if pi == nil && agy == nil {
+			return fmt.Errorf("unsupported event target")
+		}
+		return firstErr
 	}
 }
 
@@ -450,13 +503,18 @@ func (rt *BackendRouter) Stop() *PiRuntime {
 	}
 	direct := rt.direct
 	pi := rt.pi
+	agy := rt.agy
 	// Detach the direct manager so a later Handle cannot serve a stopped router.
 	rt.direct = nil
 	rt.pi = nil
+	rt.agy = nil
 	rt.mu.Unlock()
 
 	if direct != nil {
 		direct.CloseAll()
+	}
+	if agy != nil {
+		agy.Stop()
 	}
 	return pi
 }
@@ -469,12 +527,14 @@ func (rt *BackendRouter) unavailable(id, msg string) protocol.Envelope {
 type backendCapabilities struct {
 	Backends []string               `json:"backends"`
 	Pi       *PiRuntimeCapabilities `json:"pi,omitempty"`
+	Agy      *AgyCapabilities       `json:"agy,omitempty"`
 }
 
 // routerHealth is the GET /global/health body.
 type routerHealth struct {
 	Degraded bool           `json:"degraded"`
 	Pi       *backendHealth `json:"pi,omitempty"`
+	Agy      *backendHealth `json:"agy,omitempty"`
 }
 
 type backendHealth struct {
@@ -483,4 +543,160 @@ type backendHealth struct {
 	Running   bool   `json:"running,omitempty"`
 	Status    string `json:"status,omitempty"`
 	Error     string `json:"error,omitempty"`
+}
+
+// routerBackendAndOperation 从原始请求体读取后端与操作。它只用于路由，不替代
+// 各运行时的严格解码。
+func routerBackendAndOperation(body []byte) (string, string, bool) {
+	if len(body) == 0 {
+		return "", "", false
+	}
+	var peek struct {
+		Backend   string `json:"backend"`
+		Operation string `json:"operation"`
+	}
+	if err := json.Unmarshal(body, &peek); err != nil {
+		return "", "", false
+	}
+	backend := protocol.NormalizeBackend(peek.Backend)
+	if peek.Backend == "" {
+		backend = ""
+	}
+	return backend, peek.Operation, true
+}
+
+// handleSessionListMerged 在会话目录请求未指定后端时合并两个后端的结果。
+// 单个后端失败不会丢弃另一个后端的结果；两者都失败时返回 Pi 的响应。
+func (rt *BackendRouter) handleSessionListMerged(ctx context.Context, request protocol.Envelope, pi *PiRuntime) (protocol.Envelope, error) {
+	rt.mu.Lock()
+	agy := rt.agy
+	rt.mu.Unlock()
+
+	var piResponse protocol.Envelope
+	var piErr error
+	if pi != nil {
+		piResponse, piErr = pi.Handle(ctx, request)
+	}
+	if agy == nil || agy.Status().State != AgyStateReady {
+		if pi != nil {
+			return piResponse, piErr
+		}
+		return rt.unavailable(request.ID, "no coding backend is available"), nil
+	}
+	agyRequest := request
+	agyRequest.Body = withBackend(request.Body, protocol.BackendAgy)
+	agyResponse, agyErr := agy.Handle(ctx, agyRequest)
+	if pi == nil || !piResponse.OK {
+		return agyResponse, agyErr
+	}
+	if agyErr != nil || !agyResponse.OK {
+		return piResponse, piErr
+	}
+	merged, err := mergePiSessionLists(piResponse, agyResponse)
+	if err != nil {
+		return piResponse, piErr
+	}
+	return merged, nil
+}
+
+func withBackend(body []byte, backend string) []byte {
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return body
+	}
+	encoded, err := json.Marshal(backend)
+	if err != nil {
+		return body
+	}
+	payload["backend"] = encoded
+	merged, err := json.Marshal(payload)
+	if err != nil {
+		return body
+	}
+	return merged
+}
+
+func mergePiSessionLists(piResponse, agyResponse protocol.Envelope) (protocol.Envelope, error) {
+	var piList, agyList protocol.PiSessionListResults
+	if err := json.Unmarshal(piResponse.Body, &piList); err != nil {
+		return piResponse, err
+	}
+	if err := json.Unmarshal(agyResponse.Body, &agyList); err != nil {
+		return piResponse, err
+	}
+	seen := make(map[string]bool, len(piList.Sessions))
+	merged := make([]protocol.PiSession, 0, len(piList.Sessions)+len(agyList.Sessions))
+	for _, session := range piList.Sessions {
+		seen[session.NativeID] = true
+		merged = append(merged, session)
+	}
+	for _, session := range agyList.Sessions {
+		if seen[session.NativeID] {
+			continue
+		}
+		merged = append(merged, session)
+	}
+	body, err := json.Marshal(protocol.PiSessionListResults{Sessions: merged})
+	if err != nil {
+		return piResponse, err
+	}
+	piResponse.Body = body
+	return piResponse, nil
+}
+
+// StartAgy launches the Antigravity backend. It is synchronous because the ACP
+// handshake is fast; failures are reported through AgyStatus instead of
+// blocking the tunnel.
+func (rt *BackendRouter) StartAgy(ctx context.Context) error {
+	rt.mu.Lock()
+	if rt.stopped || rt.agy == nil {
+		rt.mu.Unlock()
+		return nil
+	}
+	rt.active++
+	agy := rt.agy
+	rt.mu.Unlock()
+	defer rt.decrementActive()
+	return agy.Start(ctx)
+}
+
+// AgyStatus returns the Antigravity backend status snapshot.
+func (rt *BackendRouter) AgyStatus() AgyStatus {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.stopped || rt.agy == nil {
+		return AgyStatus{State: AgyStateStopped}
+	}
+	return rt.agy.Status()
+}
+
+// SupportsAgy reports whether the Antigravity runtime is present.
+func (rt *BackendRouter) SupportsAgy() bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return !rt.stopped && rt.agy != nil
+}
+
+func (rt *BackendRouter) agyHealth() *backendHealth {
+	h := &backendHealth{Status: "unknown"}
+	rt.mu.Lock()
+	agy := rt.agy
+	rt.mu.Unlock()
+	if agy == nil {
+		return h
+	}
+	status := agy.Status()
+	switch status.State {
+	case AgyStateReady:
+		h.Available, h.Running, h.Healthy, h.Status = true, true, true, "ready"
+	case AgyStateStarting:
+		h.Status = "starting"
+	case AgyStateUnhealthy:
+		h.Status, h.Error = "unhealthy", status.Error
+	case AgyStateNotConfigured:
+		h.Status = "not_configured"
+	default:
+		h.Status = "stopped"
+	}
+	return h
 }

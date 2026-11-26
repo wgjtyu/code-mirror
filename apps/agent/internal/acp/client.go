@@ -79,13 +79,16 @@ type rpcResponse struct {
 
 // Client is one ACP connection to an `agy acp` child process.
 type Client struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	stderr io.ReadCloser
-	opts   Options
+	cmd            *exec.Cmd
+	stdin          io.WriteCloser
+	stdout         io.ReadCloser
+	stderr         io.ReadCloser
+	opts           Options
+	onRequest      RequestHandler
+	onNotification NotificationHandler
 
 	writeMu sync.Mutex
+	handler sync.RWMutex
 	mu      sync.Mutex
 	pending map[int64]*pendingCall
 	nextID  int64
@@ -125,17 +128,28 @@ func Start(opts Options) (*Client, error) {
 		return nil, fmt.Errorf("acp: start %s: %w", opts.BinaryPath, err)
 	}
 	client := &Client{
-		cmd:     cmd,
-		stdin:   stdin,
-		stdout:  stdout,
-		stderr:  stderr,
-		opts:    opts,
-		pending: make(map[int64]*pendingCall),
-		done:    make(chan struct{}),
+		cmd:            cmd,
+		stdin:          stdin,
+		stdout:         stdout,
+		stderr:         stderr,
+		opts:           opts,
+		onRequest:      opts.OnRequest,
+		onNotification: opts.OnNotification,
+		pending:        make(map[int64]*pendingCall),
+		done:           make(chan struct{}),
 	}
 	go client.readLoop()
 	go func() { _, _ = io.Copy(io.Discard, stderr) }()
 	return client, nil
+}
+
+// SetHandlers replaces the request and notification handlers. The runtime calls
+// it after construction so the handlers can reference the runtime itself.
+func (c *Client) SetHandlers(onRequest RequestHandler, onNotification NotificationHandler) {
+	c.handler.Lock()
+	c.onRequest = onRequest
+	c.onNotification = onNotification
+	c.handler.Unlock()
 }
 
 // OnExit registers a callback that runs once when the reader loop ends. It is
@@ -365,8 +379,11 @@ func (c *Client) dispatch(message inboundMessage) {
 		default:
 		}
 	case message.Method != "":
-		if c.opts.OnNotification != nil {
-			c.opts.OnNotification(message.Method, message.Params)
+		c.handler.RLock()
+		onNotification := c.onNotification
+		c.handler.RUnlock()
+		if onNotification != nil {
+			onNotification(message.Method, message.Params)
 		}
 	}
 }
@@ -376,11 +393,14 @@ func (c *Client) handleRequest(message inboundMessage) {
 	if err := json.Unmarshal(message.ID, &id); err != nil {
 		return
 	}
-	if c.opts.OnRequest == nil {
+	c.handler.RLock()
+	onRequest := c.onRequest
+	c.handler.RUnlock()
+	if onRequest == nil {
 		c.writeResponse(id, nil, &RPCError{Code: -32601, Message: "client does not handle " + message.Method})
 		return
 	}
-	result, err := c.opts.OnRequest(message.Method, message.Params)
+	result, err := onRequest(message.Method, message.Params)
 	if err != nil {
 		var rpcErr *RPCError
 		if !errors.As(err, &rpcErr) {

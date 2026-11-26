@@ -441,7 +441,7 @@ func (s *Server) upstreamDeleteSession(ctx context.Context, session sessionResou
 	if err != nil || meta.DeviceID != session.DeviceID || meta.Cwd != session.Directory {
 		return false, nil, sql.ErrNoRows
 	}
-	body, err := json.Marshal(protocol.PiAgentCommand{Operation: protocol.PiOpSessionDelete, Cwd: meta.Cwd, NativeID: meta.NativeID})
+	body, err := json.Marshal(protocol.PiAgentCommand{Operation: protocol.PiOpSessionDelete, Backend: wireBackend(meta.Backend), Cwd: meta.Cwd, NativeID: meta.NativeID})
 	if err != nil {
 		return false, nil, err
 	}

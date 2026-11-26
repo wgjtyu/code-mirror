@@ -109,6 +109,8 @@ import { effectiveAccessRole } from "./accessRoles";
 import { inboxInteractionKey, resolveInboxOperability } from "./inboxPresentation";
 import { interactionBusyKeyMatches } from "./interactionIdentity";
 import { DeviceLifecycleModal } from "./DeviceLifecycleModal";
+import { CreateSessionModal } from "./CreateSessionModal";
+import type { SessionBackend } from "./sessionBackend";
 import { useDeviceLifecycleActions } from "./useDeviceLifecycleActions";
 import { useSessionDeletion } from "./useSessionDeletion";
 import { SessionDeletionModal } from "./SessionDeletionModal";
@@ -270,6 +272,7 @@ export function App() {
     });
   };
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
+  const [createSessionOpen, setCreateSessionOpen] = useState(false);
   const authForms = useAuthForms({
     auth,
     refreshCurrentUser,
@@ -1520,7 +1523,7 @@ export function App() {
     changeSessionModel,
     cloneSession,
     compactSelectedSession,
-    createSession,
+    createSession: openCreateSession,
     forkSession,
     piModelChangePending,
     regenerateSessionTitle,
@@ -1948,6 +1951,14 @@ export function App() {
     accessResourcesReady,
   };
 
+  function openCreateSession() {
+    setCreateSessionOpen(true);
+  }
+  async function submitCreateSession(backend: SessionBackend, title: string) {
+    setCreateSessionOpen(false);
+    await createSession(backend, title);
+  }
+
   return (
     <ConsoleProvider value={consoleContextValue}>
       <MobileOverlayProvider isMobile={Boolean(isMobileConsole)}>
@@ -1975,6 +1986,13 @@ export function App() {
             state={projectDeletion}
             onClose={projectDeletion.close}
             onConfirm={projectDeletion.remove}
+          />
+          <CreateSessionModal
+            opened={createSessionOpen}
+            busy={busyAction === "createSession"}
+            projectLabel={activeDirectory}
+            onClose={() => setCreateSessionOpen(false)}
+            onCreate={submitCreateSession}
           />
           <ConsoleHeader {...consoleHeaderProps} />
           {messageDiagnosticsReporter}

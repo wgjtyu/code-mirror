@@ -1,0 +1,91 @@
+import { useEffect, useState } from "react";
+import {
+  Button,
+  Group,
+  Modal,
+  Radio,
+  Stack,
+  Text,
+  TextInput,
+} from "@mantine/core";
+import type { SessionBackend } from "./sessionBackend";
+
+type CreateSessionModalProps = {
+  opened: boolean;
+  busy?: boolean;
+  projectLabel?: string;
+  onClose: () => void;
+  onCreate: (backend: SessionBackend, title: string) => void;
+};
+
+// 创建会话时选择后端。后端是会话属性，创建后不可修改（ADR-0163）。
+export function CreateSessionModal({
+  opened,
+  busy = false,
+  projectLabel = "",
+  onClose,
+  onCreate,
+}: CreateSessionModalProps) {
+  const [backend, setBackend] = useState<SessionBackend>("pi");
+  const [title, setTitle] = useState("");
+
+  useEffect(() => {
+    if (opened) {
+      setBackend("pi");
+      setTitle("");
+    }
+  }, [opened]);
+
+  return (
+    <Modal
+      opened={opened}
+      onClose={busy ? () => undefined : onClose}
+      title="New session"
+      centered
+    >
+      <Stack gap="md">
+        {projectLabel && (
+          <Text size="sm" c="dimmed">
+            Project: {projectLabel}
+          </Text>
+        )}
+        <Radio.Group
+          label="Backend"
+          value={backend}
+          onChange={(value) => setBackend(value as SessionBackend)}
+        >
+          <Stack gap="xs" mt="xs">
+            <Radio
+              value="pi"
+              label="Pi"
+              description="Local Pi SDK runtime. Supports forks and model catalog."
+            />
+            <Radio
+              value="agy"
+              label="Antigravity"
+              description="Google Antigravity CLI. Uses your signed-in plan and quota."
+            />
+          </Stack>
+        </Radio.Group>
+        <TextInput
+          label="Title"
+          placeholder="Optional"
+          value={title}
+          onChange={(event) => setTitle(event.currentTarget.value)}
+          maxLength={256}
+        />
+        <Group justify="flex-end" gap="sm">
+          <Button variant="subtle" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button
+            loading={busy}
+            onClick={() => onCreate(backend, title.trim())}
+          >
+            Create
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}

@@ -1,4 +1,4 @@
-import { ActionIcon, Card, Group, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Card, Group, Text, Tooltip } from "@mantine/core";
 import { useClipboard } from "@mantine/hooks";
 import {
   IconCheck,
@@ -9,6 +9,7 @@ import {
 import { ResourceAccessRole, Session } from "./api";
 import { canDeleteSession, canOperate, canShare } from "./accessRoles";
 import { SessionStatusBadge } from "./SessionStatusBadge";
+import { sessionBackendColor, sessionBackendLabel } from "./sessionBackend";
 import { SessionCardStatus } from "./sessionCardStatus";
 import {
   SessionActivity,
@@ -89,6 +90,14 @@ export function SessionCard({
             <Text className="session-card-title" fw={700}>
               {session.title || "Untitled session"}
             </Text>
+            <Badge
+              className="session-backend-badge"
+              color={sessionBackendColor(session.backend)}
+              size="xs"
+              variant="light"
+            >
+              {sessionBackendLabel(session.backend)}
+            </Badge>
             {recentlyIdle && (
               <span
                 className="idle-notice-dot"

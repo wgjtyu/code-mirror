@@ -414,6 +414,13 @@ func (a *DesktopApp) restartLocked() *agent.PiRuntime {
 		}
 	}
 
+	// Antigravity 后端与 Pi 独立启动；失败只影响自己的状态（ADR-0164）。
+	if router.SupportsAgy() {
+		if err := router.StartAgy(piCtx); err != nil {
+			a.logger.Warn("agent agy runtime failed to launch", zap.Error(err))
+		}
+	}
+
 	// Bind OnStatus to this router generation: a stale tunnel (whose runCtx
 	// was canceled by a later restart) must not overwrite the connection
 	// status of the current router. The callback updates state only while

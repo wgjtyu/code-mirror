@@ -96,6 +96,10 @@ type Config struct {
 	PiNodePath       string `json:"-"`
 	PiBridgePath     string `json:"-"`
 	PiApprovalDBPath string `json:"-"`
+	// AgyBinaryPath 为空时自动在 PATH 中查找 agy。它只用于本机运行时，不进入
+	// Cloud 配置（ADR-0165）。
+	AgyBinaryPath string `json:"agyBinaryPath,omitempty"`
+	AgySandbox    bool   `json:"agySandbox,omitempty"`
 
 	WorkspaceRoots                   []string `json:"workspaceRoots"`
 	UpdateURL                        string   `json:"updateUrl"`

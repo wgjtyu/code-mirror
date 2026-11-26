@@ -1,0 +1,263 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"code-mirror/apps/agent/internal/acp"
+	"code-mirror/packages/protocol"
+)
+
+type stubAgyClient struct {
+	mu        sync.Mutex
+	onRequest acp.RequestHandler
+	onNotify  acp.NotificationHandler
+	onExit    func(error)
+	sessions  []acp.SessionSummary
+	nextID    string
+	promptFn  func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error)
+	closed    bool
+}
+
+func (s *stubAgyClient) Initialize(ctx context.Context) (*acp.InitializeResult, error) {
+	return &acp.InitializeResult{
+		ProtocolVersion: acp.ProtocolVersion,
+		AgentInfo:       acp.AgentInfo{Name: "Stub", Version: "1.5.17"},
+		AgentCapabilities: acp.Capabilities{
+			LoadSession: true,
+			Prompt:      acp.PromptCapabilities{Image: true, EmbeddedContext: true},
+			Session:     acp.SessionCapabilities{List: json.RawMessage(`{}`), Close: json.RawMessage(`{}`)},
+		},
+	}, nil
+}
+func (s *stubAgyClient) NewSession(ctx context.Context, cwd string, _ []string, _ string) (*acp.NewSessionResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessions = append(s.sessions, acp.SessionSummary{SessionID: s.nextID, Cwd: cwd, Title: "Stub session"})
+	return &acp.NewSessionResult{
+		SessionID: s.nextID,
+		Models:    &acp.SessionModelState{CurrentModelID: "gemini-4-hydrogen", AvailableModels: []acp.ModelInfo{{ModelID: "gemini-4-hydrogen", Name: "Gemini 4 Hydrogen"}}},
+		Modes:     &acp.SessionModeState{CurrentModeID: "default", AvailableModes: []acp.SessionMode{{ID: "default", Name: "Default"}}},
+	}, nil
+}
+func (s *stubAgyClient) LoadSession(ctx context.Context, sessionID, cwd string) (*acp.NewSessionResult, error) {
+	return &acp.NewSessionResult{SessionID: sessionID}, nil
+}
+func (s *stubAgyClient) ListSessions(ctx context.Context) ([]acp.SessionSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]acp.SessionSummary(nil), s.sessions...), nil
+}
+func (s *stubAgyClient) CloseSession(ctx context.Context, sessionID string) error { return nil }
+func (s *stubAgyClient) Prompt(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error) {
+	if s.promptFn != nil {
+		return s.promptFn(ctx, sessionID, content)
+	}
+	return &acp.PromptResult{StopReason: "end_turn"}, nil
+}
+func (s *stubAgyClient) Cancel(ctx context.Context, sessionID string) error { return nil }
+func (s *stubAgyClient) SetModel(ctx context.Context, sessionID, modelID string) error {
+	return nil
+}
+func (s *stubAgyClient) SetMode(ctx context.Context, sessionID, modeID string) error { return nil }
+func (s *stubAgyClient) Authenticate(ctx context.Context, methodID string) error     { return nil }
+func (s *stubAgyClient) Logout(ctx context.Context) error                            { return nil }
+func (s *stubAgyClient) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	return nil
+}
+func (s *stubAgyClient) SetHandlers(onRequest acp.RequestHandler, onNotification acp.NotificationHandler) {
+	s.mu.Lock()
+	s.onRequest, s.onNotify = onRequest, onNotification
+	s.mu.Unlock()
+}
+func (s *stubAgyClient) OnExit(fn func(error)) {
+	s.mu.Lock()
+	s.onExit = fn
+	s.mu.Unlock()
+}
+func (s *stubAgyClient) PID() int              { return 4242 }
+func (s *stubAgyClient) Done() <-chan struct{} { return nil }
+
+func newTestAgyRuntime(t *testing.T, stub *stubAgyClient, roots ...string) *AgyRuntime {
+	t.Helper()
+	runtime := NewAgyRuntime(Config{WorkspaceRoots: roots}, nil)
+	runtime.newClient = func(ctx context.Context) (agyClient, error) { return stub, nil }
+	if err := runtime.Start(context.Background()); err != nil {
+		t.Fatalf("start agy runtime: %v", err)
+	}
+	t.Cleanup(runtime.Stop)
+	return runtime
+}
+
+func agyEnvelope(t *testing.T, body string) protocol.Envelope {
+	t.Helper()
+	if len(body) == 0 {
+		t.Fatal("empty body")
+	}
+	return protocol.Envelope{ID: "req-1", Type: protocol.MessageTypeRequest, Method: http.MethodPost, Path: "/cm/coding-agent", CloudOrigin: true, Body: []byte(body)}
+}
+
+func TestAgyRuntimeCreateAndList(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubAgyClient{nextID: "sess-1"}
+	runtime := newTestAgyRuntime(t, stub, root)
+
+	response, err := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.create","cwd":"`+project+`","backend":"agy"}`))
+	if err != nil || !response.OK {
+		t.Fatalf("create: err=%v response=%+v", err, response)
+	}
+	var created protocol.PiSessionResult
+	if err := json.Unmarshal(response.Body, &created); err != nil {
+		t.Fatalf("decode create: %v", err)
+	}
+	if created.Session.Backend != protocol.BackendAgy || created.Session.NativeID != "sess-1" {
+		t.Fatalf("created session = %+v", created.Session)
+	}
+
+	response, err = runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.list","cwd":"`+project+`","backend":"agy"}`))
+	if err != nil || !response.OK {
+		t.Fatalf("list: err=%v response=%+v", err, response)
+	}
+	var listed protocol.PiSessionListResults
+	if err := json.Unmarshal(response.Body, &listed); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(listed.Sessions) != 1 || listed.Sessions[0].Backend != protocol.BackendAgy {
+		t.Fatalf("listed sessions = %+v", listed.Sessions)
+	}
+}
+
+func TestAgyRuntimePromptStreamsAndApproval(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubAgyClient{nextID: "sess-1"}
+	runtime := newTestAgyRuntime(t, stub, root)
+
+	events := make(chan protocol.Envelope, 32)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = runtime.SubscribeEvents(ctx, protocol.Envelope{
+			Method: http.MethodGet, Path: "/event", SubscriptionID: "sub-1",
+			Target: protocol.RouteTargetPi,
+		}, func(event protocol.Envelope) error {
+			events <- event
+			return nil
+		})
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.create","cwd":"`+project+`","backend":"agy"}`))
+	if !response.OK {
+		t.Fatalf("create failed: %+v", response)
+	}
+
+	var permissionOption string
+	stub.mu.Lock()
+	stub.promptFn = func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error) {
+		stub.mu.Lock()
+		onNotify, onRequest := stub.onNotify, stub.onRequest
+		stub.mu.Unlock()
+		onNotify("session/update", json.RawMessage(`{"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}}`))
+		onNotify("session/update", json.RawMessage(`{"sessionId":"sess-1","update":{"sessionUpdate":"tool_call","toolCall":{"toolCallId":"call-1","title":"Edit probe.txt","kind":"edit","status":"pending","rawInput":{"Path":"`+project+`/probe.txt"}}}}`))
+		result, err := onRequest("session/request_permission", json.RawMessage(`{"sessionId":"sess-1","toolCall":{"toolCallId":"call-1","title":"Edit probe.txt","kind":"edit","status":"pending","rawInput":{"Path":"`+project+`/probe.txt"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]}`))
+		if err != nil {
+			return nil, err
+		}
+		permissionOption = result.(acp.PermissionResponse).Outcome.OptionID
+		onNotify("session/update", json.RawMessage(`{"sessionId":"sess-1","update":{"sessionUpdate":"usage_update","used":123,"size":1000}}`))
+		return &acp.PromptResult{StopReason: "end_turn", Usage: &acp.Usage{TotalTokens: 123}}, nil
+	}
+	stub.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.prompt","cwd":"`+project+`","nativeId":"sess-1","prompt":"hi","backend":"agy"}`))
+	}()
+
+	var approval protocol.PiApprovalEvent
+	deadline := time.After(5 * time.Second)
+	for approval.Approvals == nil {
+		select {
+		case event := <-events:
+			if event.Event == "pi-approval" {
+				if err := json.Unmarshal(event.Body, &approval); err != nil {
+					t.Fatalf("decode approval: %v", err)
+				}
+			}
+		case <-deadline:
+			t.Fatal("approval event not received")
+		}
+	}
+	if len(approval.Approvals) != 1 || approval.Approvals[0].Tool != "edit" || approval.Approvals[0].Path != filepath.Join(project, "probe.txt") {
+		t.Fatalf("approval = %+v", approval.Approvals)
+	}
+	respond, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"approval.respond","cwd":"`+project+`","nativeId":"sess-1","approvalId":"`+approval.Approvals[0].ID+`","decision":"once","backend":"agy"}`))
+	if !respond.OK {
+		t.Fatalf("respond failed: %+v", respond)
+	}
+	<-done
+	if permissionOption != "allow" {
+		t.Fatalf("permission option = %q", permissionOption)
+	}
+
+	history, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.history","cwd":"`+project+`","nativeId":"sess-1","backend":"agy"}`))
+	if !history.OK {
+		t.Fatalf("history failed: %+v", history)
+	}
+	var snapshot protocol.PiChatHistoryResult
+	if err := json.Unmarshal(history.Body, &snapshot); err != nil {
+		t.Fatalf("decode history: %v", err)
+	}
+	if len(snapshot.Messages) != 2 || snapshot.Messages[1].Text != "hello" || len(snapshot.Messages[1].Tools) != 1 {
+		t.Fatalf("history = %+v", snapshot.Messages)
+	}
+	if snapshot.ContextUsage == nil || snapshot.ContextUsage.ContextWindow != 1000 {
+		t.Fatalf("context usage = %+v", snapshot.ContextUsage)
+	}
+}
+
+func TestAgyRuntimeRejectsWrongBackendAndOutsideRoots(t *testing.T) {
+	root := t.TempDir()
+	stub := &stubAgyClient{nextID: "sess-1"}
+	runtime := newTestAgyRuntime(t, stub, root)
+
+	wrong, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.list","cwd":"`+root+`","backend":"pi"}`))
+	if wrong.Status != http.StatusBadRequest {
+		t.Fatalf("wrong backend status = %d", wrong.Status)
+	}
+	outside, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.list","cwd":"/etc","backend":"agy"}`))
+	if outside.Status != http.StatusBadRequest {
+		t.Fatalf("outside roots status = %d", outside.Status)
+	}
+}
+
+func TestAgyRuntimeStatus(t *testing.T) {
+	stub := &stubAgyClient{nextID: "sess-1"}
+	runtime := newTestAgyRuntime(t, stub, t.TempDir())
+	status := runtime.Status()
+	if status.State != AgyStateReady || status.Version != "1.5.17" || !status.Configured {
+		t.Fatalf("status = %+v", status)
+	}
+	capabilities := runtime.Capabilities()
+	if !capabilities.Chat || capabilities.SessionFork || !capabilities.ToolApprovals {
+		t.Fatalf("capabilities = %+v", capabilities)
+	}
+}

@@ -16,6 +16,8 @@ export type Device = {
 
 export type Session = {
   id: string;
+  // 会话所属编码后端：pi / agy。空值按 pi 处理（ADR-0163）。
+  backend?: string;
   accessRole?: ResourceAccessRole;
   parentID?: string;
   parentId?: string;
@@ -1221,11 +1223,12 @@ export async function createPiSession(
   deviceId: string,
   projectId: string,
   title?: string,
+  backend?: string,
   options: RequestSignalOptions = {},
 ): Promise<PiSession> {
   const data = await piCodingAgentSend<{ session: PiSession }>(
     deviceId,
-    { operation: 'session.create', projectId, title },
+    { operation: 'session.create', projectId, title, ...(backend && backend !== 'pi' ? { backend } : {}) },
     options,
   );
   useWebStore.getState().rememberPiRouting(deviceId, [data.session]);
