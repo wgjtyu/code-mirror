@@ -122,26 +122,42 @@ func (r *AgyRuntime) trimMessagesLocked(session *agySession) {
 
 func (r *AgyRuntime) applyToolCallLocked(session *agySession, messageIndex int, call acp.ToolCall) {
 	message := &session.Messages[messageIndex]
-	tool := protocol.PiToolCall{
-		ID:     sanitizeToolID(call.ToolCallID),
-		Name:   agyToolName(call.Kind),
-		Input:  agyToolInput(call, session.Cwd),
-		Status: agyToolStatus(call.Status),
+	id := sanitizeToolID(call.ToolCallID)
+	if id == "" || id == "call" {
+		id = sanitizeToolID(call.Title)
 	}
-	if tool.Name != "write" && tool.Name != "edit" && tool.Status == "completed" {
-		tool.Output = truncateText(string(call.RawOutput), protocol.MaxPiToolOutputBytes)
-	}
-	if tool.ID == "" {
-		tool.ID = sanitizeToolID(call.Title)
-	}
-	if state, ok := session.Tools[tool.ID]; ok && state.index < len(message.Tools) {
+	// ACP 的 tool_call_update 可以只带变化的字段；已有条目要保留未变化的
+	// 名称、输入与输出，否则一个只带 status 的更新会把工具改写成 read。
+	if state, ok := session.Tools[id]; ok && state.index < len(message.Tools) {
+		tool := message.Tools[state.index]
+		if call.Kind != "" {
+			tool.Name = agyToolName(call.Kind)
+			tool.Input = agyToolInput(call, session.Cwd)
+		}
+		if call.Status != "" {
+			tool.Status = agyToolStatus(call.Status)
+		}
+		if tool.Name != "write" && tool.Name != "edit" && tool.Status == "completed" && len(call.RawOutput) > 0 {
+			tool.Output = truncateText(string(call.RawOutput), protocol.MaxPiToolOutputBytes)
+		}
 		message.Tools[state.index] = tool
 		return
+	}
+	tool := protocol.PiToolCall{
+		ID: id, Name: agyToolName(call.Kind), Input: agyToolInput(call, session.Cwd),
+	}
+	if call.Status != "" {
+		tool.Status = agyToolStatus(call.Status)
+	} else {
+		tool.Status = "running"
+	}
+	if tool.Name != "write" && tool.Name != "edit" && tool.Status == "completed" && len(call.RawOutput) > 0 {
+		tool.Output = truncateText(string(call.RawOutput), protocol.MaxPiToolOutputBytes)
 	}
 	if len(message.Tools) >= protocol.MaxPiToolCallsPerMessage {
 		return
 	}
-	session.Tools[tool.ID] = agyToolState{index: len(message.Tools)}
+	session.Tools[id] = agyToolState{index: len(message.Tools)}
 	message.Tools = append(message.Tools, tool)
 }
 
@@ -392,12 +408,18 @@ func agyApproval(request acp.PermissionRequest, cwd string) (protocol.PiApproval
 		call = &acp.ToolCall{}
 	}
 	path, command := agyApprovalScope(*call)
-	tool := "bash"
-	if command == "" {
+	var tool string
+	switch call.Kind {
+	case "execute":
+		tool = "bash"
+	case "read", "search":
+		tool = "read"
+	case "edit", "create", "delete", "move", "write":
 		tool = "edit"
-		if strings.Contains(call.Kind, "read") || strings.Contains(call.Kind, "search") {
-			tool = "read"
-		}
+	default:
+		// 其他工具（浏览器、MCP 等）没有对应的 Pi 工具；用 bash 形态展示，
+		// 让审批卡片仍然显示来源（ADR-0165）。
+		tool = "bash"
 	}
 	if tool == "bash" && command == "" {
 		command = "antigravity:" + sanitizeToolID(call.Title)

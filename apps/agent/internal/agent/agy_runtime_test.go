@@ -451,3 +451,40 @@ func TestAgyApprovalScopeNormalizesFileURI(t *testing.T) {
 		t.Fatalf("scope = (%q, %q)", path, command)
 	}
 }
+
+func TestAgyPartialToolUpdateKeepsFields(t *testing.T) {
+	runtime := NewAgyRuntime(Config{}, nil)
+	session := runtime.newSessionLocked("sess-tool", "/work/proj")
+	runtime.mu.Lock()
+	index := runtime.assistantIndexLocked(session)
+	runtime.applyToolCallLocked(session, index, acp.ToolCall{
+		ToolCallID: "call-1", Kind: "edit", Status: "pending",
+		RawInput: json.RawMessage(`{"Path":"/work/proj/a.txt"}`),
+	})
+	runtime.applyToolCallLocked(session, index, acp.ToolCall{ToolCallID: "call-1", Status: "completed"})
+	tool := session.Messages[index].Tools[0]
+	runtime.mu.Unlock()
+
+	if tool.Name != "write" || tool.Status != "completed" {
+		t.Fatalf("tool = %+v", tool)
+	}
+	if tool.Input["path"] != "a.txt" {
+		t.Fatalf("tool input = %+v", tool.Input)
+	}
+	if len(session.Messages[index].Tools) != 1 {
+		t.Fatalf("tools = %+v", session.Messages[index].Tools)
+	}
+}
+
+func TestAgyApprovalUnknownKindUsesCommand(t *testing.T) {
+	approval, err := agyApproval(acp.PermissionRequest{
+		SessionID: "sess-1",
+		ToolCall:  &acp.ToolCall{Kind: "fetch", Title: "Fetch URL"},
+	}, "/work/proj")
+	if err != nil {
+		t.Fatalf("approval: %v", err)
+	}
+	if approval.Tool != "bash" || approval.Command != "antigravity:FetchURL" || approval.Path != "" {
+		t.Fatalf("approval = %+v", approval)
+	}
+}
