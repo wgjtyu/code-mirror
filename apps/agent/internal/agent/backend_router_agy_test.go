@@ -10,7 +10,7 @@ import (
 )
 
 func TestAggregateCapabilitiesOnlyListsReadyAgy(t *testing.T) {
-	runtime := NewAgyRuntime(Config{}, zap.NewNop())
+	runtime := NewAgyRuntime(Config{}, zap.NewNop(), nil)
 	router := &BackendRouter{agy: runtime, logger: zap.NewNop()}
 
 	response, err := router.aggregateBackendCapabilities(protocol.Envelope{})

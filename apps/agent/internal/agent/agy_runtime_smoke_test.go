@@ -27,7 +27,7 @@ func TestAgyRuntimeSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	canonical, _ := filepath.EvalSymlinks(project)
-	runtime := NewAgyRuntime(Config{WorkspaceRoots: []string{root}}, nil)
+	runtime := NewAgyRuntime(Config{WorkspaceRoots: []string{root}}, nil, nil)
 	if err := runtime.Start(context.Background()); err != nil {
 		t.Fatalf("start agy: %v", err)
 	}

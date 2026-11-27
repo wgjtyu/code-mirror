@@ -183,6 +183,9 @@ func (r *AgyRuntime) emitChat(session *agySession) {
 		return
 	}
 	r.broadcast(protocol.Envelope{Event: "pi", ProjectPath: session.Cwd, Body: body})
+	if r.piNotify != nil {
+		r.piNotify.ObserveChatStatus(session.Cwd, session.ID, status, session.Epoch, session.Sequence)
+	}
 }
 
 func (r *AgyRuntime) broadcast(envelope protocol.Envelope) {
@@ -361,6 +364,9 @@ func (r *AgyRuntime) handlePermissionRequest(method string, params json.RawMessa
 	}
 	r.mu.Unlock()
 	r.emitApprovals(request.SessionID)
+	if r.piNotify != nil {
+		r.piNotify.EmitApprovalPending(sessionCwd, request.SessionID, approval.ID)
+	}
 
 	select {
 	case response := <-pending.outcome:
@@ -372,6 +378,31 @@ func (r *AgyRuntime) handlePermissionRequest(method string, params json.RawMessa
 		r.mu.Unlock()
 		r.emitApprovals(request.SessionID)
 		return acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}, nil
+	}
+}
+
+// cancelApprovals 结束某个会话的所有待审批请求，并广播空快照。
+// 取消、关闭、删除与清空审批都必须走这里，避免 Web 一直显示旧卡片。
+func (r *AgyRuntime) cancelApprovals(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	changed := false
+	r.mu.Lock()
+	for approvalID, pending := range r.approvals {
+		if pending.session != sessionID {
+			continue
+		}
+		delete(r.approvals, approvalID)
+		select {
+		case pending.outcome <- acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}:
+		default:
+		}
+		changed = true
+	}
+	r.mu.Unlock()
+	if changed {
+		r.emitApprovals(sessionID)
 	}
 }
 

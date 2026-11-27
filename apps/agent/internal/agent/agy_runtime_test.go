@@ -12,6 +12,7 @@ import (
 
 	"code-mirror/apps/agent/internal/acp"
 	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
 )
 
 type stubAgyClient struct {
@@ -103,7 +104,7 @@ func (s *stubAgyClient) Done() <-chan struct{} { return nil }
 
 func newTestAgyRuntime(t *testing.T, stub *stubAgyClient, roots ...string) *AgyRuntime {
 	t.Helper()
-	runtime := NewAgyRuntime(Config{WorkspaceRoots: roots}, nil)
+	runtime := NewAgyRuntime(Config{WorkspaceRoots: roots}, nil, nil)
 	runtime.newClient = func(ctx context.Context) (agyClient, error) { return stub, nil }
 	if err := runtime.Start(context.Background()); err != nil {
 		t.Fatalf("start agy runtime: %v", err)
@@ -536,7 +537,7 @@ func TestAgyApprovalScopeNormalizesFileURI(t *testing.T) {
 }
 
 func TestAgyPartialToolUpdateKeepsFields(t *testing.T) {
-	runtime := NewAgyRuntime(Config{}, nil)
+	runtime := NewAgyRuntime(Config{}, nil, nil)
 	session := runtime.newSessionLocked("sess-tool", "/work/proj")
 	runtime.mu.Lock()
 	index := runtime.assistantIndexLocked(session)
@@ -570,4 +571,118 @@ func TestAgyApprovalUnknownKindUsesCommand(t *testing.T) {
 	if approval.Tool != "bash" || approval.Command != "antigravity:FetchURL" || approval.Path != "" {
 		t.Fatalf("approval = %+v", approval)
 	}
+}
+
+func TestAgyRuntimeEmitsCompletionNotify(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	emitter := NewPiNotifyEmitter(zap.NewNop())
+	stub := &stubAgyClient{nextID: "sess-1"}
+	runtime := NewAgyRuntime(Config{WorkspaceRoots: []string{root}}, zap.NewNop(), emitter)
+	runtime.newClient = func(context.Context) (agyClient, error) { return stub, nil }
+	if err := runtime.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer runtime.Stop()
+
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.create","cwd":"`+project+`","backend":"agy"}`)); !response.OK {
+		t.Fatalf("create: %+v", response)
+	}
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.prompt","cwd":"`+project+`","nativeId":"sess-1","prompt":"hi","backend":"agy"}`)); !response.OK {
+		t.Fatalf("prompt: %+v", response)
+	}
+	waitForAgyIdle(t, runtime, project, "sess-1")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	event, ok := emitter.next(ctx)
+	if !ok || event.Kind != protocol.PiNotifyCompleted {
+		t.Fatalf("notify event = %+v ok=%t", event, ok)
+	}
+	if event.NativeSessionID != "sess-1" {
+		t.Fatalf("notify session = %q", event.NativeSessionID)
+	}
+}
+
+func TestAgyRuntimeCancelClearsApproval(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	emitter := NewPiNotifyEmitter(zap.NewNop())
+	stub := &stubAgyClient{nextID: "sess-1"}
+	runtime := NewAgyRuntime(Config{WorkspaceRoots: []string{root}}, zap.NewNop(), emitter)
+	runtime.newClient = func(context.Context) (agyClient, error) { return stub, nil }
+	if err := runtime.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer runtime.Stop()
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.create","cwd":"`+project+`","backend":"agy"}`)); !response.OK {
+		t.Fatalf("create: %+v", response)
+	}
+
+	var permissionOutcome acp.PermissionOutcome
+	turnDone := make(chan struct{})
+	stub.mu.Lock()
+	stub.promptFn = func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error) {
+		defer close(turnDone)
+		stub.mu.Lock()
+		onNotify, onRequest := stub.onNotify, stub.onRequest
+		stub.mu.Unlock()
+		onNotify("session/update", json.RawMessage(`{"sessionId":"sess-1","update":{"sessionUpdate":"tool_call","toolCall":{"toolCallId":"call-1","title":"Edit","kind":"edit","status":"pending"}}}`))
+		result, err := onRequest("session/request_permission", json.RawMessage(`{"sessionId":"sess-1","toolCall":{"toolCallId":"call-1","title":"Edit","kind":"edit","status":"pending"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]}`))
+		if err != nil {
+			return nil, err
+		}
+		permissionOutcome = result.(acp.PermissionResponse).Outcome
+		return &acp.PromptResult{StopReason: "cancelled"}, nil
+	}
+	stub.mu.Unlock()
+
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.prompt","cwd":"`+project+`","nativeId":"sess-1","prompt":"go","backend":"agy"}`)); !response.OK {
+		t.Fatalf("prompt: %+v", response)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	event, ok := emitter.next(ctx)
+	if !ok || event.Kind != protocol.PiNotifyApprovalPending {
+		t.Fatalf("approval notify = %+v ok=%t", event, ok)
+	}
+
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.cancel","cwd":"`+project+`","nativeId":"sess-1","backend":"agy"}`)); !response.OK {
+		t.Fatalf("cancel: %+v", response)
+	}
+	select {
+	case <-turnDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("turn did not finish after cancel")
+	}
+	if permissionOutcome.Outcome != "cancelled" || permissionOutcome.OptionID != "" {
+		t.Fatalf("permission outcome = %+v", permissionOutcome)
+	}
+	runtime.mu.Lock()
+	pending := len(runtime.approvals)
+	runtime.mu.Unlock()
+	if pending != 0 {
+		t.Fatalf("pending approvals = %d", pending)
+	}
+}
+
+func waitForAgyIdle(t *testing.T, runtime *AgyRuntime, cwd, sessionID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		history, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.history","cwd":"`+cwd+`","nativeId":"`+sessionID+`","backend":"agy"}`))
+		var snapshot protocol.PiChatHistoryResult
+		if history.OK && json.Unmarshal(history.Body, &snapshot) == nil && snapshot.Status == "idle" {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("session did not become idle")
 }

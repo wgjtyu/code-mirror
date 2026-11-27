@@ -136,6 +136,7 @@ type agySubscriber struct {
 type AgyRuntime struct {
 	config      Config
 	logger      *zap.Logger
+	piNotify    *PiNotifyEmitter
 	newClient   func(ctx context.Context) (agyClient, error)
 	workspace   []string
 	workspaceOK bool
@@ -161,7 +162,7 @@ type AgyRuntime struct {
 
 // NewAgyRuntime builds the Antigravity runtime. Binary discovery is deferred to
 // Start so the Agent can report a clear not_configured state.
-func NewAgyRuntime(config Config, logger *zap.Logger) *AgyRuntime {
+func NewAgyRuntime(config Config, logger *zap.Logger, piNotify *PiNotifyEmitter) *AgyRuntime {
 	if logger == nil {
 		logger = zap.L()
 	}
@@ -183,6 +184,7 @@ func NewAgyRuntime(config Config, logger *zap.Logger) *AgyRuntime {
 	return &AgyRuntime{
 		config:      config,
 		logger:      logger,
+		piNotify:    piNotify,
 		workspace:   roots,
 		workspaceOK: ok,
 		state:       AgyStateStopped,
@@ -662,6 +664,7 @@ func (r *AgyRuntime) deleteSession(ctx context.Context, id string, cmd protocol.
 	if client, clientErr := r.currentClient(); clientErr == nil {
 		_ = client.CloseSession(ctx, cmd.NativeID)
 	}
+	r.cancelApprovals(cmd.NativeID)
 	r.mu.Lock()
 	delete(r.sessions, cmd.NativeID)
 	delete(r.loadLocks, cmd.NativeID)
@@ -765,6 +768,7 @@ func (r *AgyRuntime) chatCancel(ctx context.Context, id string, cmd protocol.PiA
 	if err := client.Cancel(ctx, cmd.NativeID); err != nil {
 		return r.errorEnvelope(id, err), nil
 	}
+	r.cancelApprovals(cmd.NativeID)
 	body, _ := json.Marshal(protocol.PiChatCancelResult{Canceled: true})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
@@ -1015,18 +1019,7 @@ func (r *AgyRuntime) approvalRespond(id string, cmd protocol.PiAgentCommand) (pr
 }
 
 func (r *AgyRuntime) approvalClear(id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
-	r.mu.Lock()
-	for approvalID, pending := range r.approvals {
-		if pending.session != cmd.NativeID {
-			continue
-		}
-		delete(r.approvals, approvalID)
-		select {
-		case pending.outcome <- acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}:
-		default:
-		}
-	}
-	r.mu.Unlock()
+	r.cancelApprovals(cmd.NativeID)
 	body, _ := json.Marshal(protocol.PiApprovalClearResult{Cleared: true})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
