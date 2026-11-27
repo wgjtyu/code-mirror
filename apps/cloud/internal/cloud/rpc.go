@@ -348,9 +348,13 @@ func (s *Server) handleDeviceRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Client/operator RPC payloads are never trusted to claim Cloud provenance
-	// or to set the internal route target. Pi 是唯一后端，始终路由到 Pi sidecar。
+	// or to set the internal route target. 会话请求固定路由到 Pi；诊断请求交给
+	// Agent 聚合层，才能同时返回 pi 与 agy 的能力。
 	request.CloudOrigin = false
 	request.Target = protocol.RouteTargetPi
+	if request.Path == "/cm/backend-capabilities" || request.Path == "/global/health" {
+		request.Target = protocol.RouteTargetAgent
+	}
 
 	tunnel := s.tunnels.get(deviceID)
 	if tunnel == nil {

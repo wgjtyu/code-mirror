@@ -106,6 +106,9 @@ func runTestAgent(t *testing.T, ctx context.Context, serverURL string, deviceID 
 		if request.CloudOrigin {
 			t.Errorf("client RPC envelope retained forged CloudOrigin")
 		}
+		if request.Target != protocol.RouteTargetAgent {
+			t.Errorf("diagnostics target = %q, want %q", request.Target, protocol.RouteTargetAgent)
+		}
 		response := protocol.Envelope{
 			ID:     request.ID,
 			Type:   protocol.MessageTypeResponse,

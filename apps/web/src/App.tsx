@@ -1960,7 +1960,7 @@ export function App() {
     if (!selectedDeviceId) return;
     setBackendsLoading(true);
     void fetchCodingBackends(selectedDeviceId)
-      .then((backends) => setAvailableBackends(backends))
+      .then((backends) => setAvailableBackends(backends.length > 0 ? backends : null))
       .catch(() => setAvailableBackends(null))
       .finally(() => setBackendsLoading(false));
   }
