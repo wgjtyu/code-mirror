@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"code-mirror/apps/agent/internal/agent"
 	agentlog "code-mirror/apps/agent/internal/logging"
 	"code-mirror/apps/agent/internal/pibridgeembed"
+	"code-mirror/apps/agent/internal/singleinstance"
 	"code-mirror/apps/agent/internal/update"
 	"code-mirror/apps/agent/internal/updater"
 	"github.com/wailsapp/wails/v2"
@@ -546,6 +548,23 @@ func main() {
 		updater.Run(os.Args[2], os.Args[3], pid)
 		return
 	}
+
+	// 单实例保护：第二个进程会抢同一条设备隧道，导致会话间歇性消失。
+	lockTarget, lockErr := singleinstance.LockTarget()
+	if lockErr != nil {
+		println("Lock error:", lockErr.Error())
+		return
+	}
+	releaseLock, lockErr := singleinstance.Acquire(lockTarget)
+	if lockErr != nil {
+		if errors.Is(lockErr, singleinstance.ErrAlreadyRunning) {
+			println("Code Mirror Agent is already running. Quit the existing instance first.")
+			os.Exit(1)
+		}
+		println("Lock error:", lockErr.Error())
+		return
+	}
+	defer releaseLock()
 
 	loggerInfo, err := agentlog.NewAgentLogger(Environment)
 	if err != nil {
