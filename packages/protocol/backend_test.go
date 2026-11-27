@@ -186,3 +186,37 @@ func TestSessionStatusIndexEventBackend(t *testing.T) {
 		t.Fatalf("legacy event rejected: %v", err)
 	}
 }
+
+func TestPiSessionCommands(t *testing.T) {
+	base := PiSession{
+		NativeID: "sess-1", Cwd: "/work/proj", Title: "t", MessageCount: 1,
+		CreatedAt: "2026-01-01T00:00:00Z", ModifiedAt: "2026-01-01T00:00:00Z",
+		Persisted: true, Active: true,
+		Commands: []PiCommand{{Name: "compact", Description: "Compact the conversation"}},
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	encoded, err := json.Marshal(base)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded PiSession
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(decoded.Commands) != 1 || decoded.Commands[0].Name != "compact" {
+		t.Fatalf("commands = %+v", decoded.Commands)
+	}
+
+	invalid := base
+	invalid.Commands = []PiCommand{{Name: "Bad Name", Description: "x"}}
+	if err := invalid.Validate(); err == nil {
+		t.Fatal("invalid command name accepted")
+	}
+	duplicate := base
+	duplicate.Commands = []PiCommand{{Name: "compact", Description: "a"}, {Name: "compact", Description: "b"}}
+	if err := duplicate.Validate(); err == nil {
+		t.Fatal("duplicate command accepted")
+	}
+}

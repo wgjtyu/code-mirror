@@ -94,6 +94,32 @@ func (r *AgyRuntime) applyUpdateLocked(session *agySession, update acp.Update) b
 		}
 		session.Title = truncateText(update.Title, protocol.MaxPiTitleBytes)
 		return true
+	case "available_commands_update":
+		commands := make([]protocol.PiCommand, 0, len(update.Commands))
+		seen := make(map[string]struct{}, len(update.Commands))
+		for _, command := range update.Commands {
+			converted := protocol.PiCommand{Name: command.Name, Description: command.Description}
+			if converted.Validate() != nil {
+				continue
+			}
+			if _, duplicate := seen[converted.Name]; duplicate {
+				continue
+			}
+			seen[converted.Name] = struct{}{}
+			commands = append(commands, converted)
+			if len(commands) >= protocol.MaxPiCommands {
+				break
+			}
+		}
+		session.Commands = commands
+		return false
+	case "plan":
+		if len(update.Entries) == 0 {
+			return false
+		}
+		index := r.planMessageIndexLocked(session)
+		session.Messages[index].Text = truncateText(renderAgyPlan(update.Entries), protocol.MaxPiPromptBytes)
+		return true
 	default:
 		return false
 	}
@@ -113,6 +139,52 @@ func (r *AgyRuntime) assistantIndexLocked(session *agySession) int {
 	return len(session.Messages) - 1
 }
 
+// planMessageIndexLocked 返回计划消息的位置；没有就新建一条助手消息。
+func (r *AgyRuntime) planMessageIndexLocked(session *agySession) int {
+	if session.PlanMessage != "" {
+		for index := len(session.Messages) - 1; index >= 0; index-- {
+			if session.Messages[index].ID == session.PlanMessage {
+				return index
+			}
+		}
+	}
+	session.PlanMessage = r.nextMessageIDLocked()
+	session.Messages = append(session.Messages, protocol.PiChatMessage{
+		ID: session.PlanMessage, Role: "assistant", CreatedAt: agyTimestamp(),
+	})
+	r.trimMessagesLocked(session)
+	return len(session.Messages) - 1
+}
+
+// renderAgyPlan 把 ACP 计划渲染成 Markdown 任务列表，直接复用现有消息渲染。
+func renderAgyPlan(entries []acp.PlanEntry) string {
+	var builder strings.Builder
+	builder.WriteString("**Plan**\n\n")
+	for _, entry := range entries {
+		content := strings.TrimSpace(entry.Content)
+		if content == "" {
+			continue
+		}
+		switch entry.Status {
+		case "completed":
+			builder.WriteString("- [x] ")
+		case "in_progress":
+			builder.WriteString("- [ ] **→ ")
+		default:
+			builder.WriteString("- [ ] ")
+		}
+		builder.WriteString(content)
+		if entry.Status == "in_progress" {
+			builder.WriteString("**")
+		}
+		if entry.Priority == "high" {
+			builder.WriteString(" (high)")
+		}
+		builder.WriteString("\n")
+	}
+	return builder.String()
+}
+
 func (r *AgyRuntime) trimMessagesLocked(session *agySession) {
 	if len(session.Messages) <= agyMaxMessages {
 		return
@@ -130,8 +202,8 @@ func (r *AgyRuntime) applyToolCallLocked(session *agySession, messageIndex int, 
 	// 名称、输入与输出，否则一个只带 status 的更新会把工具改写成 read。
 	if state, ok := session.Tools[id]; ok && state.index < len(message.Tools) {
 		tool := message.Tools[state.index]
-		if call.Kind != "" {
-			tool.Name = agyToolName(call.Kind)
+		if call.Kind != "" || call.Name != "" {
+			tool.Name = agyToolName(call)
 			tool.Input = agyToolInput(call, session.Cwd)
 		}
 		if call.Status != "" {
@@ -144,7 +216,7 @@ func (r *AgyRuntime) applyToolCallLocked(session *agySession, messageIndex int, 
 		return
 	}
 	tool := protocol.PiToolCall{
-		ID: id, Name: agyToolName(call.Kind), Input: agyToolInput(call, session.Cwd),
+		ID: id, Name: agyToolName(call), Input: agyToolInput(call, session.Cwd),
 	}
 	if call.Status != "" {
 		tool.Status = agyToolStatus(call.Status)
@@ -440,7 +512,7 @@ func agyApproval(request acp.PermissionRequest, cwd string) (protocol.PiApproval
 	}
 	path, command := agyApprovalScope(*call)
 	var tool string
-	switch call.Kind {
+	switch agyEffectiveKind(*call) {
 	case "execute":
 		tool = "bash"
 	case "read", "search":
@@ -527,8 +599,27 @@ func sanitizeToolID(value string) string {
 	return id
 }
 
-func agyToolName(kind string) string {
-	switch kind {
+func agyEffectiveKind(call acp.ToolCall) string {
+	if call.Kind != "" {
+		return call.Kind
+	}
+	name := strings.ToLower(call.Name)
+	switch {
+	case strings.Contains(name, "run_command"), strings.Contains(name, "execute"), strings.Contains(name, "subagent"):
+		return "execute"
+	case strings.Contains(name, "read"), strings.Contains(name, "view_file"):
+		return "read"
+	case strings.Contains(name, "grep"), strings.Contains(name, "search"), strings.Contains(name, "find"):
+		return "search"
+	case strings.Contains(name, "write"), strings.Contains(name, "edit"), strings.Contains(name, "create"), strings.Contains(name, "delete"):
+		return "edit"
+	default:
+		return "other"
+	}
+}
+
+func agyToolName(call acp.ToolCall) string {
+	switch agyEffectiveKind(call) {
 	case "read":
 		return "read"
 	case "search":
@@ -538,7 +629,8 @@ func agyToolName(kind string) string {
 	case "execute":
 		return "bash"
 	default:
-		return "read"
+		// 未知工具（MCP、浏览器等）以命令形式展示，名称里保留来源。
+		return "bash"
 	}
 }
 
@@ -567,7 +659,10 @@ func agyToolInput(call acp.ToolCall, cwd string) map[string]any {
 		path = agyWirePath(call.Locations[0].Path)
 	}
 	path = publicToolPath(path, cwd)
-	switch agyToolName(call.Kind) {
+	if strings.Contains(strings.ToLower(call.Name+" "+call.Title), "subagent") {
+		return map[string]any{"command": truncateText("subagent: "+call.Title, protocol.MaxPiToolCommandBytes)}
+	}
+	switch agyToolName(call) {
 	case "bash":
 		command := ""
 		for _, key := range []string{"CommandLine", "command", "Command"} {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -685,4 +686,46 @@ func waitForAgyIdle(t *testing.T, runtime *AgyRuntime, cwd, sessionID string) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatal("session did not become idle")
+}
+
+func TestAgyRuntimePlanAndCommands(t *testing.T) {
+	runtime := NewAgyRuntime(Config{}, nil, nil)
+	session := runtime.newSessionLocked("sess-plan", "/work/proj")
+	session.Loaded = true
+
+	runtime.handleNotification("session/update", json.RawMessage(`{"sessionId":"sess-plan","update":{"sessionUpdate":"plan","entries":[{"content":"Step one","status":"completed"},{"content":"Step two","status":"in_progress"}]}}`))
+	runtime.handleNotification("session/update", json.RawMessage(`{"sessionId":"sess-plan","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Compact the conversation"},{"name":"goal","description":"Run to a goal"}]}}`))
+	runtime.handleNotification("session/update", json.RawMessage(`{"sessionId":"sess-plan","update":{"sessionUpdate":"plan","entries":[{"content":"Step one","status":"completed"}]}}`))
+
+	runtime.mu.Lock()
+	messages := append([]protocol.PiChatMessage(nil), session.Messages...)
+	commands := append([]protocol.PiCommand(nil), session.Commands...)
+	runtime.mu.Unlock()
+	if len(messages) != 1 {
+		t.Fatalf("plan message count = %d", len(messages))
+	}
+	if !strings.Contains(messages[0].Text, "Step one") || strings.Contains(messages[0].Text, "Step two") {
+		t.Fatalf("plan text = %q", messages[0].Text)
+	}
+	if !strings.Contains(messages[0].Text, "- [x] Step one") {
+		t.Fatalf("plan text = %q", messages[0].Text)
+	}
+	if len(commands) != 2 || commands[0].Name != "compact" || commands[1].Name != "goal" {
+		t.Fatalf("commands = %+v", commands)
+	}
+	public := agyPublicSession(session)
+	if len(public.Commands) != 2 {
+		t.Fatalf("public commands = %+v", public.Commands)
+	}
+}
+
+func TestAgyToolInputSubagent(t *testing.T) {
+	call := acp.ToolCall{Name: "invoke_subagent", Title: "Researcher", Kind: ""}
+	if name := agyToolName(call); name != "bash" {
+		t.Fatalf("tool name = %q", name)
+	}
+	input := agyToolInput(call, "/work/proj")
+	if input["command"] != "subagent: Researcher" {
+		t.Fatalf("input = %+v", input)
+	}
 }

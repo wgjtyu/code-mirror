@@ -111,6 +111,8 @@ type agySession struct {
 	Mode        string
 	Models      []acp.ModelInfo
 	Thoughts    []string
+	Commands    []protocol.PiCommand
+	PlanMessage string
 	ContextUsed int64
 	ContextSize int64
 	Epoch       string
@@ -1075,6 +1077,7 @@ func agyPublicSession(session *agySession) protocol.PiSession {
 		Title: session.Title, MessageCount: messageCount,
 		CreatedAt: createdAt, ModifiedAt: modifiedAt,
 		Persisted: true, Active: session.Loaded,
+		Commands: append([]protocol.PiCommand(nil), session.Commands...),
 	}
 }
 

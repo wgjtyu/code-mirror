@@ -1693,6 +1693,34 @@ type PiProject struct {
 	ModifiedAt string `json:"modifiedAt,omitempty"`
 }
 
+const (
+	MaxPiCommands                = 64
+	MaxPiCommandNameBytes        = 64
+	MaxPiCommandDescriptionBytes = 256
+)
+
+// PiCommand 是后端暴露的斜杠命令，仅用于展示与插入提示。
+type PiCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+func (c PiCommand) Validate() error {
+	if c.Name == "" || len(c.Name) > MaxPiCommandNameBytes {
+		return fmt.Errorf("invalid pi command name")
+	}
+	for index := 0; index < len(c.Name); index++ {
+		char := c.Name[index]
+		if (char < 'a' || char > 'z') && (char < '0' || char > '9') && char != '-' {
+			return fmt.Errorf("invalid pi command name")
+		}
+	}
+	if len(c.Description) > MaxPiCommandDescriptionBytes || strings.ContainsAny(c.Description, "\x00\n\r\t") || !utf8.ValidString(c.Description) {
+		return fmt.Errorf("invalid pi command description")
+	}
+	return nil
+}
+
 type PiSession struct {
 	NativeID string `json:"nativeId"`
 	// Backend 是会话所属编码后端。空值等价于 pi，旧 sidecar 与旧 Cloud 数据
@@ -1708,6 +1736,8 @@ type PiSession struct {
 	ModifiedAt string `json:"modifiedAt"`
 	Persisted  bool   `json:"persisted"`
 	Active     bool   `json:"active"`
+	// Commands 是后端暴露的斜杠命令，可选。
+	Commands []PiCommand `json:"commands,omitempty"`
 }
 
 type PiAgentCommand struct {
@@ -1926,6 +1956,19 @@ func (s PiSession) Validate() error {
 	if s.SizeBytes != nil && (*s.SizeBytes < 0 || *s.SizeBytes > MaxPiSessionSizeBytes) {
 		return fmt.Errorf("sizeBytes out of range")
 	}
+	if len(s.Commands) > MaxPiCommands {
+		return fmt.Errorf("too many pi commands")
+	}
+	seenCommands := make(map[string]struct{}, len(s.Commands))
+	for _, command := range s.Commands {
+		if err := command.Validate(); err != nil {
+			return err
+		}
+		if _, duplicate := seenCommands[command.Name]; duplicate {
+			return fmt.Errorf("duplicate pi command")
+		}
+		seenCommands[command.Name] = struct{}{}
+	}
 	if s.CreatedAt == "" {
 		return fmt.Errorf("createdAt required")
 	}
@@ -1955,16 +1998,17 @@ func (s PiSession) Validate() error {
 // field is a pointer so absence/null is detectable; DisallowUnknownFields
 // rejects case-variant aliases (e.g. "NativeId").
 type piSessionRaw struct {
-	NativeID     *string `json:"nativeId"`
-	Backend      *string `json:"backend"`
-	Cwd          *string `json:"cwd"`
-	Title        *string `json:"title"`
-	MessageCount *int    `json:"messageCount"`
-	SizeBytes    *int64  `json:"sizeBytes"`
-	CreatedAt    *string `json:"createdAt"`
-	ModifiedAt   *string `json:"modifiedAt"`
-	Persisted    *bool   `json:"persisted"`
-	Active       *bool   `json:"active"`
+	NativeID     *string      `json:"nativeId"`
+	Backend      *string      `json:"backend"`
+	Cwd          *string      `json:"cwd"`
+	Title        *string      `json:"title"`
+	MessageCount *int         `json:"messageCount"`
+	SizeBytes    *int64       `json:"sizeBytes"`
+	CreatedAt    *string      `json:"createdAt"`
+	ModifiedAt   *string      `json:"modifiedAt"`
+	Persisted    *bool        `json:"persisted"`
+	Active       *bool        `json:"active"`
+	Commands     *[]PiCommand `json:"commands"`
 }
 
 func (s *PiSession) UnmarshalJSON(data []byte) error {
@@ -2005,6 +2049,7 @@ var piSessionFieldNames = map[string]bool{
 	"modifiedAt":   true,
 	"persisted":    true,
 	"active":       true,
+	"commands":     true,
 }
 
 // checkExactSessionKeys scans the top-level JSON object of data and requires
@@ -2084,6 +2129,10 @@ func (s *PiSession) assignFromRaw(raw *piSessionRaw) error {
 	s.ModifiedAt = *raw.ModifiedAt
 	s.Persisted = *raw.Persisted
 	s.Active = *raw.Active
+	s.Commands = nil
+	if raw.Commands != nil {
+		s.Commands = *raw.Commands
+	}
 	return s.Validate()
 }
 

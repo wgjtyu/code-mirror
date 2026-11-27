@@ -145,6 +145,7 @@ type ToolLocation struct {
 // ToolCall is a tool invocation reported by session/update.
 type ToolCall struct {
 	ToolCallID string          `json:"toolCallId"`
+	Name       string          `json:"name,omitempty"`
 	Title      string          `json:"title"`
 	Kind       string          `json:"kind"`
 	Status     string          `json:"status"`
@@ -154,16 +155,31 @@ type ToolCall struct {
 	RawOutput  json.RawMessage `json:"rawOutput,omitempty"`
 }
 
+// PlanEntry is one task in an agent plan.
+type PlanEntry struct {
+	Content  string `json:"content"`
+	Priority string `json:"priority,omitempty"`
+	Status   string `json:"status,omitempty"`
+}
+
+// AvailableCommand is one slash command exposed by the agent.
+type AvailableCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
 // Update is one session/update notification payload.
 type Update struct {
-	SessionUpdate string          `json:"sessionUpdate"`
-	Content       *ContentBlock   `json:"content,omitempty"`
-	ToolCall      *ToolCall       `json:"toolCall,omitempty"`
-	ToolCallID    string          `json:"toolCallId,omitempty"`
-	Title         string          `json:"title,omitempty"`
-	Used          int64           `json:"used,omitempty"`
-	Size          int64           `json:"size,omitempty"`
-	Raw           json.RawMessage `json:"-"`
+	SessionUpdate string             `json:"sessionUpdate"`
+	Content       *ContentBlock      `json:"content,omitempty"`
+	ToolCall      *ToolCall          `json:"toolCall,omitempty"`
+	ToolCallID    string             `json:"toolCallId,omitempty"`
+	Title         string             `json:"title,omitempty"`
+	Used          int64              `json:"used,omitempty"`
+	Size          int64              `json:"size,omitempty"`
+	Entries       []PlanEntry        `json:"entries,omitempty"`
+	Commands      []AvailableCommand `json:"availableCommands,omitempty"`
+	Raw           json.RawMessage    `json:"-"`
 }
 
 // PermissionOption is one choice in a permission prompt.

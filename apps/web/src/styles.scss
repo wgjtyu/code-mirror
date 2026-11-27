@@ -4962,3 +4962,27 @@ button.tool-card-summary:hover {
     min-height: 44px !important;
   }
 }
+
+.session-command-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 6px;
+}
+
+.session-command-chip {
+  border: 1px solid var(--mantine-color-gray-4);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mantine-color-dimmed);
+  cursor: pointer;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 11px;
+  line-height: 1;
+  padding: 5px 9px;
+}
+
+.session-command-chip:hover {
+  border-color: var(--mantine-color-blue-5);
+  color: var(--mantine-color-blue-6);
+}

@@ -202,21 +202,24 @@ type piSessionRow struct {
 	// SizeBytes 是 Pi 会话文件的实时大小，来自 sidecar。它是响应元数据，
 	// 不进入 pi_sessions 持久化表；缺失时保持 nil。
 	SizeBytes *int64
+	// Commands 是后端暴露的斜杠命令，只用于当前响应，不落库。
+	Commands []protocol.PiCommand
 }
 
 type publicPiSession struct {
-	ID           string `json:"id"`
-	DeviceID     string `json:"deviceId"`
-	ProjectID    string `json:"projectId,omitempty"`
-	Backend      string `json:"backend"`
-	AccessRole   string `json:"accessRole"`
-	Title        string `json:"title,omitempty"`
-	MessageCount int    `json:"messageCount"`
-	SizeBytes    *int64 `json:"sizeBytes,omitempty"`
-	CreatedAt    string `json:"createdAt,omitempty"`
-	ModifiedAt   string `json:"modifiedAt,omitempty"`
-	Persisted    bool   `json:"persisted"`
-	Active       bool   `json:"active"`
+	ID           string               `json:"id"`
+	DeviceID     string               `json:"deviceId"`
+	ProjectID    string               `json:"projectId,omitempty"`
+	Backend      string               `json:"backend"`
+	AccessRole   string               `json:"accessRole"`
+	Title        string               `json:"title,omitempty"`
+	MessageCount int                  `json:"messageCount"`
+	SizeBytes    *int64               `json:"sizeBytes,omitempty"`
+	CreatedAt    string               `json:"createdAt,omitempty"`
+	ModifiedAt   string               `json:"modifiedAt,omitempty"`
+	Persisted    bool                 `json:"persisted"`
+	Active       bool                 `json:"active"`
+	Commands     []protocol.PiCommand `json:"commands,omitempty"`
 	// NativeID and Directory are the routing values the Browser needs to reach
 	// this session over the direct data plane. They carry no secret: the native
 	// id is a random sidecar identifier and the directory is device-visible
@@ -1882,6 +1885,7 @@ func (s *Server) piSessionFromSidecar(deviceID string, authCtx piAuthContext, sc
 		NativeID:               nativeID,
 		Cwd:                    cwd,
 		Title:                  title,
+		Commands:               sc.Commands,
 		MessageCount:           sc.MessageCount,
 		SizeBytes:              sc.SizeBytes,
 		Persisted:              sc.Persisted,
@@ -2111,6 +2115,7 @@ func toPublicSession(meta *piSessionRow) publicPiSession {
 		ModifiedAt:   meta.ModifiedAt.Format(time.RFC3339Nano),
 		Persisted:    meta.Persisted,
 		Active:       meta.Active,
+		Commands:     append([]protocol.PiCommand(nil), meta.Commands...),
 		NativeID:     meta.NativeID,
 		Directory:    meta.Cwd,
 	}

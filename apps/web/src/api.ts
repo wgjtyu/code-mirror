@@ -38,6 +38,7 @@ export type Session = {
   cost?: number;
   tokens?: TokenUsage;
   model?: { id?: string; providerID?: string; variant?: string };
+  commands?: { name: string; description: string }[];
 };
 
 export type SessionCatalogCard = Session & {
@@ -1002,6 +1003,8 @@ export type PiSession = {
   // 它们之前，同一条操作会走中继。
   nativeId?: string;
   directory?: string;
+  // 后端暴露的斜杠命令；Pi 会话通常为空。
+  commands?: { name: string; description: string }[];
 };
 
 export function piProjectWorkspaceKey(projectId: string): string {

@@ -352,6 +352,21 @@ export function ChatPanel({
         />
       )}
       {readOnlyNotice && <Text size="sm" c="dimmed" mt="sm">{readOnlyNotice}</Text>}
+      {selectedSession?.commands && selectedSession.commands.length > 0 && (
+        <div className="session-command-chips">
+          {selectedSession.commands.slice(0, 12).map((command) => (
+            <button
+              key={command.name}
+              type="button"
+              className="session-command-chip"
+              title={command.description}
+              onClick={() => onPromptChange(prompt.trim() ? `${prompt.trim()} /${command.name} ` : `/${command.name} `)}
+            >
+              /{command.name}
+            </button>
+          ))}
+        </div>
+      )}
       <Composer
         attachments={promptAttachments}
         attachmentsDisabled={busy || Boolean(readOnlyNotice) || !selectedSession?.id}
