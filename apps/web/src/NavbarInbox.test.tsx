@@ -163,6 +163,23 @@ describe("InboxSingleInteraction", () => {
     expect(onRespond).toHaveBeenCalledWith(approval, "session", undefined);
   });
 
+  it("hides the session decision for Antigravity approvals", () => {
+    const onRespond = vi.fn();
+    renderInbox(
+      <InboxSingleInteraction
+        piApproval={{ ...approval, backend: "agy" }}
+        approvingPiApprovalAction={null}
+        projectResources={[]}
+        sessionProjectIndex={{}}
+        onRespondPiApproval={onRespond}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Allow for session" })).toBeNull();
+    expect(screen.getByText("Antigravity requests tool approval")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "2" });
+    expect(onRespond).not.toHaveBeenCalled();
+  });
+
   it("sends the optional note with the decision", async () => {
     const user = userEvent.setup();
     const onRespond = vi.fn();

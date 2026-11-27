@@ -711,8 +711,10 @@ func (c PiChatCursor) Validate() error {
 type PiApprovalCursor = PiChatCursor
 
 type PiApproval struct {
-	ID               string `json:"id"`
-	SessionID        string `json:"sessionId"`
+	ID        string `json:"id"`
+	SessionID string `json:"sessionId"`
+	// Backend 让 Web 区分审批来源；Antigravity 不提供「总是允许」（ADR-0165）。
+	Backend          string `json:"backend,omitempty"`
 	Tool             string `json:"tool"`
 	Path             string `json:"path,omitempty"`
 	Command          string `json:"command,omitempty"`
@@ -727,6 +729,11 @@ func (a PiApproval) Validate() error {
 	}
 	if err := validatePiApprovalSessionID(a.SessionID); err != nil {
 		return err
+	}
+	if a.Backend != "" {
+		if err := ValidateBackendID(a.Backend); err != nil {
+			return err
+		}
 	}
 	switch a.Tool {
 	case PiApprovalToolRead, PiApprovalToolWrite, PiApprovalToolEdit:
@@ -761,7 +768,7 @@ func (a PiApproval) Validate() error {
 
 func (a *PiApproval) UnmarshalJSON(data []byte) error {
 	allowed := map[string]bool{
-		"id": true, "sessionId": true, "tool": true, "path": true,
+		"id": true, "sessionId": true, "backend": true, "tool": true, "path": true,
 		"command": true, "reviewerFeedback": true, "createdAt": true, "expiresAt": true,
 	}
 	if err := checkExactObjectKeys(data, "PiApproval", allowed); err != nil {

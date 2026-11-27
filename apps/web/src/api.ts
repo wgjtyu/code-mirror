@@ -1061,6 +1061,8 @@ export type PiChatHistory = {
 export type PiApproval = {
   id: string;
   sessionId: string;
+  // pi / agy；空值按 pi 处理（ADR-0163）。
+  backend?: string;
   tool: 'read' | 'write' | 'edit' | 'bash';
   path?: string;
   command?: string;

@@ -132,6 +132,27 @@ func TestPiAgentCommandBackendScope(t *testing.T) {
 	}
 }
 
+func TestPiApprovalBackend(t *testing.T) {
+	approval := PiApproval{
+		ID: "pia_1", SessionID: "sess-1", Backend: BackendAgy,
+		Tool: PiApprovalToolEdit, Path: "/work/proj/a.txt", CreatedAt: "2026-01-01T00:00:00Z",
+	}
+	if err := approval.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	encoded, err := json.Marshal(approval)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded PiApproval
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if decoded.Backend != BackendAgy {
+		t.Fatalf("backend = %q", decoded.Backend)
+	}
+}
+
 func TestSessionStatusIndexEventBackend(t *testing.T) {
 	event := PiSessionStatusIndexEvent{
 		Type:     PiSessionStatusIndexEventReplaced,

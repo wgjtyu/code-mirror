@@ -427,6 +427,7 @@ func agyApproval(request acp.PermissionRequest, cwd string) (protocol.PiApproval
 	approval := protocol.PiApproval{
 		ID:        newApprovalID(),
 		SessionID: request.SessionID,
+		Backend:   protocol.BackendAgy,
 		Tool:      tool,
 		CreatedAt: agyTimestamp(),
 	}

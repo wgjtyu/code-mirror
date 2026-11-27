@@ -173,6 +173,8 @@ export function InboxSingleInteraction({
       if (event.isComposing) return;
       if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.key !== "1" && event.key !== "2" && event.key !== "3") return;
+      // Antigravity 只有一次性允许，快捷键 2 不生效（ADR-0165）。
+      if (event.key === "2" && piApproval.backend === "agy") return;
       if (event.target instanceof Element && isEditableTarget(event.target)) return;
       if (submittedRef.current || noteError) return;
 
@@ -353,6 +355,7 @@ function PiPermissionCard({ approval, busyDecision, context, note = "", noteErro
   showSensitiveDetails?: boolean;
   showShortcuts?: boolean;
 }) {
+  const isAgy = approval.backend === "agy";
   return (
     <PermissionCardLayout
       busyResponse={busyDecision}
@@ -367,9 +370,10 @@ function PiPermissionCard({ approval, busyDecision, context, note = "", noteErro
       secondDecision="session"
       secondLabel="Allow for session"
       showProjectPath={false}
+      showSecond={!isAgy}
       showShortcuts={showShortcuts}
-      source="Pi"
-      title="Pi requests tool approval"
+      source={isAgy ? "Antigravity" : "Pi"}
+      title={isAgy ? "Antigravity requests tool approval" : "Pi requests tool approval"}
       type={approval.tool}
     >
       {showSensitiveDetails && approval.path && <Text size="sm" mt="sm">Target: <Code>{approval.path}</Code></Text>}
@@ -388,7 +392,7 @@ function PiPermissionCard({ approval, busyDecision, context, note = "", noteErro
   );
 }
 
-function PermissionCardLayout({ busyResponse, children, context, createdAt, note = "", noteError, onNoteChange, onRespond, onOpen, readOnly, secondDecision, secondLabel, showProjectPath = true, showShortcuts, source, title, type }: {
+function PermissionCardLayout({ busyResponse, children, context, createdAt, note = "", noteError, onNoteChange, onRespond, onOpen, readOnly, secondDecision, secondLabel, showProjectPath = true, showSecond = true, showShortcuts, source, title, type }: {
   busyResponse?: PiApprovalDecision;
   children?: ReactNode;
   context: InteractionDisplayContext;
@@ -401,6 +405,7 @@ function PermissionCardLayout({ busyResponse, children, context, createdAt, note
   readOnly: boolean;
   secondDecision: "session";
   secondLabel: string;
+  showSecond?: boolean;
   showProjectPath?: boolean;
   showShortcuts: boolean;
   source?: string;
@@ -464,10 +469,12 @@ function PermissionCardLayout({ busyResponse, children, context, createdAt, note
             <span className="permission-action-label">Allow once</span>
             {showShortcuts && <Kbd className="permission-action-key" aria-hidden="true">1</Kbd>}
           </Button>
-          <Button className="permission-action permission-action--always" size="sm" radius="xl" color="blue" variant="light" loading={busyResponse === secondDecision} disabled={Boolean(noteError) || Boolean(busyResponse && busyResponse !== secondDecision)} onClick={() => onRespond(secondDecision)} aria-keyshortcuts={showShortcuts ? "2" : undefined}>
-            <span className="permission-action-label">{secondLabel}</span>
-            {showShortcuts && <Kbd className="permission-action-key" aria-hidden="true">2</Kbd>}
-          </Button>
+          {showSecond && (
+            <Button className="permission-action permission-action--always" size="sm" radius="xl" color="blue" variant="light" loading={busyResponse === secondDecision} disabled={Boolean(noteError) || Boolean(busyResponse && busyResponse !== secondDecision)} onClick={() => onRespond(secondDecision)} aria-keyshortcuts={showShortcuts ? "2" : undefined}>
+              <span className="permission-action-label">{secondLabel}</span>
+              {showShortcuts && <Kbd className="permission-action-key" aria-hidden="true">2</Kbd>}
+            </Button>
+          )}
           <Button className="permission-action permission-action--reject" size="sm" radius="xl" color="red" variant="light" loading={busyResponse === "reject"} disabled={Boolean(noteError) || Boolean(busyResponse && busyResponse !== "reject")} onClick={() => onRespond("reject")} aria-keyshortcuts={showShortcuts ? "3" : undefined}>
             <span className="permission-action-label">Reject</span>
             {showShortcuts && <Kbd className="permission-action-key" aria-hidden="true">3</Kbd>}

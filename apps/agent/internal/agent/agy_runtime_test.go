@@ -236,7 +236,7 @@ func TestAgyRuntimePromptStreamsAndApproval(t *testing.T) {
 			t.Fatal("approval event not received")
 		}
 	}
-	if len(approval.Approvals) != 1 || approval.Approvals[0].Tool != "edit" || approval.Approvals[0].Path != filepath.Join(project, "probe.txt") {
+	if len(approval.Approvals) != 1 || approval.Approvals[0].Tool != "edit" || approval.Approvals[0].Backend != protocol.BackendAgy || approval.Approvals[0].Path != filepath.Join(project, "probe.txt") {
 		t.Fatalf("approval = %+v", approval.Approvals)
 	}
 	respond, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"approval.respond","cwd":"`+project+`","nativeId":"sess-1","approvalId":"`+approval.Approvals[0].ID+`","decision":"once","backend":"agy"}`))
