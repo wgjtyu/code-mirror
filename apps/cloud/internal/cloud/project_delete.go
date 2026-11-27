@@ -37,7 +37,7 @@ func (s *resourceStore) sessionsForProjectDelete(ctx context.Context, projectID 
 		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, NULL FROM pi_sessions
+SELECT id, NULL FROM coding_sessions
 WHERE device_id = ? AND project_id = ?
 ORDER BY id`, deviceID, projectID)
 	if err != nil {

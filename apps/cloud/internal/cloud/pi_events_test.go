@@ -277,7 +277,7 @@ func TestDevicePiEventsAuthorizesViewerCanonicalizesAndTearsDown(t *testing.T) {
 		t.Fatalf("unexpected canonical Pi event: %#v", payload.Body)
 	}
 	var messageCount int
-	if err := server.resources.db.QueryRow("SELECT message_count FROM pi_sessions WHERE id = ?", meta.ID).Scan(&messageCount); err != nil {
+	if err := server.resources.db.QueryRow("SELECT message_count FROM coding_sessions WHERE id = ?", meta.ID).Scan(&messageCount); err != nil {
 		t.Fatalf("read Pi session after event: %v", err)
 	}
 	if messageCount != 0 {
@@ -297,7 +297,7 @@ func TestDevicePiEventsAuthorizesViewerCanonicalizesAndTearsDown(t *testing.T) {
 		t.Fatalf("unexpected canonical Pi approval event: %#v", approvalPayload.Body)
 	}
 	var unchangedMessageCount int
-	if err := server.resources.db.QueryRow("SELECT message_count FROM pi_sessions WHERE id = ?", meta.ID).Scan(&unchangedMessageCount); err != nil || unchangedMessageCount != 0 {
+	if err := server.resources.db.QueryRow("SELECT message_count FROM coding_sessions WHERE id = ?", meta.ID).Scan(&unchangedMessageCount); err != nil || unchangedMessageCount != 0 {
 		t.Fatalf("approval event changed Cloud persistence: message_count=%d err=%v", unchangedMessageCount, err)
 	}
 	for _, entry := range logs.All() {

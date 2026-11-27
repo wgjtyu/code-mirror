@@ -606,14 +606,14 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 		t.Fatal("no resource store")
 	}
 	var count int
-	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE id = ?", sessionID).Scan(&count); err != nil {
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM coding_sessions WHERE id = ?", sessionID).Scan(&count); err != nil {
 		t.Fatalf("count sessions: %v", err)
 	}
 	if count != 1 {
 		t.Fatalf("expected 1 pi_session, got %d", count)
 	}
 	var active int
-	if err := server.resources.db.QueryRow("SELECT active FROM pi_sessions WHERE id = ?", sessionID).Scan(&active); err != nil {
+	if err := server.resources.db.QueryRow("SELECT active FROM coding_sessions WHERE id = ?", sessionID).Scan(&active); err != nil {
 		t.Fatalf("check active: %v", err)
 	}
 	if active != 0 {
@@ -636,7 +636,7 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 	if len(deleteResp.DeletedSessionIDs) != 1 || deleteResp.DeletedSessionIDs[0] != sessionID {
 		t.Fatalf("deleted session IDs = %v, want [%s]", deleteResp.DeletedSessionIDs, sessionID)
 	}
-	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE id = ?", sessionID).Scan(&count); err != nil || count != 0 {
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM coding_sessions WHERE id = ?", sessionID).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("Pi session row remains after delete: count=%d err=%v", count, err)
 	}
 	if got := len(fakeAgent.envelopesWithOperation(protocol.PiOpSessionDelete)); got != 1 {
@@ -735,7 +735,7 @@ func TestEndToEndPiSessionForkAndClone(t *testing.T) {
 		t.Fatalf("fork cmd = %+v", forkCmd)
 	}
 	var forkRows int
-	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE id = ? AND active = 1", forkResp.Session.ID).Scan(&forkRows); err != nil || forkRows != 1 {
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM coding_sessions WHERE id = ? AND active = 1", forkResp.Session.ID).Scan(&forkRows); err != nil || forkRows != 1 {
 		t.Fatalf("fork session row count=%d err=%v", forkRows, err)
 	}
 
@@ -810,7 +810,7 @@ func TestEndToEndCreateUpsertFailureIssuesBestEffortClose(t *testing.T) {
 	}
 	projectID := projResp.Projects[0].ID
 
-	if _, err := server.resources.db.Exec("CREATE TRIGGER IF NOT EXISTS fail_pi_insert BEFORE INSERT ON pi_sessions BEGIN SELECT RAISE(ABORT, 'forced failure'); END"); err != nil {
+	if _, err := server.resources.db.Exec("CREATE TRIGGER IF NOT EXISTS fail_pi_insert BEFORE INSERT ON coding_sessions BEGIN SELECT RAISE(ABORT, 'forced failure'); END"); err != nil {
 		t.Fatalf("create trigger: %v", err)
 	}
 
@@ -866,7 +866,7 @@ func TestEndToEndCrossDeviceSessionRejected(t *testing.T) {
 	adminCookie := login(t, server)
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := server.resources.db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, created_at, modified_at, seen_at, active) VALUES ('native_cross_test', ?, 'proj_x', 'usr_owner', 'native_x', '/work', ?, ?, ?, 1)`, otherDev.ID, now, now, now)
+	_, err := server.resources.db.Exec(`INSERT INTO coding_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, created_at, modified_at, seen_at, active) VALUES ('native_cross_test', ?, 'proj_x', 'usr_owner', 'native_x', '/work', ?, ?, ?, 1)`, otherDev.ID, now, now, now)
 	if err != nil {
 		t.Fatalf("insert: %v", err)
 	}
@@ -1046,7 +1046,7 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	}
 
 	var sessionRows int
-	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE id = ?", seededSessionID).Scan(&sessionRows); err != nil || sessionRows != 1 {
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM coding_sessions WHERE id = ?", seededSessionID).Scan(&sessionRows); err != nil || sessionRows != 1 {
 		t.Fatalf("approval.list changed Cloud session persistence: rows=%d err=%v", sessionRows, err)
 	}
 
@@ -1153,7 +1153,7 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 		t.Fatalf("operator session.name.regenerate tunnel calls = %d, want 1", len(regenerateEnvelopes))
 	}
 	var regeneratedTitle string
-	if err := server.resources.db.QueryRow("SELECT title FROM pi_sessions WHERE id = ?", seededSessionID).Scan(&regeneratedTitle); err != nil || regeneratedTitle != "Generated Pi name" {
+	if err := server.resources.db.QueryRow("SELECT title FROM coding_sessions WHERE id = ?", seededSessionID).Scan(&regeneratedTitle); err != nil || regeneratedTitle != "Generated Pi name" {
 		t.Fatalf("persisted regenerated title = %q err=%v", regeneratedTitle, err)
 	}
 
@@ -1341,7 +1341,7 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	}
 
 	var active int
-	if err := server.resources.db.QueryRow("SELECT active FROM pi_sessions WHERE id = ?", seededSessionID).Scan(&active); err != nil {
+	if err := server.resources.db.QueryRow("SELECT active FROM coding_sessions WHERE id = ?", seededSessionID).Scan(&active); err != nil {
 		t.Fatalf("check active: %v", err)
 	}
 	if active != 0 {
@@ -1531,13 +1531,13 @@ func TestCodingAgentDeleteWaitsForInFlightOperation(t *testing.T) {
 		t.Fatal("device should be deleted")
 	}
 	var piCount, projCount, grantCount int
-	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE device_id = ?", dev.ID).Scan(&piCount); err != nil || piCount != 0 {
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM coding_sessions WHERE device_id = ?", dev.ID).Scan(&piCount); err != nil || piCount != 0 {
 		t.Fatalf("pi_session orphans: %d (err %v)", piCount, err)
 	}
 	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM projects WHERE device_id = ?", dev.ID).Scan(&projCount); err != nil || projCount != 0 {
 		t.Fatalf("project orphans: %d (err %v)", projCount, err)
 	}
-	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM resource_grants g JOIN pi_sessions ps ON ps.id = g.resource_id WHERE ps.device_id = ?", dev.ID).Scan(&grantCount); err != nil || grantCount != 0 {
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM resource_grants g JOIN coding_sessions ps ON ps.id = g.resource_id WHERE ps.device_id = ?", dev.ID).Scan(&grantCount); err != nil || grantCount != 0 {
 		t.Fatalf("grant orphans: %d (err %v)", grantCount, err)
 	}
 }
@@ -1620,7 +1620,7 @@ func TestCodingAgentGrantRevocationDuringCreate(t *testing.T) {
 	// acquired under the device lock and the device lock prevented the revoke
 	// from interleaving.
 	var count int
-	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE device_id = ?", dev.ID).Scan(&count); err != nil || count != 1 {
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM coding_sessions WHERE device_id = ?", dev.ID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("expected exactly 1 persisted session, got %d (err %v)", count, err)
 	}
 
@@ -1761,7 +1761,7 @@ func TestCodingAgentSessionStateReconciliation(t *testing.T) {
 
 	checkActive := func(id string) bool {
 		var active int
-		if err := server.resources.db.QueryRow("SELECT active FROM pi_sessions WHERE id = ?", id).Scan(&active); err != nil {
+		if err := server.resources.db.QueryRow("SELECT active FROM coding_sessions WHERE id = ?", id).Scan(&active); err != nil {
 			t.Fatalf("check active: %v", err)
 		}
 		return active == 1
@@ -1821,7 +1821,7 @@ func TestCodingAgentEmptyListReconciliation(t *testing.T) {
 	}
 
 	var active int
-	if err := server.resources.db.QueryRow("SELECT active FROM pi_sessions WHERE id = ?", sid).Scan(&active); err != nil {
+	if err := server.resources.db.QueryRow("SELECT active FROM coding_sessions WHERE id = ?", sid).Scan(&active); err != nil {
 		t.Fatalf("check active: %v", err)
 	}
 	if active != 0 {
@@ -1855,8 +1855,8 @@ func TestCodingAgentReconcileRollback(t *testing.T) {
 		t.Fatalf("seed session: %v", err)
 	}
 
-	// Install a trigger that aborts any UPDATE to pi_sessions during reconcile.
-	if _, err := server.resources.db.Exec(`CREATE TRIGGER fail_pi_reconcile BEFORE UPDATE ON pi_sessions BEGIN SELECT RAISE(ABORT, 'forced reconcile failure'); END`); err != nil {
+	// Install a trigger that aborts any UPDATE to coding_sessions during reconcile.
+	if _, err := server.resources.db.Exec(`CREATE TRIGGER fail_pi_reconcile BEFORE UPDATE ON coding_sessions BEGIN SELECT RAISE(ABORT, 'forced reconcile failure'); END`); err != nil {
 		t.Fatalf("create trigger: %v", err)
 	}
 
@@ -1891,12 +1891,12 @@ func TestCodingAgentReconcileRollback(t *testing.T) {
 	// native_a must NOT have been persisted (transaction rolled back).
 	var count int
 	canonA := "native_a"
-	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE id = ?", canonA).Scan(&count); err != nil || count != 0 {
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM coding_sessions WHERE id = ?", canonA).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("native_a should not exist after rollback, got %d (err %v)", count, err)
 	}
 	// native_b must still be active (its row was never modified).
 	var active int
-	if err := server.resources.db.QueryRow("SELECT active FROM pi_sessions WHERE id = ?", seedID).Scan(&active); err != nil || active != 1 {
+	if err := server.resources.db.QueryRow("SELECT active FROM coding_sessions WHERE id = ?", seedID).Scan(&active); err != nil || active != 1 {
 		t.Fatalf("native_b should still be active, got active=%d (err %v)", active, err)
 	}
 }

@@ -107,7 +107,7 @@ func TestDefaultSessionBackendIsPi(t *testing.T) {
 		t.Fatalf("insert project: %v", err)
 	}
 	// 旧代码不写 backend，读取时必须仍然等价于 pi。
-	if _, err := server.resources.db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, message_count, persisted, active, created_at, modified_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 1, ?, ?, ?)`,
+	if _, err := server.resources.db.Exec(`INSERT INTO coding_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, message_count, persisted, active, created_at, modified_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 1, ?, ?, ?)`,
 		nativeID, device.ID, projectID, admin.ID, nativeID, projectDir, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
 		t.Fatalf("insert legacy session: %v", err)
 	}

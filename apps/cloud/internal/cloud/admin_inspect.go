@@ -334,7 +334,7 @@ func (s *Server) adminDeviceLastActivity(devices []Device) map[string]string {
 	}
 	for _, device := range devices {
 		var seenAt sql.NullString
-		err := s.pushDB.QueryRow("SELECT MAX(seen_at) FROM pi_sessions WHERE device_id = ?", device.ID).Scan(&seenAt)
+		err := s.pushDB.QueryRow("SELECT MAX(seen_at) FROM coding_sessions WHERE device_id = ?", device.ID).Scan(&seenAt)
 		if err != nil || !seenAt.Valid || seenAt.String == "" {
 			continue
 		}

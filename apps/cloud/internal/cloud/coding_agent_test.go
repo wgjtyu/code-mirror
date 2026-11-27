@@ -733,7 +733,7 @@ func TestUpsertPiSessionScopeConflict(t *testing.T) {
 		t.Fatal("expected scope conflict error when project/owner differ")
 	}
 	var projectID, owner string
-	if err := server.resources.db.QueryRow("SELECT project_id, owner_user_id FROM pi_sessions WHERE id = ?", row.ID).Scan(&projectID, &owner); err != nil {
+	if err := server.resources.db.QueryRow("SELECT project_id, owner_user_id FROM coding_sessions WHERE id = ?", row.ID).Scan(&projectID, &owner); err != nil {
 		t.Fatalf("query: %v", err)
 	}
 	if projectID != "proj_x" || owner != "usr_owner" {
@@ -764,7 +764,7 @@ func TestUpsertPiSessionReplacesProvisionalCreatedAt(t *testing.T) {
 		t.Fatalf("authoritative upsert: %v", err)
 	}
 	var createdAt string
-	if err := server.resources.db.QueryRow("SELECT created_at FROM pi_sessions WHERE id = ?", row.ID).Scan(&createdAt); err != nil {
+	if err := server.resources.db.QueryRow("SELECT created_at FROM coding_sessions WHERE id = ?", row.ID).Scan(&createdAt); err != nil {
 		t.Fatal(err)
 	}
 	if createdAt != authoritative.Format(time.RFC3339Nano) {
@@ -1532,7 +1532,7 @@ func TestAdminDemotionRacingSessionClose(t *testing.T) {
 
 	// Verify the session was actually closed (active=0) and the user's role changed.
 	var active int
-	if err := server.resources.db.QueryRow("SELECT active FROM pi_sessions WHERE id = ?", sessionID).Scan(&active); err != nil || active != 0 {
+	if err := server.resources.db.QueryRow("SELECT active FROM coding_sessions WHERE id = ?", sessionID).Scan(&active); err != nil || active != 0 {
 		t.Fatalf("expected session inactive after close, active=%d (err %v)", active, err)
 	}
 	current, err := server.auth.getUser(victim.ID)

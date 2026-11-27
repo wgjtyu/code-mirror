@@ -422,7 +422,7 @@ func (s *Server) listRecentPiSessions(deviceID string, limit int) ([]*piSessionR
 	if s.resources == nil || s.resources.db == nil || limit <= 0 {
 		return nil, errors.New("no resource store")
 	}
-	rows, err := s.resources.db.Query(`SELECT id, COALESCE(project_id, ''), owner_user_id, native_id, cwd FROM pi_sessions WHERE device_id = ? ORDER BY seen_at DESC LIMIT ?`, deviceID, limit)
+	rows, err := s.resources.db.Query(`SELECT id, COALESCE(project_id, ''), owner_user_id, native_id, cwd FROM coding_sessions WHERE device_id = ? ORDER BY seen_at DESC LIMIT ?`, deviceID, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -280,7 +280,7 @@ WHERE g.resource_type = ? AND g.user_id = ?
 UNION ALL
 SELECT ps.device_id, g.role
 FROM resource_grants g
-JOIN pi_sessions ps ON ps.id = g.resource_id
+JOIN coding_sessions ps ON ps.id = g.resource_id
 WHERE g.resource_type = ? AND g.user_id = ?`, resourceTypeProject, userID, resourceTypeSession, userID, resourceTypeSession, userID)
 	if err != nil {
 		return roles
@@ -302,7 +302,7 @@ func (s *resourceStore) sessionGrantRoleForProject(projectID string, userID stri
 	rows, err := s.db.Query(`
 SELECT g.role
 FROM resource_grants g
-JOIN pi_sessions ps ON ps.id = g.resource_id
+JOIN coding_sessions ps ON ps.id = g.resource_id
 WHERE g.resource_type = ? AND g.user_id = ? AND ps.project_id = ?`, resourceTypeSession, userID, projectID, resourceTypeSession, userID, projectID)
 	if err != nil {
 		return ""
@@ -333,7 +333,7 @@ func (s *resourceStore) piSessionGrantsForProject(userID string, projectID strin
 	rows, err := s.db.Query(`
 SELECT g.resource_id
 FROM resource_grants g
-JOIN pi_sessions ps ON ps.id = g.resource_id
+JOIN coding_sessions ps ON ps.id = g.resource_id
 WHERE g.resource_type = ? AND g.user_id = ? AND ps.project_id = ?`, resourceTypeSession, userID, projectID)
 	if err != nil {
 		return grants
@@ -363,7 +363,7 @@ WHERE user_id = ? AND resource_type = ? AND resource_id = ?
 UNION ALL
 SELECT g.resource_type, g.resource_id, g.role
 FROM resource_grants g
-JOIN pi_sessions ps ON ps.id = g.resource_id
+JOIN coding_sessions ps ON ps.id = g.resource_id
 WHERE g.user_id = ? AND g.resource_type = ? AND ps.project_id = ?
 ORDER BY resource_type, resource_id, role`, userID, resourceTypeDevice, deviceID, userID, resourceTypeProject, projectID, userID, resourceTypeSession, projectID)
 	if err != nil {
@@ -401,7 +401,7 @@ func (s *resourceStore) visibleSessionsForProject(projectID string, userID strin
 	}
 	projectRole := s.grantRole(resourceTypeProject, projectID, userID)
 	rows, err := s.db.Query(`
-SELECT id FROM pi_sessions WHERE project_id = ? AND active = 1`, projectID)
+SELECT id FROM coding_sessions WHERE project_id = ? AND active = 1`, projectID)
 	if err != nil {
 		return roles
 	}
@@ -450,7 +450,7 @@ func (s *resourceStore) listProjects() ([]projectResource, error) {
 	rows, err := s.db.Query(`
 SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.modified_at, ''), sess.seen_at)), '')
 FROM projects p
-LEFT JOIN pi_sessions sess ON sess.project_id = p.id
+LEFT JOIN coding_sessions sess ON sess.project_id = p.id
 GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.title, p.vcs, p.created_at, p.updated_at
 ORDER BY COALESCE(MAX(COALESCE(NULLIF(sess.modified_at, ''), sess.seen_at)), p.updated_at) DESC, p.title, p.directory`)
 	if err != nil {
@@ -475,7 +475,7 @@ func (s *resourceStore) listOwnedSharedProjects(ownerUserID string) ([]projectRe
 	rows, err := s.db.Query(`
 SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.modified_at, ''), sess.seen_at)), '')
 FROM projects p
-LEFT JOIN pi_sessions sess ON sess.project_id = p.id
+LEFT JOIN coding_sessions sess ON sess.project_id = p.id
 WHERE p.owner_user_id = ?
   AND EXISTS (SELECT 1 FROM resource_grants g WHERE g.resource_type = ? AND g.resource_id = p.id)
 GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.title, p.vcs, p.created_at, p.updated_at
@@ -502,7 +502,7 @@ func (s *resourceStore) listPiSessions() ([]sessionResource, error) {
 	}
 	rows, err := s.db.Query(`
 SELECT ps.id, ps.device_id, COALESCE(ps.project_id, ''), ps.owner_user_id, COALESCE(ps.cwd, ''), COALESCE(ps.title, ''), ps.modified_at, ps.seen_at
-FROM pi_sessions ps
+FROM coding_sessions ps
 ORDER BY ps.seen_at DESC, ps.title, ps.id`)
 	if err != nil {
 		return nil, err
@@ -537,7 +537,7 @@ func (s *resourceStore) listOwnedSharedPiSessions(ownerUserID string) ([]session
 	}
 	rows, err := s.db.Query(`
 SELECT ps.id, ps.device_id, COALESCE(ps.project_id, ''), COALESCE(ps.backend, 'pi'), ps.owner_user_id, COALESCE(ps.cwd, ''), COALESCE(ps.title, ''), '' AS updated_at, 0 AS last_activity_time, ps.seen_at, NULL AS parent_id
-FROM pi_sessions ps
+FROM coding_sessions ps
 WHERE ps.owner_user_id = ?
   AND EXISTS (SELECT 1 FROM resource_grants g WHERE g.resource_type = ? AND g.resource_id = ps.id)
 ORDER BY ps.seen_at DESC, ps.title, ps.id`, ownerUserID, resourceTypeSession)
@@ -586,7 +586,7 @@ func (s *resourceStore) projectByID(projectID string) (projectResource, error) {
 	err := scanProjectResource(s.db.QueryRow(`
 SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.modified_at, ''), sess.seen_at)), '')
 FROM projects p
-LEFT JOIN pi_sessions sess ON sess.project_id = p.id
+LEFT JOIN coding_sessions sess ON sess.project_id = p.id
 WHERE p.id = ?
 GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.title, p.vcs, p.created_at, p.updated_at`, projectID), &project)
 	return project, err
@@ -621,7 +621,7 @@ func (s *resourceStore) projectByDirectory(deviceID string, directory string) (p
 	err := s.db.QueryRow(`
 SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.modified_at, ''), sess.seen_at)), '')
 FROM projects p
-LEFT JOIN pi_sessions sess ON sess.project_id = p.id
+LEFT JOIN coding_sessions sess ON sess.project_id = p.id
 WHERE p.device_id = ? AND p.directory = ?
 GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.title, p.vcs, p.created_at, p.updated_at`,
 		deviceID, directory).Scan(
@@ -660,7 +660,7 @@ func (s *resourceStore) sessionByID(sessionID string) (sessionResource, error) {
 	var seenAtText string
 	err := s.db.QueryRow(`
 SELECT id, device_id, COALESCE(project_id, ''), owner_user_id, COALESCE(cwd, ''), COALESCE(title, ''), modified_at, seen_at
-FROM pi_sessions WHERE id = ?`, sessionID).Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &seenAtText)
+FROM coding_sessions WHERE id = ?`, sessionID).Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &seenAtText)
 	session.ParentState = "root"
 	session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
 	return session, err
@@ -685,7 +685,7 @@ func (s *resourceStore) beginPreliminaryDelete(ctx context.Context, rootID strin
 		return preliminary, sql.ErrNoRows
 	}
 	var found string
-	if err := s.db.QueryRowContext(ctx, `SELECT id FROM pi_sessions WHERE id = ? AND device_id = ?`, rootID, deviceID).Scan(&found); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM coding_sessions WHERE id = ? AND device_id = ?`, rootID, deviceID).Scan(&found); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return preliminary, nil
 		}
@@ -704,7 +704,7 @@ func (s *resourceStore) sessionsByIDs(ctx context.Context, ids []string) (map[st
 	}
 	for _, chunk := range chunkStrings(uniqueStrings(ids), maxSQLInPlaceholders) {
 		query := `SELECT id, device_id, COALESCE(project_id, ''), owner_user_id, COALESCE(cwd, ''), COALESCE(title, ''), modified_at, seen_at
-FROM pi_sessions
+FROM coding_sessions
 WHERE id IN (` + sqlPlaceholders(len(chunk)) + `)`
 		rows, err := s.db.QueryContext(ctx, query, sqlStringArgs(chunk)...)
 		if err != nil {
@@ -741,7 +741,7 @@ func (s *resourceStore) projectsByIDs(ctx context.Context, ids []string) (map[st
 	for _, chunk := range chunkStrings(uniqueStrings(ids), maxSQLInPlaceholders) {
 		query := `SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.modified_at, ''), sess.seen_at)), '')
 FROM projects p
-LEFT JOIN pi_sessions sess ON sess.project_id = p.id
+LEFT JOIN coding_sessions sess ON sess.project_id = p.id
 WHERE p.id IN (` + sqlPlaceholders(len(chunk)) + `)
 GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.title, p.vcs, p.created_at, p.updated_at`
 		rows, err := s.db.QueryContext(ctx, query, sqlStringArgs(chunk)...)
@@ -1017,7 +1017,7 @@ func recursiveSessionIDsForDelete(ctx context.Context, dbOrTx interface {
 	if dbOrTx == nil {
 		return nil, nil
 	}
-	rows, err := dbOrTx.QueryContext(ctx, `SELECT id FROM pi_sessions WHERE id = ? AND device_id = ?`, rootID, deviceID)
+	rows, err := dbOrTx.QueryContext(ctx, `SELECT id FROM coding_sessions WHERE id = ? AND device_id = ?`, rootID, deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -1052,7 +1052,7 @@ func sessionDeletionAudienceFor(ctx context.Context, tx *sql.Tx, sessionIDs []st
 	}
 	rows, err := tx.QueryContext(ctx, `
 SELECT s.id, s.device_id, COALESCE(s.project_id, ''), s.owner_user_id
-FROM pi_sessions s
+FROM coding_sessions s
 WHERE s.id IN (`+placeholders+`)
 ORDER BY 1`, args...)
 	if err != nil {
@@ -1434,7 +1434,7 @@ ON CONFLICT(user_id, device_id, project_id) DO UPDATE SET revision = revision + 
 	//    column.
 	// 删除前记录每个会话的后端，墓碑必须保留归属（ADR-0163）。
 	sessionBackends := make(map[string]string, len(sessionIDs))
-	if rows, err := tx.QueryContext(ctx, `SELECT id, COALESCE(backend, 'pi') FROM pi_sessions WHERE device_id = ? AND id IN (`+placeholders+`)`, append([]any{deviceID}, args...)...); err != nil {
+	if rows, err := tx.QueryContext(ctx, `SELECT id, COALESCE(backend, 'pi') FROM coding_sessions WHERE device_id = ? AND id IN (`+placeholders+`)`, append([]any{deviceID}, args...)...); err != nil {
 		return result, err
 	} else {
 		for rows.Next() {
@@ -1447,7 +1447,7 @@ ON CONFLICT(user_id, device_id, project_id) DO UPDATE SET revision = revision + 
 			return result, closeErr
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM pi_sessions WHERE device_id = ? AND id IN (`+placeholders+`)`, append([]any{deviceID}, args...)...); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM coding_sessions WHERE device_id = ? AND id IN (`+placeholders+`)`, append([]any{deviceID}, args...)...); err != nil {
 		return result, err
 	}
 

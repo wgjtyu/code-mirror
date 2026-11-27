@@ -323,7 +323,7 @@ func (s *Server) uniquePiNativeSession(meta *piSessionRow) bool {
 		return false
 	}
 	var matches int
-	err := s.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE device_id = ? AND native_id = ?", meta.DeviceID, meta.NativeID).Scan(&matches)
+	err := s.resources.db.QueryRow("SELECT COUNT(*) FROM coding_sessions WHERE device_id = ? AND native_id = ?", meta.DeviceID, meta.NativeID).Scan(&matches)
 	return err == nil && matches == 1
 }
 

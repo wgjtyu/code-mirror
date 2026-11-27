@@ -200,7 +200,7 @@ type piSessionRow struct {
 	SeenAt                 time.Time
 	OwnerUserID            string
 	// SizeBytes 是 Pi 会话文件的实时大小，来自 sidecar。它是响应元数据，
-	// 不进入 pi_sessions 持久化表；缺失时保持 nil。
+	// 不进入 coding_sessions 持久化表；缺失时保持 nil。
 	SizeBytes *int64
 	// Commands 是后端暴露的斜杠命令，只用于当前响应，不落库。
 	Commands []protocol.PiCommand
@@ -1814,7 +1814,7 @@ func (s *Server) respondSessionClose(w http.ResponseWriter, deviceID string, use
 	// Clearing active for a row that was already inactive is not an error: the
 	// session is inactive either way. Only a query failure is fatal.
 	res, err := s.resources.db.Exec(
-		"UPDATE pi_sessions SET active = 0, seen_at = ? WHERE id = ? AND active = 1",
+		"UPDATE coding_sessions SET active = 0, seen_at = ? WHERE id = ? AND active = 1",
 		time.Now().UTC().Format(time.RFC3339Nano), authCtx.sessionID)
 	if err != nil {
 		zap.L().Error("failed to mark pi session inactive", zap.Error(err))
@@ -1837,7 +1837,7 @@ func (s *Server) piSessionByID(id string) (*piSessionRow, error) {
 	var projectID, title sql.NullString
 	err := s.resources.db.QueryRow(`
 SELECT id, device_id, COALESCE(project_id, ''), COALESCE(backend, 'pi'), owner_user_id, native_id, cwd, COALESCE(title, ''), message_count, persisted, active, created_at, modified_at, seen_at
-FROM pi_sessions WHERE id = ?`, id).Scan(
+FROM coding_sessions WHERE id = ?`, id).Scan(
 		&row.ID, &row.DeviceID, &projectID, &row.Backend, &row.OwnerUserID, &row.NativeID, &row.Cwd, &title,
 		&row.MessageCount, &row.Persisted, &row.Active, &createdAt, &modifiedAt, &seenAt)
 	if err != nil {
@@ -1952,7 +1952,7 @@ func piSessionUpsertTx(ctx context.Context, tx *sql.Tx, meta *piSessionRow, lega
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `
-INSERT INTO pi_sessions (id, device_id, project_id, backend, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
+INSERT INTO coding_sessions (id, device_id, project_id, backend, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(device_id, cwd, native_id) DO UPDATE SET
   title = excluded.title,
@@ -1993,7 +1993,7 @@ func piSessionReconcileActiveTx(ctx context.Context, tx *sql.Tx, deviceID, proje
 	if deviceID == "" || projectID == "" {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE pi_sessions SET active = 0, seen_at = ? WHERE device_id = ? AND project_id = ? AND backend = ? AND active = 1`,
+	_, err := tx.ExecContext(ctx, `UPDATE coding_sessions SET active = 0, seen_at = ? WHERE device_id = ? AND project_id = ? AND backend = ? AND active = 1`,
 		time.Now().UTC().Format(time.RFC3339Nano), deviceID, projectID, protocol.NormalizeBackend(backend))
 	return err
 }

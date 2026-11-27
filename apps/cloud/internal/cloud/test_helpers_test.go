@@ -95,7 +95,7 @@ ON CONFLICT(device_id, directory) DO UPDATE SET owner_user_id = excluded.owner_u
 		if item.ID == "" || item.Worktree != "" {
 			continue
 		}
-		_, _ = s.resources.db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
+		_, _ = s.resources.db.Exec(`INSERT INTO coding_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 1, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET title = excluded.title, modified_at = excluded.modified_at, seen_at = excluded.seen_at`,
 			item.ID, deviceID, projectID, ownerUserID, item.ID, directory, item.Title, now, updatedAt, now)
@@ -147,7 +147,7 @@ func serverChanOutboxCount(t *testing.T, server *Server, userID string) int {
 func sessionRowCount(t *testing.T, db *sql.DB, id string) int {
 	t.Helper()
 	var count int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pi_sessions WHERE id = ?`, id).Scan(&count); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM coding_sessions WHERE id = ?`, id).Scan(&count); err != nil {
 		t.Fatalf("count sessions: %v", err)
 	}
 	return count

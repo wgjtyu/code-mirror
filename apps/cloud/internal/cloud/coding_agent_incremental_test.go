@@ -168,7 +168,7 @@ func TestPiCatalogIndexPreservesTitleAndActivity(t *testing.T) {
 	device := createDeviceForTest(t, server, cookie, "pi").Device
 	meta := insertPiEventSession(t, server, device, user.ID, "/work/proj", "native_1")
 	if _, err := server.resources.db.Exec(
-		`UPDATE pi_sessions SET title = ?, modified_at = ? WHERE id = ?`,
+		`UPDATE coding_sessions SET title = ?, modified_at = ? WHERE id = ?`,
 		"Old title", "2026-01-01T00:00:00Z", meta.ID,
 	); err != nil {
 		t.Fatalf("seed session: %v", err)
@@ -182,7 +182,7 @@ func TestPiCatalogIndexPreservesTitleAndActivity(t *testing.T) {
 		Refs: []protocol.PiSessionStatusIndexRef{{SessionID: "native_1", Cwd: "/work/proj", Status: "idle"}},
 	}, scope)
 	var title, modified string
-	if err := server.resources.db.QueryRow(`SELECT title, modified_at FROM pi_sessions WHERE id = ?`, meta.ID).Scan(&title, &modified); err != nil {
+	if err := server.resources.db.QueryRow(`SELECT title, modified_at FROM coding_sessions WHERE id = ?`, meta.ID).Scan(&title, &modified); err != nil {
 		t.Fatalf("read session: %v", err)
 	}
 	if title != "Old title" {

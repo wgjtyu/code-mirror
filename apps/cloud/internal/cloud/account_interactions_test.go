@@ -221,7 +221,7 @@ func TestPiApprovalIndexUnknownSessionMaterializesForFullDevice(t *testing.T) {
 		t.Fatalf("materialized session missing from replacement: %s", body)
 	}
 	var materialized int
-	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM pi_sessions WHERE id = ? AND device_id = ? AND cwd = ? AND native_id = ?`, sessionID, device.ID, "/unknown/secret", "unknown_native").Scan(&materialized); err != nil || materialized != 1 {
+	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM coding_sessions WHERE id = ? AND device_id = ? AND cwd = ? AND native_id = ?`, sessionID, device.ID, "/unknown/secret", "unknown_native").Scan(&materialized); err != nil || materialized != 1 {
 		t.Fatalf("materialized session count = %d, err = %v", materialized, err)
 	}
 	recorder = httptest.NewRecorder()
@@ -257,7 +257,7 @@ func TestPiApprovalIndexUnknownSessionMaterializesForAuthorizedProject(t *testin
 		t.Fatalf("project-scoped replacement was not isolated: %s", body)
 	}
 	var privateCount int
-	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM pi_sessions WHERE id = ?`, privateID).Scan(&privateCount); err != nil || privateCount != 0 {
+	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM coding_sessions WHERE id = ?`, privateID).Scan(&privateCount); err != nil || privateCount != 0 {
 		t.Fatalf("unauthorized session materialized: count=%d err=%v", privateCount, err)
 	}
 }
@@ -273,7 +273,7 @@ func TestPiInteractionScopeRejectsCrossDeviceProjectRelationship(t *testing.T) {
 	nativeID := "native_cross"
 	sessionID := nativeID
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := server.resources.db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, active, created_at, modified_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`, sessionID, second.ID, firstMeta.ProjectID, admin.ID, nativeID, cwd, now, now, now); err != nil {
+	if _, err := server.resources.db.Exec(`INSERT INTO coding_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, active, created_at, modified_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`, sessionID, second.ID, firstMeta.ProjectID, admin.ID, nativeID, cwd, now, now, now); err != nil {
 		t.Fatal(err)
 	}
 	scope, err := server.piInteractionScope(admin, second.ID)
@@ -291,7 +291,7 @@ func TestPiInteractionScopeRejectsProjectMetadataMismatch(t *testing.T) {
 	admin := currentUser(t, server, cookie)
 	device := createDeviceForTest(t, server, cookie, "pi").Device
 	meta := insertPiEventSession(t, server, device, admin.ID, "/expected", "native_mismatch")
-	if _, err := server.resources.db.Exec(`UPDATE pi_sessions SET cwd = ? WHERE id = ?`, "/wrong", meta.ID); err != nil {
+	if _, err := server.resources.db.Exec(`UPDATE coding_sessions SET cwd = ? WHERE id = ?`, "/wrong", meta.ID); err != nil {
 		t.Fatal(err)
 	}
 	scope, err := server.piInteractionScope(admin, device.ID)
@@ -577,7 +577,7 @@ func TestAccountPiSessionActivityRejectsInvalidJSONAndProtocol(t *testing.T) {
 		t.Fatal("invalid envelope cwd materialized")
 	}
 	var sessions, projects int
-	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM pi_sessions`).Scan(&sessions); err != nil {
+	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM coding_sessions`).Scan(&sessions); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM projects`).Scan(&projects); err != nil {

@@ -1219,7 +1219,7 @@ VALUES (?, ?, ?, '/home/user/project', 'test-project', 'git', ?, ?)`,
 
 	sessionID := "ses_abc123"
 	_, err = server.resources.db.Exec(`
-INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
+INSERT INTO coding_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
 VALUES (?, ?, ?, ?, 'native_abc123', '/home/user/project', 'Test Session', 0, 0, 1, ?, ?, ?)`,
 		sessionID, device.Device.ID, projectID, admin.ID, now, now, now)
 	if err != nil {
@@ -1272,7 +1272,7 @@ VALUES (?, ?, ?, '/home/user/project', 'test-project', 'git', ?, ?)`,
 
 	sessionID := "ses_abc123"
 	_, err = server.resources.db.Exec(`
-INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
+INSERT INTO coding_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
 VALUES (?, ?, ?, ?, 'native_abc123', '/home/user/project', 'Test Session', 0, 0, 1, ?, ?, ?)`,
 		sessionID, device.Device.ID, projectID, admin.ID, now, now, now)
 	if err != nil {

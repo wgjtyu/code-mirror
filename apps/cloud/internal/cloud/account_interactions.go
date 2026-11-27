@@ -591,7 +591,7 @@ func (s *Server) piInteractionScope(user User, deviceID string) (piInteractionSc
 	}
 	rows, err := s.resources.db.Query(`
 SELECT ps.id, ps.device_id, ps.project_id, ps.owner_user_id, ps.native_id, ps.cwd
-FROM pi_sessions ps
+FROM coding_sessions ps
 JOIN projects p ON p.id = ps.project_id
   AND p.device_id = ps.device_id
   AND p.directory = ps.cwd
@@ -812,7 +812,7 @@ func (s *Server) materializePiIndexSessions(deviceID string, refs []piInteractio
 	}
 	for _, ref := range refs {
 		var existing int
-		err := s.resources.db.QueryRow("SELECT 1 FROM pi_sessions WHERE device_id = ? AND cwd = ? AND native_id = ?", deviceID, ref.Cwd, ref.NativeID).Scan(&existing)
+		err := s.resources.db.QueryRow("SELECT 1 FROM coding_sessions WHERE device_id = ? AND cwd = ? AND native_id = ?", deviceID, ref.Cwd, ref.NativeID).Scan(&existing)
 		if err == nil {
 			continue
 		}

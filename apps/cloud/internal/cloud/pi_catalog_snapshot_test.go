@@ -77,7 +77,7 @@ func TestPiCatalogSnapshotUpdatesTitleAndFallsBackWhenStale(t *testing.T) {
 	pushPiCatalogIndex(t, server, device, owner, meta.NativeID, meta.Cwd, "Second title", 2)
 
 	var title string
-	if err := server.resources.db.QueryRow(`SELECT COALESCE(title, '') FROM pi_sessions WHERE id = ?`, meta.ID).Scan(&title); err != nil {
+	if err := server.resources.db.QueryRow(`SELECT COALESCE(title, '') FROM coding_sessions WHERE id = ?`, meta.ID).Scan(&title); err != nil {
 		t.Fatal(err)
 	}
 	if title != "Second title" {
@@ -240,7 +240,7 @@ func TestDerivedPiCatalogSnapshotServesProjectWithoutTunnel(t *testing.T) {
 	owner := currentUser(t, server, cookie)
 	device := createDeviceForTest(t, server, cookie, "pi").Device
 	meta := insertPiEventSession(t, server, device, owner.ID, "/work/proj", "derived_native")
-	if _, err := server.resources.db.Exec(`UPDATE pi_sessions SET title = ? WHERE id = ?`, "Derived title", meta.ID); err != nil {
+	if _, err := server.resources.db.Exec(`UPDATE coding_sessions SET title = ? WHERE id = ?`, "Derived title", meta.ID); err != nil {
 		t.Fatalf("update title: %v", err)
 	}
 	row, err := server.piSessionByID(meta.ID)
@@ -416,7 +416,7 @@ func TestPiCatalogSnapshotMergesBackends(t *testing.T) {
 		t.Fatalf("refs = %+v", snapshot.Refs)
 	}
 	var agyRowBackend string
-	if err := server.resources.db.QueryRow(`SELECT COALESCE(backend, '') FROM pi_sessions WHERE id = ?`, "sess-agy").Scan(&agyRowBackend); err != nil {
+	if err := server.resources.db.QueryRow(`SELECT COALESCE(backend, '') FROM coding_sessions WHERE id = ?`, "sess-agy").Scan(&agyRowBackend); err != nil {
 		t.Fatalf("read agy row: %v", err)
 	}
 	if agyRowBackend != protocol.BackendAgy {

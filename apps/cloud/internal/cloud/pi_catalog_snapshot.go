@@ -239,7 +239,7 @@ func (s *Server) applyPiCatalogIndex(deviceID string, event protocol.PiSessionSt
 			}
 		}
 		if _, err := s.resources.db.Exec(`
-UPDATE pi_sessions SET
+UPDATE coding_sessions SET
   title = CASE WHEN ? <> '' THEN ? ELSE title END,
   modified_at = CASE WHEN ? <> '' THEN ? ELSE modified_at END,
   seen_at = ?
@@ -249,7 +249,7 @@ WHERE device_id = ? AND backend = ? AND cwd = ? AND native_id = ?`,
 			continue
 		}
 		var existing int
-		if err := s.resources.db.QueryRow(`SELECT 1 FROM pi_sessions WHERE device_id = ? AND backend = ? AND cwd = ? AND native_id = ?`,
+		if err := s.resources.db.QueryRow(`SELECT 1 FROM coding_sessions WHERE device_id = ? AND backend = ? AND cwd = ? AND native_id = ?`,
 			deviceID, protocol.NormalizeBackend(ref.Backend), ref.Cwd, ref.SessionID).Scan(&existing); err == nil {
 			continue
 		}
@@ -323,7 +323,7 @@ func (s *Server) piCatalogCards(deviceID string, project projectResource) ([]pro
 	if s.resources != nil && s.resources.db != nil {
 		rows, err := s.resources.db.Query(`
 SELECT cwd, native_id, COALESCE(title, ''), COALESCE(created_at, ''), COALESCE(modified_at, '')
-FROM pi_sessions WHERE device_id = ? AND project_id = ?`, deviceID, project.ID)
+FROM coding_sessions WHERE device_id = ? AND project_id = ?`, deviceID, project.ID)
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {

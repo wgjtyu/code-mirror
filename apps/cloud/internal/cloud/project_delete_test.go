@@ -20,7 +20,7 @@ func seedPiProjectAndSession(t *testing.T, server *Server, ownerID, deviceID, di
 VALUES (?, ?, ?, ?, 'app', ?, ?)`, projectID, deviceID, ownerID, dir, now, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := server.resources.db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
+	if _, err := server.resources.db.Exec(`INSERT INTO coding_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
 VALUES (?, ?, ?, ?, ?, ?, 'app', 0, 0, 1, ?, ?, ?)`, sessionID, deviceID, projectID, ownerID, nativeID, dir, now, now, now); err != nil {
 		t.Fatal(err)
 	}
