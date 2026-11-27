@@ -740,6 +740,13 @@ func (r *AgyRuntime) chatPrompt(ctx context.Context, id string, cmd protocol.PiA
 func (r *AgyRuntime) runTurn(client agyClient, sessionID, prompt string, turnCtx context.Context, cancel context.CancelFunc) {
 	defer cancel()
 	result, err := client.Prompt(turnCtx, sessionID, []acp.ContentBlock{{Type: "text", Text: prompt}})
+	if err != nil && !errors.Is(err, context.Canceled) {
+		// 超时或失败后必须让 agent 结束这一轮，否则下一次 prompt 会排在
+		// 永不完成的 turn 后面。
+		cancelCtx, cancelNow := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = client.Cancel(cancelCtx, sessionID)
+		cancelNow()
+	}
 	r.mu.Lock()
 	delete(r.cancelTurns, sessionID)
 	session := r.sessions[sessionID]
@@ -750,6 +757,15 @@ func (r *AgyRuntime) runTurn(client agyClient, sessionID, prompt string, turnCtx
 	session.Busy = false
 	if result != nil && result.Usage != nil {
 		session.ContextUsed = result.Usage.TotalTokens
+	}
+	if err != nil && !errors.Is(err, context.Canceled) {
+		// 失败也要留下可见的助手消息，避免消息列表只停在用户提问。
+		index := r.assistantIndexLocked(session)
+		message := "Antigravity turn failed"
+		if errors.Is(err, context.DeadlineExceeded) {
+			message = "Antigravity turn timed out"
+		}
+		session.Messages[index].Error = &protocol.PiChatMessageError{Reason: "error", Message: message}
 	}
 	r.bumpLocked(session)
 	snapshot := *session

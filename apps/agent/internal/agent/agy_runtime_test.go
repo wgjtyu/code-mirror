@@ -17,16 +17,17 @@ import (
 )
 
 type stubAgyClient struct {
-	mu         sync.Mutex
-	onRequest  acp.RequestHandler
-	onNotify   acp.NotificationHandler
-	onExit     func(error)
-	sessions   []acp.SessionSummary
-	nextID     string
-	loadReplay bool
-	loadCount  int
-	promptFn   func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error)
-	closed     bool
+	mu          sync.Mutex
+	onRequest   acp.RequestHandler
+	onNotify    acp.NotificationHandler
+	onExit      func(error)
+	sessions    []acp.SessionSummary
+	nextID      string
+	loadReplay  bool
+	loadCount   int
+	cancelCount int
+	promptFn    func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error)
+	closed      bool
 }
 
 func (s *stubAgyClient) Initialize(ctx context.Context) (*acp.InitializeResult, error) {
@@ -77,7 +78,12 @@ func (s *stubAgyClient) Prompt(ctx context.Context, sessionID string, content []
 	}
 	return &acp.PromptResult{StopReason: "end_turn"}, nil
 }
-func (s *stubAgyClient) Cancel(ctx context.Context, sessionID string) error { return nil }
+func (s *stubAgyClient) Cancel(ctx context.Context, sessionID string) error {
+	s.mu.Lock()
+	s.cancelCount++
+	s.mu.Unlock()
+	return nil
+}
 func (s *stubAgyClient) SetModel(ctx context.Context, sessionID, modelID string) error {
 	return nil
 }
@@ -727,5 +733,49 @@ func TestAgyToolInputSubagent(t *testing.T) {
 	input := agyToolInput(call, "/work/proj")
 	if input["command"] != "subagent: Researcher" {
 		t.Fatalf("input = %+v", input)
+	}
+}
+
+func TestAgyRuntimeTurnFailureShowsError(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubAgyClient{nextID: "sess-1"}
+	stub.promptFn = func(context.Context, string, []acp.ContentBlock) (*acp.PromptResult, error) {
+		return nil, context.DeadlineExceeded
+	}
+	runtime := NewAgyRuntime(Config{WorkspaceRoots: []string{root}}, zap.NewNop(), nil)
+	runtime.newClient = func(context.Context) (agyClient, error) { return stub, nil }
+	if err := runtime.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer runtime.Stop()
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.create","cwd":"`+project+`","backend":"agy"}`)); !response.OK {
+		t.Fatalf("create: %+v", response)
+	}
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.prompt","cwd":"`+project+`","nativeId":"sess-1","prompt":"hi","backend":"agy"}`)); !response.OK {
+		t.Fatalf("prompt: %+v", response)
+	}
+	waitForAgyIdle(t, runtime, project, "sess-1")
+
+	history, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.history","cwd":"`+project+`","nativeId":"sess-1","backend":"agy"}`))
+	var snapshot protocol.PiChatHistoryResult
+	if err := json.Unmarshal(history.Body, &snapshot); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(snapshot.Messages) < 2 {
+		t.Fatalf("messages = %+v", snapshot.Messages)
+	}
+	last := snapshot.Messages[len(snapshot.Messages)-1]
+	if last.Role != "assistant" || last.Error == nil || last.Error.Reason != "error" {
+		t.Fatalf("last message = %+v", last)
+	}
+	stub.mu.Lock()
+	cancels := stub.cancelCount
+	stub.mu.Unlock()
+	if cancels == 0 {
+		t.Fatal("failed turn did not cancel the agent turn")
 	}
 }
