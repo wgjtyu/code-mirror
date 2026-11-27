@@ -258,7 +258,7 @@ export function SettingsPage(props: SettingsPageProps) {
             </label>
           </div>
         </section>
-        <section className="form-section compact-section">
+        {version.updateUrl ? <section className="form-section compact-section">
           <div className="section-copy">
             <h3>Updates</h3>
             <p>Agent upgrades are checked automatically when a new release is available.</p>
@@ -271,7 +271,7 @@ export function SettingsPage(props: SettingsPageProps) {
               {updateProgress.error || updateMessage(updateProgress)}
             </p> : null}
           </div>
-        </section>
+        </section> : null}
 
         <div className="actions">
           <button type="submit" disabled={saving}>{saving ? "Saving..." : "Save & Apply"}</button>

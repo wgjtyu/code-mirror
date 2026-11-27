@@ -56,6 +56,15 @@ Build the Wails Agent release metadata with:
 ansible-playbook deploy/agent-release.yml
 ```
 
+Build a signed, notarized macOS app for sharing:
+
+```sh
+scripts/build-agent-macos-app.sh
+```
+
+See `docs/macos-distribution.md` for signing, notarization and recipient
+requirements.
+
 ## Deploy
 
 See `docs/production-playbook.md` for the Ansible VPS playbook.

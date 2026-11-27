@@ -2,6 +2,13 @@
   "$schema": "https://wails.io/schemas/config.v2.json",
   "name": "Code Mirror Agent",
   "outputfilename": "code-mirror-agent",
+  "info": {
+    "companyName": "Code Mirror",
+    "productName": "Code Mirror Agent",
+    "productVersion": "1.0.0",
+    "copyright": "Copyright © 2026 Code Mirror",
+    "comments": "Code Mirror Agent"
+  },
   "frontend:dir": "frontend",
   "frontend:install": "pnpm install",
   "frontend:build": "pnpm run build",

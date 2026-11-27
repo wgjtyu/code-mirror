@@ -123,6 +123,7 @@ func (a *DesktopApp) Version() map[string]string {
 		"buildTime": BuildTime,
 		"gitTag":    GitTag,
 		"agent":     agent.Version,
+		"updateUrl": UpdateURL,
 	}
 }
 
