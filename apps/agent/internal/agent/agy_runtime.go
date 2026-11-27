@@ -583,7 +583,11 @@ func (r *AgyRuntime) listSessions(ctx context.Context, id string, cmd protocol.P
 	for _, summary := range listed {
 		session := r.sessions[summary.SessionID]
 		if session == nil {
-			session = r.newSessionLocked(summary.SessionID, summary.Cwd)
+			cwd := summary.Cwd
+			if canonical, ok := r.canonicalCwd(cwd); ok {
+				cwd = canonical
+			}
+			session = r.newSessionLocked(summary.SessionID, cwd)
 		}
 		if summary.Title != "" {
 			session.Title = summary.Title
@@ -594,15 +598,26 @@ func (r *AgyRuntime) listSessions(ctx context.Context, id string, cmd protocol.P
 			}
 		}
 	}
+	requestCwd, requestCanonical, requestOK := cmd.Cwd, "", false
+	if requestCwd != "" {
+		requestCanonical, requestOK = r.canonicalCwd(requestCwd)
+	}
 	sessions := make([]protocol.PiSession, 0, len(r.sessions))
 	for _, session := range r.sessions {
-		if cmd.Cwd != "" && session.Cwd != cmd.Cwd {
+		canonical, ok := r.canonicalCwd(session.Cwd)
+		if !ok {
 			continue
 		}
-		if _, ok := r.canonicalCwd(session.Cwd); !ok {
+		if requestOK && canonical != requestCanonical {
 			continue
 		}
-		sessions = append(sessions, agyPublicSession(session))
+		public := agyPublicSession(session)
+		// 用请求里的项目路径回写，Cloud 的 piSessionFromSidecar 使用字符串相等
+		// 校验；agy 的目录形式可能与项目路径不同（符号链接、/var 与 /private/var）。
+		if requestOK {
+			public.Cwd = requestCwd
+		}
+		sessions = append(sessions, public)
 	}
 	r.mu.Unlock()
 	r.emitSessionIndex()

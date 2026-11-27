@@ -408,6 +408,37 @@ func TestAgyRuntimeLoadsSessionOnce(t *testing.T) {
 	}
 }
 
+func TestAgyRuntimeListMatchesSymlinkedCwd(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	// agy 记录的 cwd 是符号链接形式，Cloud 的项目路径是真实路径。
+	stub := &stubAgyClient{nextID: "sess-link", sessions: []acp.SessionSummary{{SessionID: "sess-link", Cwd: link, Title: "Linked"}}}
+	runtime := newTestAgyRuntime(t, stub, root)
+
+	response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.list","cwd":"`+real+`","backend":"agy"}`))
+	if !response.OK {
+		t.Fatalf("list failed: %+v", response)
+	}
+	var listed protocol.PiSessionListResults
+	if err := json.Unmarshal(response.Body, &listed); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(listed.Sessions) != 1 || listed.Sessions[0].NativeID != "sess-link" {
+		t.Fatalf("sessions = %+v", listed.Sessions)
+	}
+	canonical, _ := filepath.EvalSymlinks(real)
+	if listed.Sessions[0].Cwd != canonical {
+		t.Fatalf("cwd = %q, want %q", listed.Sessions[0].Cwd, canonical)
+	}
+}
+
 func TestAgyRuntimeStatus(t *testing.T) {
 	stub := &stubAgyClient{nextID: "sess-1"}
 	runtime := newTestAgyRuntime(t, stub, t.TempDir())
