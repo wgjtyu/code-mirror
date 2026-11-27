@@ -4,6 +4,8 @@ export namespace agent {
 	    cloudUrl: string;
 	    deviceId: string;
 	    deviceToken: string;
+	    agyBinaryPath?: string;
+	    agySandbox?: boolean;
 	    workspaceRoots: string[];
 	    updateUrl: string;
 	    autoUpdate: boolean;
@@ -24,6 +26,8 @@ export namespace agent {
 	        this.cloudUrl = source["cloudUrl"];
 	        this.deviceId = source["deviceId"];
 	        this.deviceToken = source["deviceToken"];
+	        this.agyBinaryPath = source["agyBinaryPath"];
+	        this.agySandbox = source["agySandbox"];
 	        this.workspaceRoots = source["workspaceRoots"];
 	        this.updateUrl = source["updateUrl"];
 	        this.autoUpdate = source["autoUpdate"];
