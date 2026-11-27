@@ -559,8 +559,8 @@ var piOperationKeys = map[string]struct {
 	},
 	protocol.PiOpSessionCreate: {
 		mandatory: map[string]bool{"operation": true, "projectId": true},
-		optional:  map[string]bool{"title": true},
-		noNull:    map[string]bool{"title": true},
+		optional:  map[string]bool{"title": true, "backend": true},
+		noNull:    map[string]bool{"title": true, "backend": true},
 	},
 	protocol.PiOpSessionGet: {
 		mandatory: map[string]bool{"operation": true, "sessionId": true},

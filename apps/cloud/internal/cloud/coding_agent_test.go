@@ -1851,3 +1851,39 @@ func TestPiSidecarFailureMessage(t *testing.T) {
 		t.Errorf("log code for free text = %q", got)
 	}
 }
+
+func TestDecodePiSessionCreateAcceptsBackend(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		body string
+		want string
+	}{
+		"agy":       {body: `{"operation":"session.create","projectId":"p1","backend":"agy"}`, want: "agy"},
+		"pi":        {body: `{"operation":"session.create","projectId":"p1","backend":"pi"}`, want: "pi"},
+		"omitted":   {body: `{"operation":"session.create","projectId":"p1"}`, want: ""},
+		"withTitle": {body: `{"operation":"session.create","projectId":"p1","title":"x","backend":"agy"}`, want: "agy"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/api/devices/dev_1/coding-agent", strings.NewReader(testCase.body))
+			operation, payload, err := decodePiPublicRequest(request)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if operation != protocol.PiOpSessionCreate {
+				t.Fatalf("operation = %q", operation)
+			}
+			var decoded piSessionCreateRequest
+			if err := decodeJSONStrict(&decoded, payload); err != nil {
+				t.Fatalf("strict decode: %v", err)
+			}
+			if decoded.Backend != testCase.want {
+				t.Fatalf("backend = %q, want %q", decoded.Backend, testCase.want)
+			}
+		})
+	}
+
+	nullBody := `{"operation":"session.create","projectId":"p1","backend":null}`
+	request := httptest.NewRequest(http.MethodPost, "/api/devices/dev_1/coding-agent", strings.NewReader(nullBody))
+	if _, _, err := decodePiPublicRequest(request); err == nil {
+		t.Fatal("null backend accepted")
+	}
+}
