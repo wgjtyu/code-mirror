@@ -13,6 +13,9 @@
 #   --version VERSION              Build version (default: YYYYMMDD_HHMMSS_<git>)
 #   --sign IDENTITY                Code signing identity
 #   --notary-profile PROFILE       notarytool Keychain profile
+#   --notary-key FILE              App Store Connect API private key (.p8)
+#   --notary-key-id ID             App Store Connect API Key ID
+#   --notary-issuer UUID           App Store Connect API Issuer ID
 #   --out-dir DIR                  Output directory (default: dist)
 #   --help                         Show this help
 #
@@ -33,6 +36,9 @@ MACOS_MIN="${MACOS_MIN:-13.0}"
 UPDATE_URL="${UPDATE_URL:-}"
 SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-}"
+NOTARY_KEY="${NOTARY_KEY:-}"
+NOTARY_KEY_ID="${NOTARY_KEY_ID:-}"
+NOTARY_ISSUER="${NOTARY_ISSUER:-}"
 
 usage() {
     sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -70,6 +76,30 @@ while [ "$#" -gt 0 ]; do
             ;;
         --notary-profile=*)
             NOTARY_PROFILE="${1#*=}"
+            shift
+            ;;
+        --notary-key)
+            NOTARY_KEY="${2:-}"
+            shift 2
+            ;;
+        --notary-key=*)
+            NOTARY_KEY="${1#*=}"
+            shift
+            ;;
+        --notary-key-id)
+            NOTARY_KEY_ID="${2:-}"
+            shift 2
+            ;;
+        --notary-key-id=*)
+            NOTARY_KEY_ID="${1#*=}"
+            shift
+            ;;
+        --notary-issuer)
+            NOTARY_ISSUER="${2:-}"
+            shift 2
+            ;;
+        --notary-issuer=*)
+            NOTARY_ISSUER="${1#*=}"
             shift
             ;;
         --out-dir)
@@ -124,6 +154,22 @@ if [ -z "$SIGN_IDENTITY" ]; then
 fi
 if [ -n "$UPDATE_URL" ]; then
     printf 'warning: UPDATE_URL is set; self-update replaces the signed executable and invalidates the app signature\n' >&2
+fi
+
+# Keychain profiles can trigger a Keychain prompt in some shells. Accept direct
+# API key arguments too, so unattended builds can avoid the Keychain entirely.
+NOTARY_ARGS=()
+NOTARY_ENABLED=false
+if [ -n "$NOTARY_PROFILE" ]; then
+    NOTARY_ENABLED=true
+    NOTARY_ARGS=(--keychain-profile "$NOTARY_PROFILE")
+elif [ -n "$NOTARY_KEY" ]; then
+    if [ -z "$NOTARY_KEY_ID" ] || [ -z "$NOTARY_ISSUER" ]; then
+        printf 'error: --notary-key requires --notary-key-id and --notary-issuer\n' >&2
+        exit 2
+    fi
+    NOTARY_ENABLED=true
+    NOTARY_ARGS=(--key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
 fi
 
 for tool in pnpm wails; do
@@ -182,7 +228,7 @@ else
 fi
 codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 
-if [ -n "$NOTARY_PROFILE" ]; then
+if [ "$NOTARY_ENABLED" = true ]; then
     if [ -z "$SIGN_IDENTITY" ]; then
         printf 'error: notarization requires a Developer ID Application identity\n' >&2
         exit 1
@@ -192,7 +238,7 @@ if [ -n "$NOTARY_PROFILE" ]; then
     NOTARY_ZIP="$NOTARY_ZIP.zip"
     trap 'rm -f "$NOTARY_ZIP"' EXIT
     ditto -c -k --keepParent "$APP_PATH" "$NOTARY_ZIP"
-    xcrun notarytool submit "$NOTARY_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun notarytool submit "$NOTARY_ZIP" "${NOTARY_ARGS[@]}" --wait
     rm -f "$NOTARY_ZIP"
     trap - EXIT
     xcrun stapler staple "$APP_PATH"
@@ -214,9 +260,9 @@ if [ -n "$SIGN_IDENTITY" ]; then
     codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
 fi
 
-if [ -n "$NOTARY_PROFILE" ]; then
+if [ "$NOTARY_ENABLED" = true ]; then
     printf '==> Notarizing DMG\n'
-    xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun notarytool submit "$DMG" "${NOTARY_ARGS[@]}" --wait
     xcrun stapler staple "$DMG"
     xcrun stapler validate "$DMG"
 fi
@@ -225,7 +271,7 @@ shasum -a 256 "$DMG" > "$DMG.sha256"
 
 printf '==> Verifying\n'
 codesign -dv --verbose=4 "$APP_PATH" 2>&1 | sed -n '1,20p'
-if [ -n "$NOTARY_PROFILE" ]; then
+if [ "$NOTARY_ENABLED" = true ]; then
     xcrun stapler validate "$APP_PATH"
     xcrun stapler validate "$DMG"
     spctl -a -vvv -t exec "$APP_PATH"
@@ -235,6 +281,6 @@ fi
 printf '\nApp:    %s\n' "$APP_PATH"
 printf 'DMG:    %s\n' "$DMG"
 printf 'SHA256: %s\n' "$(cut -d ' ' -f 1 "$DMG.sha256")"
-if [ -z "$NOTARY_PROFILE" ]; then
-    printf '\nNotarization skipped. Set --notary-profile to produce a Gatekeeper-approved DMG.\n'
+if [ "$NOTARY_ENABLED" = false ]; then
+    printf '\nNotarization skipped. Set --notary-profile or --notary-key to produce a Gatekeeper-approved DMG.\n'
 fi

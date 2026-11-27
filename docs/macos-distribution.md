@@ -49,6 +49,10 @@ xcrun notarytool store-credentials code-mirror-notary \
 
 The profile is stored in the Keychain. Do not put credentials in this repository.
 
+The notary credentials must belong to the **same Apple Developer team** as the
+Developer ID certificate. A company API key cannot notarize an app signed by a
+personal team; the submission can stay `In Progress` and never complete.
+
 ## Build and package
 
 ```sh
@@ -75,8 +79,22 @@ The script performs these steps:
 7. Sign, notarize and staple the DMG.
 8. Write a SHA-256 checksum file.
 
-If `NOTARY_PROFILE` is empty, the script signs the app and creates the DMG but
-skips notarization. macOS then shows the Gatekeeper warning.
+If `NOTARY_PROFILE` is empty and no API key arguments are given, the script
+signs the app and creates the DMG but skips notarization. macOS then shows the
+Gatekeeper warning.
+
+To avoid a Keychain profile, pass the App Store Connect API key directly:
+
+```sh
+SIGN_IDENTITY="Developer ID Application: Guojie Wang (AZE7644HM2)" \
+NOTARY_KEY="$HOME/.appstoreconnect/private_keys/AuthKey_XXXXXXXXXX.p8" \
+NOTARY_KEY_ID=XXXXXXXXXX \
+NOTARY_ISSUER=00000000-0000-0000-0000-000000000000 \
+scripts/build-agent-macos-app.sh
+```
+
+You can also use the matching flags: `--notary-key`, `--notary-key-id` and
+`--notary-issuer`.
 
 Useful overrides:
 
