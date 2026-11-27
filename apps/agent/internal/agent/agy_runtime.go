@@ -266,6 +266,7 @@ func (r *AgyRuntime) Start(ctx context.Context) error {
 	r.lastErr = nil
 	r.mu.Unlock()
 	client.OnExit(r.handleExit)
+	go r.initialIndex()
 	go r.refreshLoop()
 	r.logger.Info("agy backend ready", zap.String("version", info.AgentInfo.Version), zap.Int("pid", client.PID()))
 	return nil
@@ -791,6 +792,23 @@ func (r *AgyRuntime) chatCompact(ctx context.Context, id string, cmd protocol.Pi
 	go r.runTurn(client, cmd.NativeID, "/compact", turnCtx, cancel)
 	body, _ := json.Marshal(protocol.PiChatCompactResult{Compacted: true})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+// initialIndex 在启动后立即同步一次会话目录。Pi 重置会清空 Cloud 快照；
+// 这里先推送 Antigravity 的 refs，避免重启后目录暂时缺少 agy 会话。
+func (r *AgyRuntime) initialIndex() {
+	client, err := r.currentClient()
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	listed, err := client.ListSessions(ctx)
+	if err != nil {
+		return
+	}
+	r.mergeListedSessions(listed)
+	r.emitSessionIndex()
 }
 
 // refreshLoop 定期刷新 Antigravity 的会话目录，让终端里新建的会话也能进入

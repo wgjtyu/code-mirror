@@ -346,6 +346,10 @@ func TestAgyRuntimeEmitsSessionIndex(t *testing.T) {
 			if protocol.NormalizeBackend(index.Backend) != protocol.BackendAgy {
 				t.Fatalf("index backend = %q", index.Backend)
 			}
+			// 启动索引可能先到达且为空；继续等待包含会话的事件。
+			if len(index.Refs) == 0 {
+				continue
+			}
 			canonical, _ := filepath.EvalSymlinks(project)
 			if len(index.Refs) != 1 || index.Refs[0].SessionID != "sess-1" || index.Refs[0].Cwd != canonical {
 				t.Fatalf("index refs = %+v", index.Refs)
@@ -436,6 +440,54 @@ func TestAgyRuntimeListMatchesSymlinkedCwd(t *testing.T) {
 	canonical, _ := filepath.EvalSymlinks(real)
 	if listed.Sessions[0].Cwd != canonical {
 		t.Fatalf("cwd = %q, want %q", listed.Sessions[0].Cwd, canonical)
+	}
+}
+
+func TestAgyRuntimeStartupIndexesSessions(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubAgyClient{
+		nextID:   "sess-start",
+		sessions: []acp.SessionSummary{{SessionID: "sess-start", Cwd: project, Title: "Startup"}},
+	}
+	runtime := newTestAgyRuntime(t, stub, root)
+
+	events := make(chan protocol.Envelope, 16)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = runtime.SubscribeEvents(ctx, protocol.Envelope{
+			Method: http.MethodGet, Path: "/event", SubscriptionID: "sub-start",
+			Target: protocol.RouteTargetPi,
+		}, func(event protocol.Envelope) error {
+			events <- event
+			return nil
+		})
+	}()
+	time.Sleep(50 * time.Millisecond)
+	runtime.initialIndex()
+
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case event := <-events:
+			if event.Event != "pi-session-status-index" {
+				continue
+			}
+			var index protocol.PiSessionStatusIndexEvent
+			if err := json.Unmarshal(event.Body, &index); err != nil {
+				t.Fatalf("decode index: %v", err)
+			}
+			if protocol.NormalizeBackend(index.Backend) != protocol.BackendAgy || len(index.Refs) != 1 || index.Refs[0].SessionID != "sess-start" {
+				t.Fatalf("index = %+v", index)
+			}
+			return
+		case <-deadline:
+			t.Fatal("startup index not received")
+		}
 	}
 }
 
