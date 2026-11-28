@@ -34,7 +34,9 @@ const (
 )
 
 // agyTurnStart 是轮次启动看门狗。测试会覆盖它。
-var agyTurnStart = 60 * time.Second
+// agyTurnStart 是轮次启动看门狗。慢模型可能长时间思考后才发第一条更新，
+// 因此窗口要明显大于正常思考时间；它只用于发现“永远不开始”的僵死轮次。
+var agyTurnStart = 5 * time.Minute
 
 const (
 	agyReadyTimeout  = 30 * time.Second
