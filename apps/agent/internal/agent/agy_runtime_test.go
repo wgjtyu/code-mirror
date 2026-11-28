@@ -832,3 +832,67 @@ func TestAgyRuntimeTurnFailureShowsError(t *testing.T) {
 		t.Fatal("failed turn did not cancel the agent turn")
 	}
 }
+
+func TestAgyRuntimeLoadClearsStaleTurn(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubAgyClient{nextID: "sess-load", sessions: []acp.SessionSummary{{SessionID: "sess-load", Cwd: project, Title: "Loaded"}}}
+	runtime := newTestAgyRuntime(t, stub, root)
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.get","cwd":"`+project+`","nativeId":"sess-load","backend":"agy"}`)); !response.OK {
+		t.Fatalf("get: %+v", response)
+	}
+	stub.mu.Lock()
+	cancels := stub.cancelCount
+	stub.mu.Unlock()
+	if cancels == 0 {
+		t.Fatal("loading a session must clear stale turns")
+	}
+}
+
+func TestAgyRuntimeTurnStartWatchdog(t *testing.T) {
+	previous := agyTurnStart
+	agyTurnStart = 100 * time.Millisecond
+	defer func() { agyTurnStart = previous }()
+
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubAgyClient{nextID: "sess-watch"}
+	stub.promptFn = func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	runtime := NewAgyRuntime(Config{WorkspaceRoots: []string{root}}, zap.NewNop(), nil)
+	runtime.newClient = func(context.Context) (agyClient, error) { return stub, nil }
+	if err := runtime.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer runtime.Stop()
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.create","cwd":"`+project+`","backend":"agy"}`)); !response.OK {
+		t.Fatalf("create: %+v", response)
+	}
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.prompt","cwd":"`+project+`","nativeId":"sess-watch","prompt":"hi","backend":"agy"}`)); !response.OK {
+		t.Fatalf("prompt: %+v", response)
+	}
+	waitForAgyIdle(t, runtime, project, "sess-watch")
+	history, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.history","cwd":"`+project+`","nativeId":"sess-watch","backend":"agy"}`))
+	var snapshot protocol.PiChatHistoryResult
+	if err := json.Unmarshal(history.Body, &snapshot); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	last := snapshot.Messages[len(snapshot.Messages)-1]
+	if last.Error == nil || last.Error.Message != "Antigravity turn timed out" {
+		t.Fatalf("last message = %+v", last)
+	}
+	stub.mu.Lock()
+	cancels := stub.cancelCount
+	stub.mu.Unlock()
+	if cancels == 0 {
+		t.Fatal("watchdog did not cancel the stuck turn")
+	}
+}

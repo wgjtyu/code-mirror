@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"code-mirror/apps/agent/internal/acp"
@@ -31,6 +32,9 @@ const (
 	AgyStateUnhealthy     AgyState = "unhealthy"
 	AgyStateNotConfigured AgyState = "not_configured"
 )
+
+// agyTurnStart 是轮次启动看门狗。测试会覆盖它。
+var agyTurnStart = 60 * time.Second
 
 const (
 	agyReadyTimeout  = 30 * time.Second
@@ -535,6 +539,11 @@ func (r *AgyRuntime) ensureSession(id, cwd string) (*agySession, error) {
 	session.Loaded = true
 	r.applySessionOptionsLocked(session, options)
 	r.mu.Unlock()
+	// 磁盘上的会话可能留着上一进程未结束的轮次；新进程加载后清一次，
+	// 否则新提示会排在永久等待的轮次后面。
+	cancelCtx, cancelNow := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = client.Cancel(cancelCtx, id)
+	cancelNow()
 	return session, nil
 }
 
@@ -739,7 +748,41 @@ func (r *AgyRuntime) chatPrompt(ctx context.Context, id string, cmd protocol.PiA
 
 func (r *AgyRuntime) runTurn(client agyClient, sessionID, prompt string, turnCtx context.Context, cancel context.CancelFunc) {
 	defer cancel()
+	r.mu.Lock()
+	startSequence := uint64(0)
+	if session := r.sessions[sessionID]; session != nil {
+		startSequence = session.Sequence
+	}
+	r.mu.Unlock()
+	finished := make(chan struct{})
+	defer close(finished)
+	var timedOut atomic.Bool
+	// 轮次启动看门狗：一段时间内没有任何 ACP 更新，说明 agy 的旧轮次卡住，
+	// 主动取消，避免等满 30 分钟。
+	go func() {
+		timer := time.NewTimer(agyTurnStart)
+		defer timer.Stop()
+		select {
+		case <-finished:
+			return
+		case <-timer.C:
+		}
+		r.mu.Lock()
+		session := r.sessions[sessionID]
+		stuck := session != nil && session.Busy && session.Sequence <= startSequence
+		r.mu.Unlock()
+		if stuck {
+			timedOut.Store(true)
+			cancelCtx, cancelNow := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = client.Cancel(cancelCtx, sessionID)
+			cancelNow()
+			cancel()
+		}
+	}()
 	result, err := client.Prompt(turnCtx, sessionID, []acp.ContentBlock{{Type: "text", Text: prompt}})
+	if timedOut.Load() {
+		err = context.DeadlineExceeded
+	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		// 超时或失败后必须让 agent 结束这一轮，否则下一次 prompt 会排在
 		// 永不完成的 turn 后面。
