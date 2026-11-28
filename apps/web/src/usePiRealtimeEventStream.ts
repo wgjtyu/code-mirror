@@ -534,7 +534,7 @@ export function usePiRealtimeEventStream({
     const routing = useWebStore.getState().piRoutingBySessionKey[`${trustedDeviceId}:${trustedSessionId}`];
     // 未知后端先走中继：直连事件流只包含 Pi runtime 的事件，路由晚到时不
     // 能让直连先接管。后端确定后由 effect 重启流。
-    const directAllowed = sessionBackend === "pi";
+    const directAllowed = sessionBackend === "pi" || sessionBackend === "agy";
     const baseline = anchor ? {
       relay: { sessionId: trustedSessionId, messageId: anchor },
       ...(directAllowed && routing ? { direct: { sessionId: routing.nativeId, cwd: routing.directory, messageId: anchor } } : {}),

@@ -1153,7 +1153,7 @@ async function piCodingAgentSend<T>(
     const routing = store.piRoutingBySessionKey[`${deviceId}:${request.sessionId}`];
     // Antigravity 会话不走直连：直连数据面只服务 Pi（ADR-0164）。
     const backend = routing?.backend ?? piSessionBackend(deviceId, request.sessionId);
-    const direct = routing && (!backend || backend === "pi")
+    const direct = routing && (!backend || backend === "pi" || backend === "agy")
       ? piDirectAgentCommand(request, directTransportLevel(deviceId), routing)
       : null;
     if (direct) {
@@ -1366,11 +1366,13 @@ const PI_DIRECT_WRITE_OPERATIONS = new Set(["model.set", "approval.respond", "ap
 // piDirectAgentCommand 把一条公开 Pi 请求换成 Agent 命令（cwd + nativeId），
 // 供直连数据面使用。目录同步、提示提交和名称再生成始终走中继；缺少路由信息
 // 的会话（例如还没水合的深链接）也走中继。返回 null 表示该请求不走直连。
-function piDirectAgentCommand(request: PiCodingAgentRequest, level: DirectLevel, routing: { nativeId: string; directory: string; projectId: string }): { payload: DirectPayload; isRead: boolean } | null {
+function piDirectAgentCommand(request: PiCodingAgentRequest, level: DirectLevel, routing: { nativeId: string; directory: string; projectId: string; backend?: string }): { payload: DirectPayload; isRead: boolean } | null {
   const operation = request.operation;
   const isRead = PI_DIRECT_READ_OPERATIONS.has(operation);
   if (!isRead && !(level !== "readOnly" && PI_DIRECT_WRITE_OPERATIONS.has(operation))) return null;
   const cmd: Record<string, unknown> = { operation, cwd: routing.directory, nativeId: routing.nativeId };
+  // Agent 按 backend 分发直连请求（ADR-0164）。
+  if (routing.backend && routing.backend !== "pi") cmd.backend = routing.backend;
   switch (operation) {
     case "chat.history":
       // 增量锚点必须随直连命令一起发送，否则直连会退化成整窗拉取。

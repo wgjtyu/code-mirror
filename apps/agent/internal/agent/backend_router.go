@@ -193,6 +193,22 @@ func (rt *BackendRouter) HandleDirect(ctx context.Context, request protocol.Enve
 	if request.Target != protocol.RouteTargetPi {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "unsupported direct target"}, nil
 	}
+	backend, _, _ := routerBackendAndOperation(request.Body)
+	if backend == protocol.BackendAgy {
+		rt.mu.Lock()
+		agy := rt.agy
+		rt.mu.Unlock()
+		if agy == nil {
+			return rt.unavailable(request.ID, "agy backend is not available"), nil
+		}
+		// 租约已经授权这条直连请求，按可信来源交给 Agy。
+		direct := request
+		direct.CloudOrigin = true
+		return agy.Handle(ctx, direct)
+	}
+	if backend != "" && backend != protocol.BackendPi {
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "unsupported backend"}, nil
+	}
 	if pi == nil {
 		return rt.unavailable(request.ID, "pi backend is not available"), nil
 	}
@@ -209,16 +225,38 @@ func (rt *BackendRouter) SubscribeDirectEvents(ctx context.Context, request prot
 	}
 	rt.active++
 	pi := rt.pi
+	agy := rt.agy
 	rt.mu.Unlock()
 	defer rt.decrementActive()
 
 	if request.Target != protocol.RouteTargetPi {
 		return errors.New("unsupported direct event target")
 	}
-	if pi == nil {
-		return errors.New("pi events unavailable")
+	started := false
+	var firstErr error
+	if pi != nil {
+		if err := pi.SubscribeEvents(ctx, request, emit); err != nil {
+			firstErr = err
+		} else {
+			started = true
+		}
 	}
-	return pi.SubscribeEvents(ctx, request, emit)
+	if agy != nil && agy.Status().State == AgyStateReady {
+		if err := agy.SubscribeEvents(ctx, request, emit); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			started = true
+		}
+	}
+	if !started {
+		if firstErr != nil {
+			return firstErr
+		}
+		return errors.New("no event backend is available")
+	}
+	return nil
 }
 
 // isDirectControlPath reports whether a tunnel request is a device-scoped direct
