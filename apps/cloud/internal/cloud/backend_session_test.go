@@ -198,3 +198,19 @@ func TestPiSessionFromSidecarUsesReportedBackend(t *testing.T) {
 		t.Fatalf("scoped meta = %+v", meta)
 	}
 }
+
+func TestFilterDeletedSessions(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	device := createDeviceForTest(t, server, cookie, "pi").Device
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := server.resources.db.Exec(`INSERT INTO session_deletion_tombstones (session_id, device_id, deleted_by_user_id, deleted_at) VALUES (?, ?, ?, ?)`,
+		"sess-deleted", device.ID, "usr_1", now); err != nil {
+		t.Fatalf("insert tombstone: %v", err)
+	}
+	metas := []*piSessionRow{{ID: "sess-deleted"}, {ID: "sess-kept"}}
+	filtered := server.filterDeletedSessions(device.ID, metas)
+	if len(filtered) != 1 || filtered[0].ID != "sess-kept" {
+		t.Fatalf("filtered = %+v", filtered)
+	}
+}

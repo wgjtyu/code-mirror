@@ -31,6 +31,10 @@ func (r *AgyRuntime) handleNotification(method string, params json.RawMessage) {
 		return
 	}
 	r.mu.Lock()
+	if r.deleted[notification.SessionID] {
+		r.mu.Unlock()
+		return
+	}
 	session := r.sessions[notification.SessionID]
 	if session == nil {
 		session = r.newSessionLocked(notification.SessionID, "")

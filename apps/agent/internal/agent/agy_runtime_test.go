@@ -915,3 +915,24 @@ func TestAgyRuntimeSubscribeReturnsImmediately(t *testing.T) {
 		t.Fatalf("subscribe blocked for %s", elapsed)
 	}
 }
+
+func TestAgyRuntimeDeletedSessionHidden(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubAgyClient{nextID: "sess-delete", sessions: []acp.SessionSummary{{SessionID: "sess-delete", Cwd: project, Title: "Delete me"}}}
+	runtime := newTestAgyRuntime(t, stub, root)
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.delete","cwd":"`+project+`","nativeId":"sess-delete","backend":"agy"}`)); !response.OK {
+		t.Fatalf("delete: %+v", response)
+	}
+	response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.list","cwd":"`+project+`","backend":"agy"}`))
+	var listed protocol.PiSessionListResults
+	if err := json.Unmarshal(response.Body, &listed); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(listed.Sessions) != 0 {
+		t.Fatalf("deleted session still listed: %+v", listed.Sessions)
+	}
+}

@@ -1541,6 +1541,41 @@ func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user
 	return nil
 }
 
+// filterDeletedSessions 从会话列表响应中移除已删除（墓碑命中）的会话。
+func (s *Server) filterDeletedSessions(deviceID string, metas []*piSessionRow) []*piSessionRow {
+	if len(metas) == 0 || s.resources == nil || s.resources.db == nil {
+		return metas
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(metas)), ",")
+	args := make([]any, 0, len(metas)+1)
+	args = append(args, deviceID)
+	for _, meta := range metas {
+		args = append(args, meta.ID)
+	}
+	rows, err := s.resources.db.Query(`SELECT session_id FROM session_deletion_tombstones WHERE device_id = ? AND session_id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return metas
+	}
+	defer rows.Close()
+	deleted := make(map[string]bool, len(metas))
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			deleted[id] = true
+		}
+	}
+	if len(deleted) == 0 {
+		return metas
+	}
+	filtered := make([]*piSessionRow, 0, len(metas))
+	for _, meta := range metas {
+		if !deleted[meta.ID] {
+			filtered = append(filtered, meta)
+		}
+	}
+	return filtered
+}
+
 func (s *Server) respondSessionList(w http.ResponseWriter, deviceID string, user User, authCtx piAuthContext, body json.RawMessage) error {
 	if len(body) > int(protocol.MaxSessionCatalogBodyBytes) {
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "session.list response too large")
@@ -1577,6 +1612,8 @@ func (s *Server) respondSessionList(w http.ResponseWriter, deviceID string, user
 		seenIDs[meta.ID] = struct{}{}
 		metas = append(metas, meta)
 	}
+	// 已删除的会话仍可能留在 agy 本地存储；墓碑命中时不再返回给前端。
+	metas = s.filterDeletedSessions(deviceID, metas)
 
 	// Build the exact public response before any side effect, then preflight its
 	// size against the bounded response writer so a catalog that would overflow

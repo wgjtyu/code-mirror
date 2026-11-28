@@ -157,6 +157,7 @@ type AgyRuntime struct {
 	version     string
 	tier        string
 	sessions    map[string]*agySession
+	deleted     map[string]bool
 	approvals   map[string]*agyPendingApproval
 	loadLocks   map[string]*sync.Mutex
 	cancelTurns map[string]context.CancelFunc
@@ -199,6 +200,7 @@ func NewAgyRuntime(config Config, logger *zap.Logger, piNotify *PiNotifyEmitter)
 		state:       AgyStateStopped,
 		doneCh:      make(chan struct{}),
 		sessions:    map[string]*agySession{},
+		deleted:     map[string]bool{},
 		approvals:   map[string]*agyPendingApproval{},
 		loadLocks:   map[string]*sync.Mutex{},
 		cancelTurns: map[string]context.CancelFunc{},
@@ -519,6 +521,10 @@ func (r *AgyRuntime) ensureSession(id, cwd string) (*agySession, error) {
 	defer loadMu.Unlock()
 
 	r.mu.Lock()
+	if r.deleted[id] {
+		r.mu.Unlock()
+		return nil, errors.New("session was deleted")
+	}
 	session := r.sessions[id]
 	loaded := session != nil && session.Loaded
 	r.mu.Unlock()
@@ -621,6 +627,9 @@ func (r *AgyRuntime) listSessions(ctx context.Context, id string, cmd protocol.P
 	}
 	sessions := make([]protocol.PiSession, 0, len(r.sessions))
 	for _, session := range r.sessions {
+		if r.deleted[session.ID] {
+			continue
+		}
 		canonical, ok := r.canonicalCwd(session.Cwd)
 		if !ok {
 			continue
@@ -682,6 +691,7 @@ func (r *AgyRuntime) deleteSession(ctx context.Context, id string, cmd protocol.
 	r.mu.Lock()
 	delete(r.sessions, cmd.NativeID)
 	delete(r.loadLocks, cmd.NativeID)
+	r.deleted[cmd.NativeID] = true
 	r.mu.Unlock()
 	r.emitSessionIndex()
 	body, _ := json.Marshal(protocol.PiSessionCloseResult{Ok: true, SessionID: cmd.NativeID})
