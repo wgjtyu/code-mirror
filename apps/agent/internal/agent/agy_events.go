@@ -339,6 +339,8 @@ func (r *AgyRuntime) SubscribeEvents(ctx context.Context, request protocol.Envel
 	}
 	token := r.registerSubscriber(request.SubscriptionID)
 	defer r.unregisterSubscriber(request.SubscriptionID, token)
+	// 启动索引可能早于 Cloud 订阅完成而丢失；订阅建立时补发一次当前快照。
+	r.emitSessionIndex()
 
 	r.mu.Lock()
 	snapshots := make([]protocol.Envelope, 0, len(r.sessions))

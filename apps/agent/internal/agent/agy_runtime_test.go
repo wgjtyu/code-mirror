@@ -489,12 +489,65 @@ func TestAgyRuntimeStartupIndexesSessions(t *testing.T) {
 			if err := json.Unmarshal(event.Body, &index); err != nil {
 				t.Fatalf("decode index: %v", err)
 			}
-			if protocol.NormalizeBackend(index.Backend) != protocol.BackendAgy || len(index.Refs) != 1 || index.Refs[0].SessionID != "sess-start" {
+			if protocol.NormalizeBackend(index.Backend) != protocol.BackendAgy {
+				t.Fatalf("index backend = %q", index.Backend)
+			}
+			if len(index.Refs) == 0 {
+				continue
+			}
+			if len(index.Refs) != 1 || index.Refs[0].SessionID != "sess-start" {
 				t.Fatalf("index = %+v", index)
 			}
 			return
 		case <-deadline:
 			t.Fatal("startup index not received")
+		}
+	}
+}
+
+func TestAgyRuntimeSubscribeEmitsIndex(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubAgyClient{nextID: "sess-sub"}
+	runtime := newTestAgyRuntime(t, stub, root)
+	runtime.mu.Lock()
+	session := runtime.newSessionLocked("sess-sub", project)
+	session.Loaded = true
+	runtime.mu.Unlock()
+
+	events := make(chan protocol.Envelope, 16)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = runtime.SubscribeEvents(ctx, protocol.Envelope{
+			Method: http.MethodGet, Path: "/event", SubscriptionID: "sub-index",
+			Target: protocol.RouteTargetPi,
+		}, func(event protocol.Envelope) error {
+			events <- event
+			return nil
+		})
+	}()
+
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case event := <-events:
+			if event.Event != "pi-session-status-index" {
+				continue
+			}
+			var index protocol.PiSessionStatusIndexEvent
+			if err := json.Unmarshal(event.Body, &index); err != nil {
+				t.Fatalf("decode index: %v", err)
+			}
+			if len(index.Refs) == 0 || index.Refs[0].SessionID != "sess-sub" {
+				continue
+			}
+			return
+		case <-deadline:
+			t.Fatal("subscription did not emit a session index")
 		}
 	}
 }
