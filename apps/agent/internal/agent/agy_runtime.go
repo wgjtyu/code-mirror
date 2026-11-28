@@ -133,6 +133,7 @@ type agyPendingApproval struct {
 }
 
 type agySubscriber struct {
+	token  uint64
 	events chan protocol.Envelope
 }
 

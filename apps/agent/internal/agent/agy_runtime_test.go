@@ -896,3 +896,22 @@ func TestAgyRuntimeTurnStartWatchdog(t *testing.T) {
 		t.Fatal("watchdog did not cancel the stuck turn")
 	}
 }
+
+func TestAgyRuntimeSubscribeReturnsImmediately(t *testing.T) {
+	root := t.TempDir()
+	stub := &stubAgyClient{nextID: "sess-sub"}
+	runtime := newTestAgyRuntime(t, stub, root)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	start := time.Now()
+	err := runtime.SubscribeEvents(ctx, protocol.Envelope{
+		Method: http.MethodGet, Path: "/event", SubscriptionID: "sub-fast",
+		Target: protocol.RouteTargetPi,
+	}, func(protocol.Envelope) error { return nil })
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("subscribe blocked for %s", elapsed)
+	}
+}

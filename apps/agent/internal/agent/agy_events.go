@@ -338,71 +338,74 @@ func (r *AgyRuntime) SubscribeEvents(ctx context.Context, request protocol.Envel
 		return errors.New("agy backend is not available")
 	}
 	token := r.registerSubscriber(request.SubscriptionID)
-	defer r.unregisterSubscriber(request.SubscriptionID, token)
-	// 启动索引可能早于 Cloud 订阅完成而丢失；订阅建立时补发一次当前快照。
-	r.emitSessionIndex()
-
-	r.mu.Lock()
-	snapshots := make([]protocol.Envelope, 0, len(r.sessions))
-	for _, session := range r.sessions {
-		if len(session.Messages) == 0 {
-			continue
-		}
-		snapshot := *session
-		snapshot.Messages = append([]protocol.PiChatMessage(nil), session.Messages...)
-		status := "idle"
-		if session.Busy {
-			status = "busy"
-		}
-		event := protocol.PiChatEvent{
-			Type: "chat.replaced", SessionID: session.ID, Cwd: session.Cwd,
-			Epoch: session.Epoch, Sequence: session.Sequence, Status: status,
-			Messages: snapshot.Messages, ContextUsage: agyContextUsage(session),
-		}
-		if body, err := json.Marshal(event); err == nil && event.Validate() == nil {
-			snapshots = append(snapshots, protocol.Envelope{Event: "pi", ProjectPath: session.Cwd, Body: body})
-		}
-	}
-	r.mu.Unlock()
-
-	r.mu.Lock()
-	subscriber := r.subscribers[request.SubscriptionID]
-	r.mu.Unlock()
-	if subscriber == nil {
-		return errors.New("agy event subscriber vanished")
-	}
-	for _, snapshot := range snapshots {
-		if err := emit(snapshot); err != nil {
-			return err
-		}
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case event, ok := <-subscriber.events:
-			if !ok {
-				return nil
+	// 订阅函数必须在注册后立即返回：隧道要收到 OK 才建立中继流。事件循环放到
+	// 后台，否则 BackendRouter.EventHandler 的 wg.Wait 会一直阻塞（ADR-0164）。
+	go func() {
+		defer r.unregisterSubscriber(request.SubscriptionID, token)
+		r.emitSessionIndex()
+		r.mu.Lock()
+		snapshots := make([]protocol.Envelope, 0, len(r.sessions))
+		for _, session := range r.sessions {
+			if len(session.Messages) == 0 {
+				continue
 			}
-			if err := emit(event); err != nil {
-				return err
+			snapshot := *session
+			snapshot.Messages = append([]protocol.PiChatMessage(nil), session.Messages...)
+			status := "idle"
+			if session.Busy {
+				status = "busy"
+			}
+			event := protocol.PiChatEvent{
+				Type: "chat.replaced", SessionID: session.ID, Cwd: session.Cwd,
+				Epoch: session.Epoch, Sequence: session.Sequence, Status: status,
+				Messages: snapshot.Messages, ContextUsage: agyContextUsage(session),
+			}
+			if body, err := json.Marshal(event); err == nil && event.Validate() == nil {
+				snapshots = append(snapshots, protocol.Envelope{Event: "pi", ProjectPath: session.Cwd, Body: body})
 			}
 		}
-	}
+		r.mu.Unlock()
+
+		r.mu.Lock()
+		subscriber := r.subscribers[request.SubscriptionID]
+		r.mu.Unlock()
+		if subscriber == nil {
+			return
+		}
+		for _, snapshot := range snapshots {
+			if err := emit(snapshot); err != nil {
+				return
+			}
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case event, ok := <-subscriber.events:
+				if !ok {
+					return
+				}
+				if err := emit(event); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return nil
 }
 
 func (r *AgyRuntime) registerSubscriber(id string) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.nextSub++
-	r.subscribers[id] = &agySubscriber{events: make(chan protocol.Envelope, 16)}
+	r.subscribers[id] = &agySubscriber{token: r.nextSub, events: make(chan protocol.Envelope, 16)}
 	return r.nextSub
 }
 
 func (r *AgyRuntime) unregisterSubscriber(id string, token uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if token != r.nextSub {
+	if subscriber := r.subscribers[id]; subscriber == nil || subscriber.token != token {
 		return
 	}
 	delete(r.subscribers, id)
