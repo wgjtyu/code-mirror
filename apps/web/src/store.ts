@@ -52,9 +52,12 @@ export type PrintFontPreset =
   "system" | "serif" | "mono" | "chinese-sans" | "chinese-serif" | "custom";
 export type PrintLayout = "portrait" | "landscape-two-column";
 
-// piSessionBackend 从路由或已加载的会话中读取后端，用于决定是否走直连。
-export function piSessionBackend(deviceId: string, sessionId: string): string | undefined {
-  const state = useWebStore.getState();
+// piSessionBackendOf 从路由或已加载的会话中读取后端，用于决定是否走直连。
+export function piSessionBackendOf(
+  state: { piRoutingBySessionKey: Record<string, { backend?: string }>; sessionsByProjectKey: Record<string, Array<{ id: string; backend?: string }>> },
+  deviceId: string,
+  sessionId: string,
+): string | undefined {
   const routing = state.piRoutingBySessionKey[`${deviceId}:${sessionId}`];
   if (routing?.backend) return routing.backend;
   for (const sessions of Object.values(state.sessionsByProjectKey)) {
@@ -62,6 +65,10 @@ export function piSessionBackend(deviceId: string, sessionId: string): string | 
     if (found?.backend) return found.backend;
   }
   return undefined;
+}
+
+export function piSessionBackend(deviceId: string, sessionId: string): string | undefined {
+  return piSessionBackendOf(useWebStore.getState(), deviceId, sessionId);
 }
 
 export type PendingPiApproval = PiApproval & {

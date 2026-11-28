@@ -8,7 +8,7 @@ import { capturePiChatRequest, commitPiChatSnapshot, getPiChatAnchor, getPiChatC
 import { getSessionProjectInfo } from "./pending";
 import { acceptedPiPromptSubmission, isPiCompletionAfterFloor, isPiPromptSubmissionInFlight, piPromptGeneration, settlePiPromptSubmission } from "./piPromptTracking";
 import { sessionKey } from "./sessionKeys";
-import { piSessionBackend, type PendingPiApproval, useWebStore } from "./store";
+import { piSessionBackendOf, type PendingPiApproval, useWebStore } from "./store";
 import { interactionCompositeKeyForItem } from "./interactionIdentity";
 import { accountInteractionCovers } from "./accountInteractionCoverage";
 
@@ -47,6 +47,8 @@ export function usePiRealtimeEventStream({
   onApprovalDiscovered,
 }: UsePiRealtimeEventStreamOptions): void {
   const currentUserId = useWebStore((state) => state.currentUserId);
+  // 订阅后端：目录加载完成后 effect 重启事件流，决定是否允许直连。
+  const sessionBackend = useWebStore((state) => piSessionBackendOf(state, selectedDeviceId || "", selectedSessionId || ""));
   const refreshSnapshotRef = useRef(refreshSnapshot);
   const setSessionStatusRef = useRef(setSessionStatus);
   const scrollMessagesRef = useRef(scrollMessagesToEndIfNearBottom);
@@ -530,9 +532,9 @@ export function usePiRealtimeEventStream({
     };
     const anchor = getPiChatAnchor(trustedUserId, trustedDeviceId, trustedSessionId);
     const routing = useWebStore.getState().piRoutingBySessionKey[`${trustedDeviceId}:${trustedSessionId}`];
-    // Antigravity 会话只走中继：直连事件流只包含 Pi runtime 的事件。
-    const backend = routing?.backend ?? piSessionBackend(trustedDeviceId, trustedSessionId);
-    const directAllowed = !backend || backend === "pi";
+    // 未知后端先走中继：直连事件流只包含 Pi runtime 的事件，路由晚到时不
+    // 能让直连先接管。后端确定后由 effect 重启流。
+    const directAllowed = sessionBackend === "pi";
     const baseline = anchor ? {
       relay: { sessionId: trustedSessionId, messageId: anchor },
       ...(directAllowed && routing ? { direct: { sessionId: routing.nativeId, cwd: routing.directory, messageId: anchor } } : {}),
@@ -553,5 +555,5 @@ export function usePiRealtimeEventStream({
       invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
       stream();
     };
-  }, [auth, currentUserId, selectedDeviceId, selectedSessionId, selectedDeviceIdRef, selectedSessionIdRef, setEventState]);
+  }, [auth, currentUserId, selectedDeviceId, selectedSessionId, selectedDeviceIdRef, selectedSessionIdRef, sessionBackend, setEventState]);
 }
