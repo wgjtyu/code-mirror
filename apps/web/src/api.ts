@@ -2,7 +2,7 @@ import { DirectTransportUnavailableError, closeAllDirectTransports, closeDirectT
 import { setDirectDiagnosticSink } from "./directDiagnostics";
 import { parsePiApprovalList } from "./piApproval";
 import { readablePiSidecarError } from "./piErrors";
-import { useWebStore } from "./store";
+import { piSessionBackend, useWebStore } from "./store";
 
 export type Device = {
   id: string;
@@ -1151,7 +1151,11 @@ async function piCodingAgentSend<T>(
   if ("sessionId" in request) {
     const store = useWebStore.getState();
     const routing = store.piRoutingBySessionKey[`${deviceId}:${request.sessionId}`];
-    const direct = routing ? piDirectAgentCommand(request, directTransportLevel(deviceId), routing) : null;
+    // Antigravity 会话不走直连：直连数据面只服务 Pi（ADR-0164）。
+    const backend = routing?.backend ?? piSessionBackend(deviceId, request.sessionId);
+    const direct = routing && (!backend || backend === "pi")
+      ? piDirectAgentCommand(request, directTransportLevel(deviceId), routing)
+      : null;
     if (direct) {
       try {
         const response = await tryDirectPi(deviceId, direct.payload, options.signal);

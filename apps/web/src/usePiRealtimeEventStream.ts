@@ -8,7 +8,7 @@ import { capturePiChatRequest, commitPiChatSnapshot, getPiChatAnchor, getPiChatC
 import { getSessionProjectInfo } from "./pending";
 import { acceptedPiPromptSubmission, isPiCompletionAfterFloor, isPiPromptSubmissionInFlight, piPromptGeneration, settlePiPromptSubmission } from "./piPromptTracking";
 import { sessionKey } from "./sessionKeys";
-import { type PendingPiApproval, useWebStore } from "./store";
+import { piSessionBackend, type PendingPiApproval, useWebStore } from "./store";
 import { interactionCompositeKeyForItem } from "./interactionIdentity";
 import { accountInteractionCovers } from "./accountInteractionCoverage";
 
@@ -530,16 +530,19 @@ export function usePiRealtimeEventStream({
     };
     const anchor = getPiChatAnchor(trustedUserId, trustedDeviceId, trustedSessionId);
     const routing = useWebStore.getState().piRoutingBySessionKey[`${trustedDeviceId}:${trustedSessionId}`];
+    // Antigravity 会话只走中继：直连事件流只包含 Pi runtime 的事件。
+    const backend = routing?.backend ?? piSessionBackend(trustedDeviceId, trustedSessionId);
+    const directAllowed = !backend || backend === "pi";
     const baseline = anchor ? {
       relay: { sessionId: trustedSessionId, messageId: anchor },
-      ...(routing ? { direct: { sessionId: routing.nativeId, cwd: routing.directory, messageId: anchor } } : {}),
+      ...(directAllowed && routing ? { direct: { sessionId: routing.nativeId, cwd: routing.directory, messageId: anchor } } : {}),
     } : undefined;
     const stream = subscribePiSessionEvents(trustedDeviceId, trustedSessionId, {
       onOpen: handleStreamOpen,
       onChat: handleChatEvent,
       onApproval: handleApprovalEvent,
       onError: handleStreamError,
-    }, baseline);
+    }, baseline, { direct: directAllowed });
     const traceTimer = setInterval(traceFlush, 1000);
     const heartbeatTimer = setInterval(traceHeartbeat, 5000);
     return () => {

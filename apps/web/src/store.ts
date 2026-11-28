@@ -52,6 +52,18 @@ export type PrintFontPreset =
   "system" | "serif" | "mono" | "chinese-sans" | "chinese-serif" | "custom";
 export type PrintLayout = "portrait" | "landscape-two-column";
 
+// piSessionBackend 从路由或已加载的会话中读取后端，用于决定是否走直连。
+export function piSessionBackend(deviceId: string, sessionId: string): string | undefined {
+  const state = useWebStore.getState();
+  const routing = state.piRoutingBySessionKey[`${deviceId}:${sessionId}`];
+  if (routing?.backend) return routing.backend;
+  for (const sessions of Object.values(state.sessionsByProjectKey)) {
+    const found = sessions.find((session) => session.id === sessionId);
+    if (found?.backend) return found.backend;
+  }
+  return undefined;
+}
+
 export type PendingPiApproval = PiApproval & {
   deviceId: string;
   projectID?: string;
@@ -129,7 +141,7 @@ type WebState = {
   sessionsByProjectKey: Record<string, Session[]>;
   // Pi 会话的直连路由表：`${deviceId}:${sessionId}` -> 原生 id、真实工作目录和
   // Cloud 项目 id。中继响应（session.list/get/create）是唯一写入源（ADR-0097）。
-  piRoutingBySessionKey: Record<string, { nativeId: string; directory: string; projectId: string }>;
+  piRoutingBySessionKey: Record<string, { nativeId: string; directory: string; projectId: string; backend?: string }>;
   // 会话列表当前视口内可见的会话 key（`${deviceId}:${sessionId}`）。最近会话的
   // 正文预取只针对这些会话，避免为整页看不见的卡片拉取历史。
   visibleSessionKeys: string[];
@@ -194,7 +206,7 @@ type WebState = {
   setProjectPath: (value: string) => void;
   setActiveProjectPath: (value: string) => void;
   setSessions: (value: Updater<Session[]>) => void;
-  rememberPiRouting: (deviceId: string, sessions: Array<{ id: string; nativeId?: string; directory?: string; projectId?: string }>) => void;
+  rememberPiRouting: (deviceId: string, sessions: Array<{ id: string; nativeId?: string; directory?: string; projectId?: string; backend?: string }>) => void;
   setVisibleSessionKeys: (keys: string[]) => void;
   setProjectSessionCache: (
     projectKey: string,
@@ -443,7 +455,7 @@ export const useWebStore = create<WebState>()(
           const next = { ...state.piRoutingBySessionKey };
           for (const session of sessions) {
             if (session.nativeId && session.directory && session.projectId) {
-              next[`${deviceId}:${session.id}`] = { nativeId: session.nativeId, directory: session.directory, projectId: session.projectId };
+              next[`${deviceId}:${session.id}`] = { nativeId: session.nativeId, directory: session.directory, projectId: session.projectId, ...(session.backend ? { backend: session.backend } : {}) };
             }
           }
           return { piRoutingBySessionKey: next };

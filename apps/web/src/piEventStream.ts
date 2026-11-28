@@ -97,6 +97,7 @@ export function subscribePiSessionEvents(
   sessionId: string,
   handlers: PiSessionEventHandlers,
   baseline?: PiSubscriptionBaseline,
+  options: { direct?: boolean } = {},
 ): () => void {
   let closed = false;
   let source: "relay" | "direct" = "relay";
@@ -181,6 +182,7 @@ export function subscribePiSessionEvents(
 
   const startDirect = () => {
     if (closed || unsubscribeDirect) return;
+    if (options.direct === false) return;
     unsubscribeDirect = subscribeDirectEventStream(deviceId, {
       onOpen: () => {
         if (closed) return;
