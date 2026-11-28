@@ -1877,11 +1877,16 @@ func (s *Server) piSessionFromSidecar(deviceID string, authCtx piAuthContext, sc
 	if modifiedAt.IsZero() {
 		modifiedAt = now
 	}
+	// Agent 上报的 backend 优先；旧 sidecar 不带该字段时回落到会话上下文。
+	backend := protocol.NormalizeBackend(authCtx.backend)
+	if sc.Backend != "" {
+		backend = protocol.NormalizeBackend(sc.Backend)
+	}
 	return &piSessionRow{
 		ID:                     nativeID,
 		DeviceID:               deviceID,
 		ProjectID:              projectID,
-		Backend:                protocol.NormalizeBackend(authCtx.backend),
+		Backend:                backend,
 		NativeID:               nativeID,
 		Cwd:                    cwd,
 		Title:                  title,

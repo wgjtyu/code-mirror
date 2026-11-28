@@ -169,3 +169,32 @@ func TestSessionBackendCorrectsLegacyRow(t *testing.T) {
 		t.Fatalf("backend = %q, want agy", stored.Backend)
 	}
 }
+
+func TestPiSessionFromSidecarUsesReportedBackend(t *testing.T) {
+	server := &Server{}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	base := protocol.PiSession{
+		NativeID: "sess-1", Cwd: "/work/proj", Title: "t", MessageCount: 1,
+		CreatedAt: now, ModifiedAt: now, Persisted: true, Active: true,
+	}
+	auth := piAuthContext{projectID: "proj_1", projectPath: "/work/proj", deviceOwner: "usr_1"}
+
+	agy := base
+	agy.Backend = protocol.BackendAgy
+	meta := server.piSessionFromSidecar("dev_1", auth, agy)
+	if meta == nil || meta.Backend != protocol.BackendAgy {
+		t.Fatalf("agy meta = %+v", meta)
+	}
+
+	legacy := base
+	meta = server.piSessionFromSidecar("dev_1", auth, legacy)
+	if meta == nil || meta.Backend != protocol.BackendPi {
+		t.Fatalf("legacy meta = %+v", meta)
+	}
+
+	scoped := base
+	meta = server.piSessionFromSidecar("dev_1", piAuthContext{projectID: "proj_1", projectPath: "/work/proj", deviceOwner: "usr_1", backend: protocol.BackendAgy}, scoped)
+	if meta == nil || meta.Backend != protocol.BackendAgy {
+		t.Fatalf("scoped meta = %+v", meta)
+	}
+}
