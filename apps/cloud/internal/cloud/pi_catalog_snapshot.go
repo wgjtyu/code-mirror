@@ -196,6 +196,26 @@ func (s piCatalogSnapshot) emptyProjectFresh(directory string) bool {
 	return ok && time.Since(at) <= piEmptyCatalogMaxAge
 }
 
+// tombstonedSessions 返回设备上已删除会话的集合，用于过滤索引与目录卡片。
+func (s *Server) tombstonedSessions(deviceID string) map[string]bool {
+	if s == nil || s.resources == nil || s.resources.db == nil || deviceID == "" {
+		return nil
+	}
+	rows, err := s.resources.db.Query(`SELECT session_id FROM session_deletion_tombstones WHERE device_id = ?`, deviceID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	deleted := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			deleted[id] = true
+		}
+	}
+	return deleted
+}
+
 func (s *Server) cachedPiCatalogSnapshot(deviceID string) (piCatalogSnapshot, bool) {
 	if s == nil || deviceID == "" {
 		return piCatalogSnapshot{}, false
@@ -312,6 +332,7 @@ func (s *Server) piCatalogCards(deviceID string, project projectResource) ([]pro
 	if !ok {
 		return nil, "", false
 	}
+	tombstoned := s.tombstonedSessions(deviceID)
 	directory := cleanDirectory(project.Directory)
 	// 最近一次权威 session.list 已经证明该项目为空：不必查询回落数据。
 	if snapshot.emptyProjectFresh(directory) {
@@ -338,6 +359,10 @@ FROM coding_sessions WHERE device_id = ? AND project_id = ?`, deviceID, project.
 	cards := make([]protocol.SessionCatalogCard, 0)
 	for _, ref := range snapshot.Refs {
 		if cleanDirectory(ref.Cwd) != directory {
+			continue
+		}
+		// 已删除的会话可能仍留在 agy 本地存储并再次出现在索引里；墓碑优先。
+		if tombstoned[ref.SessionID] {
 			continue
 		}
 		fallback := fallbacks[directory+"\x00"+ref.SessionID]

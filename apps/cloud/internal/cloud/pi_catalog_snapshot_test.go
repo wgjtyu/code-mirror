@@ -435,4 +435,19 @@ func TestPiCatalogSnapshotMergesBackends(t *testing.T) {
 	if backends["sess-pi"] != protocol.BackendPi || backends["sess-agy"] != protocol.BackendAgy {
 		t.Fatalf("card backends = %+v", backends)
 	}
+
+	// 删除后的会话即使仍在索引里，也不能出现在目录卡片中。
+	if _, err := server.resources.db.Exec(`INSERT INTO session_deletion_tombstones (session_id, device_id, deleted_by_user_id, deleted_at) VALUES (?, ?, ?, ?)`,
+		"sess-agy", device.ID, owner.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatalf("insert tombstone: %v", err)
+	}
+	cards, _, ok = server.piCatalogCards(device.ID, projectResource{ID: projectID, Directory: projectDir})
+	if !ok {
+		t.Fatal("catalog cards missing after tombstone")
+	}
+	for _, card := range cards {
+		if card.ID == "sess-agy" {
+			t.Fatalf("deleted session still in catalog: %+v", card)
+		}
+	}
 }
