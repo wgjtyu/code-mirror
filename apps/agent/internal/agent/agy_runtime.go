@@ -34,9 +34,9 @@ const (
 )
 
 // agyTurnStart 是轮次启动看门狗。测试会覆盖它。
-// agyTurnStart 是轮次启动看门狗。慢模型可能长时间思考后才发第一条更新，
-// 因此窗口要明显大于正常思考时间；它只用于发现“永远不开始”的僵死轮次。
-var agyTurnStart = 5 * time.Minute
+// agyTurnStall 是轮次停摆阈值：会话仍为 busy，但超过该时间没有任何 ACP
+// 更新时取消轮次。它按状态判断，不是整轮时长上限。
+var agyTurnStall = 5 * time.Minute
 
 const (
 	agyReadyTimeout  = 30 * time.Second
@@ -751,35 +751,46 @@ func (r *AgyRuntime) chatPrompt(ctx context.Context, id string, cmd protocol.PiA
 
 func (r *AgyRuntime) runTurn(client agyClient, sessionID, prompt string, turnCtx context.Context, cancel context.CancelFunc) {
 	defer cancel()
-	r.mu.Lock()
-	startSequence := uint64(0)
-	if session := r.sessions[sessionID]; session != nil {
-		startSequence = session.Sequence
-	}
-	r.mu.Unlock()
 	finished := make(chan struct{})
 	defer close(finished)
 	var timedOut atomic.Bool
-	// 轮次启动看门狗：一段时间内没有任何 ACP 更新，说明 agy 的旧轮次卡住，
-	// 主动取消，避免等满 30 分钟。
+	// 停摆看门狗：会话仍然 busy 且 LastEmit 超过阈值没有推进时取消。
+	// LastEmit 在每次 ACP 更新时刷新，因此有输出的长轮次不会被误杀。
 	go func() {
-		timer := time.NewTimer(agyTurnStart)
-		defer timer.Stop()
-		select {
-		case <-finished:
-			return
-		case <-timer.C:
+		interval := agyTurnStall / 2
+		if interval > 30*time.Second {
+			interval = 30 * time.Second
 		}
-		r.mu.Lock()
-		session := r.sessions[sessionID]
-		stuck := session != nil && session.Busy && session.Sequence <= startSequence
-		r.mu.Unlock()
-		if stuck {
-			timedOut.Store(true)
-			cancelCtx, cancelNow := context.WithTimeout(context.Background(), 10*time.Second)
-			_ = client.Cancel(cancelCtx, sessionID)
-			cancelNow()
-			cancel()
+		if interval < 50*time.Millisecond {
+			interval = 50 * time.Millisecond
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-finished:
+				return
+			case <-ticker.C:
+			}
+			r.mu.Lock()
+			session := r.sessions[sessionID]
+			busy := session != nil && session.Busy
+			last := time.Time{}
+			if session != nil {
+				last = session.LastEmit
+			}
+			r.mu.Unlock()
+			if !busy {
+				return
+			}
+			if !last.IsZero() && time.Since(last) >= agyTurnStall {
+				timedOut.Store(true)
+				cancelCtx, cancelNow := context.WithTimeout(context.Background(), 10*time.Second)
+				_ = client.Cancel(cancelCtx, sessionID)
+				cancelNow()
+				cancel()
+				return
+			}
 		}
 	}()
 	result, err := client.Prompt(turnCtx, sessionID, []acp.ContentBlock{{Type: "text", Text: prompt}})

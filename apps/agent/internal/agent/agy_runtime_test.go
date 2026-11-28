@@ -853,9 +853,9 @@ func TestAgyRuntimeLoadClearsStaleTurn(t *testing.T) {
 }
 
 func TestAgyRuntimeTurnStartWatchdog(t *testing.T) {
-	previous := agyTurnStart
-	agyTurnStart = 100 * time.Millisecond
-	defer func() { agyTurnStart = previous }()
+	previous := agyTurnStall
+	agyTurnStall = 100 * time.Millisecond
+	defer func() { agyTurnStall = previous }()
 
 	root := t.TempDir()
 	project := filepath.Join(root, "proj")

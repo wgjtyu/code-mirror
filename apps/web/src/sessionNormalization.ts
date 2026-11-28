@@ -9,6 +9,15 @@ function stringValue(value: unknown, fallback: string): string {
 
 export function normalizeSession(value: Record<string, unknown>): Session {
   const model = isObject(value.model) ? value.model : undefined;
+  const backend = stringPartValue(value.backend);
+  const commands = Array.isArray(value.commands)
+    ? value.commands.flatMap((command) => {
+        if (!isObject(command)) return [];
+        const name = stringPartValue(command.name);
+        if (!name) return [];
+        return [{ name, description: stringPartValue(command.description) || "" }];
+      })
+    : [];
   const parentKeys = ["parentID", "parentId", "parent_id"];
   const parentKey = parentKeys.find((key) => key in value);
   const parentID = parentKey ? stringPartValue(value[parentKey]) : undefined;
@@ -17,6 +26,8 @@ export function normalizeSession(value: Record<string, unknown>): Session {
     : undefined;
   const session = {
     id: stringValue(value.id, ""),
+    ...(backend ? { backend } : {}),
+    ...(commands.length > 0 ? { commands } : {}),
     accessRole,
     ...(parentKey ? { parentID } : {}),
     title: typeof value.title === "string" ? value.title : undefined,
