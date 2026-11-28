@@ -585,6 +585,8 @@ func (r *AgyRuntime) createSession(ctx context.Context, id string, cmd protocol.
 	}
 	r.mu.Lock()
 	session := r.newSessionLocked(created.SessionID, cmd.Cwd)
+	// 新建成功的会话已在 agent 中打开，不能再走 load（会触发清理取消）。
+	session.Loaded = true
 	r.applySessionOptionsLocked(session, created)
 	snapshot := agyPublicSession(session)
 	r.mu.Unlock()
@@ -789,9 +791,20 @@ func (r *AgyRuntime) runTurn(client agyClient, sessionID, prompt string, turnCtx
 			if session != nil {
 				last = session.LastEmit
 			}
+			// 等待用户审批时没有 ACP 更新，但这不是停摆。
+			waitingApproval := false
+			for _, approval := range r.approvals {
+				if approval.session == sessionID {
+					waitingApproval = true
+					break
+				}
+			}
 			r.mu.Unlock()
 			if !busy {
 				return
+			}
+			if waitingApproval {
+				continue
 			}
 			if !last.IsZero() && time.Since(last) >= agyTurnStall {
 				timedOut.Store(true)

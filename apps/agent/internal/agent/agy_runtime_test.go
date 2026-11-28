@@ -26,6 +26,7 @@ type stubAgyClient struct {
 	loadReplay  bool
 	loadCount   int
 	cancelCount int
+	cancelAt    time.Time
 	promptFn    func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error)
 	closed      bool
 }
@@ -81,6 +82,7 @@ func (s *stubAgyClient) Prompt(ctx context.Context, sessionID string, content []
 func (s *stubAgyClient) Cancel(ctx context.Context, sessionID string) error {
 	s.mu.Lock()
 	s.cancelCount++
+	s.cancelAt = time.Now()
 	s.mu.Unlock()
 	return nil
 }
@@ -935,4 +937,63 @@ func TestAgyRuntimeDeletedSessionHidden(t *testing.T) {
 	if len(listed.Sessions) != 0 {
 		t.Fatalf("deleted session still listed: %+v", listed.Sessions)
 	}
+}
+
+func TestAgyRuntimeWatchdogSkipsPendingApproval(t *testing.T) {
+	previous := agyTurnStall
+	agyTurnStall = 3 * time.Second
+	defer func() { agyTurnStall = previous }()
+
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubAgyClient{nextID: "sess-approval"}
+	stub.promptFn = func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error) {
+		stub.mu.Lock()
+		onRequest := stub.onRequest
+		stub.mu.Unlock()
+		if _, err := onRequest("session/request_permission", json.RawMessage(`{"sessionId":"sess-approval","toolCall":{"toolCallId":"call-1","title":"Run","kind":"execute","status":"pending","rawInput":{"CommandLine":"echo hi"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]}`)); err != nil {
+			return nil, err
+		}
+		return &acp.PromptResult{StopReason: "end_turn"}, nil
+	}
+	runtime := NewAgyRuntime(Config{WorkspaceRoots: []string{root}}, zap.NewNop(), nil)
+	runtime.newClient = func(context.Context) (agyClient, error) { return stub, nil }
+	if err := runtime.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer runtime.Stop()
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.create","cwd":"`+project+`","backend":"agy"}`)); !response.OK {
+		t.Fatalf("create: %+v", response)
+	}
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.prompt","cwd":"`+project+`","nativeId":"sess-approval","prompt":"go","backend":"agy"}`)); !response.OK {
+		t.Fatalf("prompt: %+v", response)
+	}
+
+	var approvalID string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && approvalID == "" {
+		runtime.mu.Lock()
+		for id := range runtime.approvals {
+			approvalID = id
+		}
+		runtime.mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+	}
+	if approvalID == "" {
+		t.Fatal("approval was not registered")
+	}
+	time.Sleep(3200 * time.Millisecond)
+	stub.mu.Lock()
+	cancels := stub.cancelCount
+	stub.mu.Unlock()
+	if cancels != 0 {
+		t.Fatalf("watchdog canceled a turn waiting for approval (%d)", cancels)
+	}
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"approval.respond","cwd":"`+project+`","nativeId":"sess-approval","approvalId":"`+approvalID+`","decision":"once","backend":"agy"}`)); !response.OK {
+		t.Fatalf("respond: %+v", response)
+	}
+	waitForAgyIdle(t, runtime, project, "sess-approval")
 }
