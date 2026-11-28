@@ -370,6 +370,7 @@ FROM coding_sessions WHERE device_id = ? AND project_id = ?`, deviceID, project.
 		}
 		cards = append(cards, protocol.SessionCatalogCard{
 			ID:               ref.SessionID,
+			Backend:          protocol.NormalizeBackend(ref.Backend),
 			Title:            title,
 			Directory:        "pi-project:" + project.ID,
 			ProjectID:        project.ID,

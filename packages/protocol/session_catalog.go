@@ -13,6 +13,7 @@ type SessionCatalogCard struct {
 	Title            string                `json:"title,omitempty"`
 	Directory        string                `json:"directory,omitempty"`
 	ProjectID        string                `json:"projectID,omitempty"`
+	Backend          string                `json:"backend,omitempty"`
 	UpdatedAt        string                `json:"updatedAt,omitempty"`
 	SeenAt           string                `json:"seenAt,omitempty"`
 	CreatedAt        string                `json:"createdAt,omitempty"`

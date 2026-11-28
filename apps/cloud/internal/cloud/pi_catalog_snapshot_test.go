@@ -422,4 +422,17 @@ func TestPiCatalogSnapshotMergesBackends(t *testing.T) {
 	if agyRowBackend != protocol.BackendAgy {
 		t.Fatalf("agy row backend = %q", agyRowBackend)
 	}
+
+	projectID := server.resources.projectMetadataID(device.ID, projectDir)
+	cards, _, ok := server.piCatalogCards(device.ID, projectResource{ID: projectID, Directory: projectDir})
+	if !ok {
+		t.Fatal("catalog cards missing")
+	}
+	backends := map[string]string{}
+	for _, card := range cards {
+		backends[card.ID] = card.Backend
+	}
+	if backends["sess-pi"] != protocol.BackendPi || backends["sess-agy"] != protocol.BackendAgy {
+		t.Fatalf("card backends = %+v", backends)
+	}
 }

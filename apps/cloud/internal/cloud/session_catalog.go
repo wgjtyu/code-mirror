@@ -525,7 +525,7 @@ func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceI
 	cards := make([]protocol.SessionCatalogCard, 0, len(metas))
 	for _, meta := range metas {
 		card := protocol.SessionCatalogCard{
-			ID: meta.ID, Title: meta.Title, Directory: "pi-project:" + meta.ProjectID, ProjectID: meta.ProjectID,
+			ID: meta.ID, Backend: protocol.NormalizeBackend(meta.Backend), Title: meta.Title, Directory: "pi-project:" + meta.ProjectID, ProjectID: meta.ProjectID,
 			UpdatedAt: meta.ModifiedAt.Format(time.RFC3339Nano), CreatedAt: meta.CreatedAt.Format(time.RFC3339Nano),
 			LastActivityAt: meta.ModifiedAt.Format(time.RFC3339Nano), LastActivityTime: meta.ModifiedAt.UnixMilli(),
 		}
@@ -605,7 +605,7 @@ func (s *Server) composeProjectSessionCards(user User, project projectResource, 
 		} else if state != sessionPreferenceStarred {
 			continue
 		}
-		items = append(items, sessionCatalogCard{SessionCatalogCard: protocol.SessionCatalogCard{ID: session.ID, Title: session.Title, Directory: session.Directory, UpdatedAt: session.UpdatedAt, LastActivityTime: sessionActivityTime(session)}, PreferenceState: state, Cached: true})
+		items = append(items, sessionCatalogCard{SessionCatalogCard: protocol.SessionCatalogCard{ID: session.ID, Backend: protocol.NormalizeBackend(session.Backend), Title: session.Title, Directory: session.Directory, UpdatedAt: session.UpdatedAt, LastActivityTime: sessionActivityTime(session)}, PreferenceState: state, Cached: true})
 	}
 	sort.Slice(items, func(i, j int) bool {
 		leftStarred := items[i].PreferenceState == sessionPreferenceStarred

@@ -501,7 +501,7 @@ func (s *resourceStore) listPiSessions() ([]sessionResource, error) {
 		return nil, nil
 	}
 	rows, err := s.db.Query(`
-SELECT ps.id, ps.device_id, COALESCE(ps.project_id, ''), ps.owner_user_id, COALESCE(ps.cwd, ''), COALESCE(ps.title, ''), ps.modified_at, ps.seen_at
+SELECT ps.id, ps.device_id, COALESCE(ps.project_id, ''), COALESCE(ps.backend, 'pi'), ps.owner_user_id, COALESCE(ps.cwd, ''), COALESCE(ps.title, ''), ps.modified_at, ps.seen_at
 FROM coding_sessions ps
 ORDER BY ps.seen_at DESC, ps.title, ps.id`)
 	if err != nil {
@@ -513,7 +513,7 @@ ORDER BY ps.seen_at DESC, ps.title, ps.id`)
 		var session sessionResource
 		var modifiedAtText string
 		var seenAtText string
-		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &modifiedAtText, &seenAtText); err != nil {
+		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.Backend, &session.OwnerUserID, &session.Directory, &session.Title, &modifiedAtText, &seenAtText); err != nil {
 			return nil, err
 		}
 		session.UpdatedAt = modifiedAtText
