@@ -131,3 +131,41 @@ func TestDefaultSessionTitleUsesBackend(t *testing.T) {
 		t.Fatalf("public agy title = %q", got)
 	}
 }
+
+func TestSessionBackendCorrectsLegacyRow(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	device := createDeviceForTest(t, server, adminCookie, "pi").Device
+
+	const (
+		projectDir = "/opt/cm-root/legacy-backend"
+		nativeID   = "legacy-agy-session"
+	)
+	projectID := server.resources.projectMetadataID(device.ID, projectDir)
+	now := time.Now().UTC()
+	if _, err := server.resources.db.Exec(`INSERT INTO projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, device.ID, admin.ID, projectDir, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+	row := &piSessionRow{
+		ID: nativeID, DeviceID: device.ID, ProjectID: projectID, Backend: protocol.BackendPi,
+		OwnerUserID: admin.ID, NativeID: nativeID, Cwd: projectDir, Title: "Legacy",
+		CreatedAt: now, ModifiedAt: now, SeenAt: now, Active: true,
+	}
+	if err := server.upsertPiSession(row); err != nil {
+		t.Fatalf("upsert pi: %v", err)
+	}
+	row.Backend = protocol.BackendAgy
+	row.Title = "Corrected"
+	if err := server.upsertPiSession(row); err != nil {
+		t.Fatalf("upsert agy: %v", err)
+	}
+	stored, err := server.piSessionByID(nativeID)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if stored.Backend != protocol.BackendAgy {
+		t.Fatalf("backend = %q, want agy", stored.Backend)
+	}
+}

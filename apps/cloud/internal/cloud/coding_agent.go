@@ -1955,6 +1955,7 @@ func piSessionUpsertTx(ctx context.Context, tx *sql.Tx, meta *piSessionRow, lega
 INSERT INTO coding_sessions (id, device_id, project_id, backend, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(device_id, cwd, native_id) DO UPDATE SET
+  backend = excluded.backend,
   title = excluded.title,
   message_count = excluded.message_count,
   persisted = excluded.persisted,
@@ -1964,7 +1965,6 @@ ON CONFLICT(device_id, cwd, native_id) DO UPDATE SET
   seen_at = excluded.seen_at
 WHERE device_id = excluded.device_id
   AND project_id = excluded.project_id
-  AND backend = excluded.backend
   AND owner_user_id = excluded.owner_user_id
   AND native_id = excluded.native_id
   AND cwd = excluded.cwd
