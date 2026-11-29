@@ -77,6 +77,11 @@ chats consume bounded content snapshots. Antigravity sends ordered `chat.patch` 
 both direct and relay streams. The Web client resumes from its last applied frame
 through `chat.replay`. It reads history only if it has no usable baseline.
 See [ADR-0169](ADR/0169.stream-antigravity-chat-patches.md).
+For an existing Antigravity session, Agent stages history from a separate ACP reader.
+It checks UTF-8 byte counts at turn boundaries before publishing the snapshot.
+Opening a session does not cancel a native turn. Idle restored sessions revalidate
+on access after a native timestamp change or one minute. Active turns keep streaming.
+See [ADR-0170](ADR/0170.verify-antigravity-history-on-load.md).
 Recent views use metadata-only account hints and authorized history revalidation.
 
 ## Web

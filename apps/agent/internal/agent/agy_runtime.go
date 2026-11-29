@@ -99,19 +99,27 @@ type agyClient interface {
 }
 
 type agyToolState struct {
-	index int
+	messageID string
+	index     int
 }
 
 type agySession struct {
-	ID          string
-	Cwd         string
-	Title       string
-	CreatedAt   string
-	ModifiedAt  string
-	Messages    []protocol.PiChatMessage
-	Tools       map[string]agyToolState
-	Busy        bool
-	Loaded      bool
+	ID                string
+	Cwd               string
+	Title             string
+	CreatedAt         string
+	ModifiedAt        string
+	Messages          []protocol.PiChatMessage
+	Tools             map[string]agyToolState
+	Busy              bool
+	Loaded            bool
+	restoredOnClient  bool
+	nativeStamp       time.Time
+	verifiedStamp     time.Time
+	verifiedAt        time.Time
+	clearBeforePrompt bool
+	// 仅临时回放保存窗口外累计长度，便于按原生字节数校验有界历史。
+	evicted     *agyTextSizes
 	Model       string
 	Thought     string
 	Mode        string
@@ -148,6 +156,8 @@ type AgyRuntime struct {
 	logger      *zap.Logger
 	piNotify    *PiNotifyEmitter
 	newClient   func(ctx context.Context) (agyClient, error)
+	newReader   func(context.Context) (agyClient, error)
+	readerSlots chan struct{}
 	workspace   []string
 	workspaceOK bool
 
@@ -201,6 +211,7 @@ func NewAgyRuntime(config Config, logger *zap.Logger, piNotify *PiNotifyEmitter)
 		workspace:   roots,
 		workspaceOK: ok,
 		state:       AgyStateStopped,
+		readerSlots: make(chan struct{}, 2),
 		doneCh:      make(chan struct{}),
 		sessions:    map[string]*agySession{},
 		deleted:     map[string]bool{},
@@ -275,6 +286,11 @@ func (r *AgyRuntime) Start(ctx context.Context) error {
 	}
 
 	r.mu.Lock()
+	// 新的 ACP 连接不继承旧进程的会话和历史基线。
+	for _, s := range r.sessions {
+		s.Loaded = false
+		s.restoredOnClient = false
+	}
 	r.client = client
 	r.version = info.AgentInfo.Version
 	r.indexEpoch = newAgyEpoch()
@@ -292,6 +308,10 @@ func (r *AgyRuntime) makeClient(ctx context.Context, path string) (agyClient, er
 	if r.newClient != nil {
 		return r.newClient(ctx)
 	}
+	return r.startACP(path, r.handlePermissionRequest, r.handleNotification)
+}
+
+func (r *AgyRuntime) startACP(path string, request acp.RequestHandler, notify acp.NotificationHandler) (agyClient, error) {
 	env := append(os.Environ(),
 		// 后台自动更新会换掉后端行为；版本由 Agent 与用户安装流程负责（ADR-0165）。
 		"AGY_CLI_DISABLE_AUTO_UPDATE=1",
@@ -305,8 +325,8 @@ func (r *AgyRuntime) makeClient(ctx context.Context, path string) (agyClient, er
 		Args:           args,
 		WorkDir:        agyWorkDir(r.workspace),
 		Env:            env,
-		OnRequest:      r.handlePermissionRequest,
-		OnNotification: r.handleNotification,
+		OnRequest:      request,
+		OnNotification: notify,
 	})
 }
 
@@ -514,12 +534,6 @@ func (r *AgyRuntime) canonicalCwd(cwd string) (string, bool) {
 	return canonicalizeContained(cwd, r.workspace)
 }
 
-func (r *AgyRuntime) session(id string) *agySession {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.sessions[id]
-}
-
 func (r *AgyRuntime) ensureSession(id, cwd string) (*agySession, error) {
 	// 同一会话的 history 与 model.list 可能并发到达，load 必须串行化，否则
 	// 会重复回放消息。
@@ -533,36 +547,68 @@ func (r *AgyRuntime) ensureSession(id, cwd string) (*agySession, error) {
 		return nil, errors.New("session was deleted")
 	}
 	session := r.sessions[id]
-	loaded := session != nil && session.Loaded
-	r.mu.Unlock()
-	if loaded {
-		return session, nil
+	var stamp time.Time
+	var sequence uint64
+	opened := false
+	if session != nil {
+		if session.Loaded && !session.needsHistoryCheck() {
+			r.mu.Unlock()
+			return session, nil
+		}
+		opened, stamp, sequence = session.restoredOnClient, session.nativeStamp, session.Sequence
 	}
+	r.mu.Unlock()
 	client, err := r.currentClient()
 	if err != nil {
 		return nil, err
 	}
-	// 从 agent 的会话目录恢复；回放通知会填充消息。
-	options, err := client.LoadSession(context.Background(), id, cwd)
+	ctx, cancel := context.WithTimeout(context.Background(), agyReadyTimeout)
+	defer cancel()
+	// 常驻连接用于后续交互；它的回放可能是旧前缀，不作为完整历史发布。
+	if !opened {
+		options, err := client.LoadSession(ctx, id, cwd)
+		if err != nil {
+			return nil, err
+		}
+		if options == nil || options.SessionID != id {
+			return nil, errors.New("agy load session mismatch")
+		}
+		r.mu.Lock()
+		if r.deleted[id] || r.stopped || r.client != client {
+			r.mu.Unlock()
+			return nil, errors.New("agy session no longer current")
+		}
+		session = r.sessions[id]
+		if session == nil {
+			session = r.newSessionLocked(id, cwd)
+		}
+		stamp = session.nativeStamp
+		session.restoredOnClient = true
+		session.clearBeforePrompt = true
+		r.applySessionOptionsLocked(session, options)
+		r.mu.Unlock()
+	}
+	history, err := r.readNativeHistory(ctx, id, cwd)
 	if err != nil {
 		return nil, err
 	}
 	r.mu.Lock()
-	session = r.sessions[id]
-	if session == nil {
-		session = r.newSessionLocked(id, cwd)
+	if r.deleted[id] || r.stopped || r.client != client || r.sessions[id] != session {
+		r.mu.Unlock()
+		return nil, errors.New("agy session no longer current")
 	}
-	session.Loaded = true
-	if session.Cwd == "" {
-		session.Cwd = cwd
+	// 校验期间开始的新轮次拥有更新的基线，不得被旧快照覆盖。
+	if !session.Loaded || (!session.Busy && session.Sequence == sequence) {
+		if session.Cwd == "" {
+			session.Cwd = cwd
+		}
+		if !session.Loaded || !sameAgyTranscript(session.Messages, history.Messages) {
+			r.commitHistoryLocked(session, history)
+		}
+		session.verifiedStamp = stamp
+		session.verifiedAt = time.Now()
 	}
-	r.applySessionOptionsLocked(session, options)
 	r.mu.Unlock()
-	// 磁盘上的会话可能留着上一进程未结束的轮次；新进程加载后清一次，
-	// 否则新提示会排在永久等待的轮次后面。
-	cancelCtx, cancelNow := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = client.Cancel(cancelCtx, id)
-	cancelNow()
 	return session, nil
 }
 
@@ -595,7 +641,7 @@ func (r *AgyRuntime) createSession(ctx context.Context, id string, cmd protocol.
 	}
 	r.mu.Lock()
 	session := r.newSessionLocked(created.SessionID, cmd.Cwd)
-	// 新建成功的会话已在 agent 中打开，不能再走 load（会触发清理取消）。
+	// session/new 成功即确认空历史；不需要用历史回放打开同一个会话。
 	session.Loaded = true
 	r.applySessionOptionsLocked(session, created)
 	snapshot := agyPublicSession(session)
@@ -627,11 +673,7 @@ func (r *AgyRuntime) listSessions(ctx context.Context, id string, cmd protocol.P
 		if summary.Title != "" {
 			session.Title = summary.Title
 		}
-		if summary.UpdatedAt != "" {
-			if parsed, err := time.Parse(time.RFC3339Nano, summary.UpdatedAt); err == nil {
-				session.ModifiedAt = parsed.UTC().Format(time.RFC3339Nano)
-			}
-		}
+		session.observeNativeStamp(summary.UpdatedAt)
 	}
 	requestCwd, requestCanonical, requestOK := cmd.Cwd, "", false
 	if requestCwd != "" {
@@ -677,6 +719,9 @@ func (r *AgyRuntime) getSession(ctx context.Context, id string, cmd protocol.PiA
 }
 
 func (r *AgyRuntime) closeSession(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	lock := r.loadLock(cmd.NativeID)
+	lock.Lock()
+	defer lock.Unlock()
 	client, clientErr := r.currentClient()
 	if clientErr != nil {
 		return r.unavailable(id), nil
@@ -687,6 +732,7 @@ func (r *AgyRuntime) closeSession(ctx context.Context, id string, cmd protocol.P
 	r.mu.Lock()
 	if session := r.sessions[cmd.NativeID]; session != nil {
 		session.Loaded = false
+		session.restoredOnClient = false
 		session.Busy = false
 	}
 	r.mu.Unlock()
@@ -714,7 +760,7 @@ func (r *AgyRuntime) chatHistory(ctx context.Context, id string, cmd protocol.Pi
 	// Agent 重启后内存里没有会话；读取历史前先向 agent 恢复一次（ADR-0163）。
 	session, err := r.ensureSession(cmd.NativeID, cmd.Cwd)
 	if err != nil {
-		return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusNotFound, OK: false, Error: "session not found"}, nil
+		return r.errorEnvelope(id, err), nil
 	}
 	r.mu.Lock()
 	messages := append([]protocol.PiChatMessage{}, session.Messages...)
@@ -755,7 +801,10 @@ func (r *AgyRuntime) chatPrompt(ctx context.Context, id string, cmd protocol.PiA
 	})
 	r.trimMessagesLocked(session)
 	session.Busy = true
+	cleanup := session.clearBeforePrompt
+	session.clearBeforePrompt = false
 	session.AssistantID = ""
+	session.Tools = map[string]agyToolState{}
 	turnCtx, cancel := context.WithTimeout(context.Background(), agyTurnTimeout)
 	r.cancelTurns[cmd.NativeID] = cancel
 	r.publishChatLocked(session, before, false)
@@ -768,6 +817,12 @@ func (r *AgyRuntime) chatPrompt(ctx context.Context, id string, cmd protocol.PiA
 	if clientErr != nil {
 		cancel()
 		return r.unavailable(id), nil
+	}
+	// 只在用户明确提交新轮次时清理恢复会话的残留任务；打开卡片不能取消任务。
+	if cleanup {
+		ctx, done := context.WithTimeout(turnCtx, 5*time.Second)
+		_ = client.Cancel(ctx, cmd.NativeID)
+		done()
 	}
 	go r.runTurn(client, cmd.NativeID, cmd.Prompt, turnCtx, cancel)
 	body, _ := json.Marshal(protocol.PiChatPromptResult{Accepted: true})
@@ -977,10 +1032,8 @@ func (r *AgyRuntime) mergeListedSessions(listed []acp.SessionSummary) bool {
 			session.Title = summary.Title
 			changed = true
 		}
-		if summary.UpdatedAt != "" {
-			if parsed, err := time.Parse(time.RFC3339Nano, summary.UpdatedAt); err == nil {
-				session.ModifiedAt = parsed.UTC().Format(time.RFC3339Nano)
-			}
+		if session.observeNativeStamp(summary.UpdatedAt) {
+			changed = true
 		}
 	}
 	return changed
@@ -988,8 +1041,8 @@ func (r *AgyRuntime) mergeListedSessions(listed []acp.SessionSummary) bool {
 
 func (r *AgyRuntime) modelList(ctx context.Context, id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
 	// 模型选择器可能早于历史请求到达；先加载会话才能拿到完整模型目录。
-	if session := r.session(cmd.NativeID); session == nil || !session.Loaded {
-		_, _ = r.ensureSession(cmd.NativeID, cmd.Cwd)
+	if _, err := r.ensureSession(cmd.NativeID, cmd.Cwd); err != nil {
+		return r.errorEnvelope(id, err), nil
 	}
 	models := []protocol.PiModel{}
 	current := protocol.PiModelRef{ProviderID: "antigravity", ModelID: "gemini-4-hydrogen", ThinkingLevel: "high"}

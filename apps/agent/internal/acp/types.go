@@ -182,6 +182,34 @@ type Update struct {
 	Raw           json.RawMessage    `json:"-"`
 }
 
+// UnmarshalJSON 按通知类型解释 content：消息块是对象，工具结果则是数组。
+func (u *Update) UnmarshalJSON(data []byte) error {
+	type plain Update
+	var wire struct {
+		plain
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*u = Update(wire.plain)
+	switch u.SessionUpdate {
+	case "tool_call", "tool_call_update":
+		if u.ToolCall == nil {
+			var call ToolCall
+			if err := json.Unmarshal(data, &call); err != nil {
+				return err
+			}
+			u.ToolCall = &call
+		}
+	case "user_message_chunk", "agent_message_chunk", "agent_thought_chunk":
+		if len(wire.Content) != 0 {
+			return json.Unmarshal(wire.Content, &u.Content)
+		}
+	}
+	return nil
+}
+
 // PermissionOption is one choice in a permission prompt.
 type PermissionOption struct {
 	OptionID string `json:"optionId"`

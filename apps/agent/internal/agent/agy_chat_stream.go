@@ -148,7 +148,7 @@ func (r *AgyRuntime) chatReplay(id string, cmd protocol.PiAgentCommand) (protoco
 func (r *AgyRuntime) chatReplayLocked(id, cwd string, cursor protocol.ChatReplayCursor) protocol.ChatReplayResult {
 	unavailable := protocol.ChatReplayResult{Events: []protocol.PiChatEvent{}}
 	session := r.sessions[id]
-	if session == nil || session.Cwd != cwd || session.Epoch != cursor.Epoch || cursor.EventID > session.ChatEventID {
+	if session == nil || !session.Loaded || (cursor.EventID == session.ChatEventID && session.needsHistoryCheck()) || session.Cwd != cwd || session.Epoch != cursor.Epoch || cursor.EventID > session.ChatEventID {
 		return unavailable
 	}
 	result := protocol.ChatReplayResult{Available: true, Events: []protocol.PiChatEvent{}}

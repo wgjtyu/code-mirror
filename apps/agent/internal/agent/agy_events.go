@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"code-mirror/apps/agent/internal/acp"
 	"code-mirror/packages/protocol"
@@ -36,11 +38,19 @@ func (r *AgyRuntime) handleNotification(method string, params json.RawMessage) {
 		return
 	}
 	session := r.sessions[notification.SessionID]
-	if session == nil {
-		session = r.newSessionLocked(notification.SessionID, "")
+	// 常驻连接的回放和实时通知同形；不能用第一帧证明历史已完整。
+	if session == nil || !session.Loaded || (session.restoredOnClient && !session.Busy) {
+		// 已恢复的空闲会话也可能收到常驻连接迟到的回放，不能再次追加。
+		// 命令列表和用量可能在 load 响应后才到，不代表正文已就绪。
+		if session != nil {
+			switch notification.Update.SessionUpdate {
+			case "available_commands_update", "usage_update", "session_info_update":
+				r.applyUpdateLocked(session, notification.Update)
+			}
+		}
+		r.mu.Unlock()
+		return
 	}
-	// 收到实时更新说明会话已经在运行；后续读取不应再次 load。
-	session.Loaded = true
 	before := append([]protocol.PiChatMessage(nil), session.Messages...)
 	changed := r.applyUpdateLocked(session, notification.Update)
 	if !changed {
@@ -57,25 +67,26 @@ func (r *AgyRuntime) applyUpdateLocked(session *agySession, update acp.Update) b
 		if update.Content == nil || update.Content.Type != "text" || update.Content.Text == "" {
 			return false
 		}
-		session.Messages = append(session.Messages, protocol.PiChatMessage{
-			ID: r.nextMessageIDLocked(), Role: "user", Text: truncateText(update.Content.Text, protocol.MaxPiPromptBytes), CreatedAt: agyTimestamp(),
-		})
+		for text := update.Content.Text; text != ""; {
+			part := utf8Prefix(text, protocol.MaxPiPromptBytes)
+			session.Messages = append(session.Messages, protocol.PiChatMessage{ID: r.nextMessageIDLocked(), Role: "user", Text: part, CreatedAt: agyTimestamp()})
+			r.trimMessagesLocked(session)
+			text = text[len(part):]
+		}
 		session.AssistantID = ""
-		r.trimMessagesLocked(session)
+		session.Tools = map[string]agyToolState{}
 		return true
 	case "agent_message_chunk":
 		if update.Content == nil || update.Content.Type != "text" || update.Content.Text == "" {
 			return false
 		}
-		index := r.assistantIndexLocked(session)
-		session.Messages[index].Text = truncateText(session.Messages[index].Text+update.Content.Text, protocol.MaxPiPromptBytes)
+		r.appendAssistantTextLocked(session, update.Content.Text, false)
 		return true
 	case "agent_thought_chunk":
 		if update.Content == nil || update.Content.Type != "text" || update.Content.Text == "" {
 			return false
 		}
-		index := r.assistantIndexLocked(session)
-		session.Messages[index].Thinking = truncateText(session.Messages[index].Thinking+update.Content.Text, protocol.MaxPiThinkingBytes)
+		r.appendAssistantTextLocked(session, update.Content.Text, true)
 		return true
 	case "tool_call", "tool_call_update":
 		if update.ToolCall == nil {
@@ -124,6 +135,23 @@ func (r *AgyRuntime) applyUpdateLocked(session *agySession, update acp.Update) b
 		return true
 	default:
 		return false
+	}
+}
+
+// 单条协议消息有字节上限；跨界时续写到新消息，不截掉正文或切断 UTF-8 字符。
+func (r *AgyRuntime) appendAssistantTextLocked(s *agySession, text string, thinking bool) {
+	for text != "" {
+		i := r.assistantIndexLocked(s)
+		field, limit := &s.Messages[i].Text, protocol.MaxPiPromptBytes
+		if thinking {
+			field, limit = &s.Messages[i].Thinking, protocol.MaxPiThinkingBytes
+		}
+		part := utf8Prefix(text, limit-len(*field))
+		*field += part
+		text = text[len(part):]
+		if text != "" {
+			s.AssistantID = ""
+		}
 	}
 }
 
@@ -191,31 +219,58 @@ func (r *AgyRuntime) trimMessagesLocked(session *agySession) {
 	if len(session.Messages) <= agyMaxMessages {
 		return
 	}
-	session.Messages = session.Messages[len(session.Messages)-agyMaxMessages:]
+	removed := session.Messages[:len(session.Messages)-agyMaxMessages]
+	for _, msg := range removed {
+		if session.evicted != nil {
+			session.evicted.addMessage(msg, session.PlanMessage)
+		}
+		for _, tool := range msg.Tools {
+			if session.Tools[tool.ID].messageID == msg.ID {
+				delete(session.Tools, tool.ID)
+			}
+		}
+	}
+	session.Messages = session.Messages[len(removed):]
 }
 
 func (r *AgyRuntime) applyToolCallLocked(session *agySession, messageIndex int, call acp.ToolCall) {
 	message := &session.Messages[messageIndex]
-	id := sanitizeToolID(call.ToolCallID)
-	if id == "" || id == "call" {
-		id = sanitizeToolID(call.Title)
+	id := call.ToolCallID
+	if id == "" {
+		id = call.Title
+	}
+	// 裁剪或删除字符会让两个原生 ID 撞名，后续状态可能落到别的工具上。
+	if safe := sanitizeToolID(id); safe != id || id == "" {
+		sum := sha256.Sum256([]byte(id))
+		id = "tool_" + hex.EncodeToString(sum[:16])
 	}
 	// ACP 的 tool_call_update 可以只带变化的字段；已有条目要保留未变化的
 	// 名称、输入与输出，否则一个只带 status 的更新会把工具改写成 read。
-	if state, ok := session.Tools[id]; ok && state.index < len(message.Tools) {
+	state, known := session.Tools[id]
+	if known && message.ID != state.messageID {
+		for i := len(session.Messages) - 1; i >= 0; i-- {
+			if session.Messages[i].ID == state.messageID {
+				message = &session.Messages[i]
+				break
+			}
+		}
+	}
+	if known && message.ID == state.messageID && state.index < len(message.Tools) {
 		// 先复制工具切片，让更新前的快照保留旧字段。
 		message.Tools = append([]protocol.PiToolCall(nil), message.Tools...)
 		tool := message.Tools[state.index]
+		name := tool.Name
 		if call.Kind != "" || call.Name != "" {
-			tool.Name = agyToolName(call)
-			tool.Input = agyToolInput(call, session.Cwd)
+			name = agyToolName(call)
+		}
+		if name != tool.Name || len(call.RawInput) != 0 || len(call.Locations) != 0 {
+			tool.Name = name
+			tool.Input = agyToolInputForName(call, session.Cwd, name)
 		}
 		if call.Status != "" {
 			tool.Status = agyToolStatus(call.Status)
 		}
-		if tool.Name != "write" && tool.Name != "edit" && tool.Status == "completed" && len(call.RawOutput) > 0 {
-			tool.Output = truncateText(string(call.RawOutput), protocol.MaxPiToolOutputBytes)
-		}
+		applyAgyToolOutput(&tool, call)
 		message.Tools[state.index] = tool
 		return
 	}
@@ -227,13 +282,13 @@ func (r *AgyRuntime) applyToolCallLocked(session *agySession, messageIndex int, 
 	} else {
 		tool.Status = "running"
 	}
-	if tool.Name != "write" && tool.Name != "edit" && tool.Status == "completed" && len(call.RawOutput) > 0 {
-		tool.Output = truncateText(string(call.RawOutput), protocol.MaxPiToolOutputBytes)
-	}
+	applyAgyToolOutput(&tool, call)
 	if len(message.Tools) >= protocol.MaxPiToolCallsPerMessage {
-		return
+		session.AssistantID = ""
+		i := r.assistantIndexLocked(session)
+		message = &session.Messages[i]
 	}
-	session.Tools[id] = agyToolState{index: len(message.Tools)}
+	session.Tools[id] = agyToolState{messageID: message.ID, index: len(message.Tools)}
 	message.Tools = append(message.Tools, tool)
 }
 
@@ -600,6 +655,10 @@ func agyToolStatus(status string) string {
 }
 
 func agyToolInput(call acp.ToolCall, cwd string) map[string]any {
+	return agyToolInputForName(call, cwd, agyToolName(call))
+}
+
+func agyToolInputForName(call acp.ToolCall, cwd, name string) map[string]any {
 	path := ""
 	var raw map[string]any
 	_ = json.Unmarshal(call.RawInput, &raw)
@@ -616,7 +675,7 @@ func agyToolInput(call acp.ToolCall, cwd string) map[string]any {
 	if strings.Contains(strings.ToLower(call.Name+" "+call.Title), "subagent") {
 		return map[string]any{"command": truncateText("subagent: "+call.Title, protocol.MaxPiToolCommandBytes)}
 	}
-	switch agyToolName(call) {
+	switch name {
 	case "bash":
 		command := ""
 		for _, key := range []string{"CommandLine", "command", "Command"} {
@@ -668,9 +727,47 @@ func agyWirePath(value string) string {
 	return value
 }
 
+func applyAgyToolOutput(tool *protocol.PiToolCall, call acp.ToolCall) {
+	if tool.Name == "write" || tool.Name == "edit" || tool.Status == "running" {
+		tool.Output = ""
+		return
+	}
+	if len(call.RawOutput) > 0 {
+		tool.Output = truncateText(string(call.RawOutput), protocol.MaxPiToolOutputBytes)
+		return
+	}
+	// 扁平 ACP 的结果是内容块数组，只展示文本，不暴露 diff 或二进制内容。
+	var blocks []struct {
+		Type    string
+		Content *acp.ContentBlock
+	}
+	if json.Unmarshal(call.Content, &blocks) != nil {
+		return
+	}
+	var lines []string
+	for _, b := range blocks {
+		if b.Type == "content" && b.Content != nil && b.Content.Type == "text" {
+			lines = append(lines, b.Content.Text)
+		}
+	}
+	if len(lines) > 0 {
+		tool.Output = truncateText(strings.ReplaceAll(strings.Join(lines, "\n"), "\x00", ""), protocol.MaxPiToolOutputBytes)
+	}
+}
+
+func utf8Prefix(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	for limit > 0 && !utf8.RuneStart(value[limit]) {
+		limit--
+	}
+	return value[:limit]
+}
+
 func truncateText(value string, limit int) string {
 	if limit <= 0 || len(value) <= limit {
 		return value
 	}
-	return value[:limit]
+	return utf8Prefix(value, limit)
 }

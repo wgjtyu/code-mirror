@@ -78,6 +78,9 @@ func TestBackendRouterDirectEventsFanOut(t *testing.T) {
 		t.Fatalf("subscribe blocked for %s", elapsed)
 	}
 
+	runtime.mu.Lock()
+	runtime.newSessionLocked("sess-direct", runtime.workspace[0]).Loaded = true
+	runtime.mu.Unlock()
 	runtime.handleNotification("session/update", json.RawMessage(`{"sessionId":"sess-direct","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}`))
 	deadline := time.After(3 * time.Second)
 	for received := 0; received < 2; {

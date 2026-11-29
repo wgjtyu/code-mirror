@@ -114,6 +114,7 @@ func (s *stubAgyClient) Done() <-chan struct{} { return nil }
 func newTestAgyRuntime(t *testing.T, stub *stubAgyClient, roots ...string) *AgyRuntime {
 	t.Helper()
 	runtime := NewAgyRuntime(Config{WorkspaceRoots: roots}, nil, nil)
+	runtime.newReader = func(context.Context) (agyClient, error) { return &stubAgyClient{loadReplay: stub.loadReplay}, nil }
 	runtime.newClient = func(ctx context.Context) (agyClient, error) { return stub, nil }
 	if err := runtime.Start(context.Background()); err != nil {
 		t.Fatalf("start agy runtime: %v", err)
@@ -967,7 +968,7 @@ func TestAgyRuntimeTurnFailureShowsError(t *testing.T) {
 	}
 }
 
-func TestAgyRuntimeLoadClearsStaleTurn(t *testing.T) {
+func TestAgyRuntimeFirstPromptClearsStaleTurnButLoadDoesNot(t *testing.T) {
 	root := t.TempDir()
 	project := filepath.Join(root, "proj")
 	if err := os.MkdirAll(project, 0o755); err != nil {
@@ -981,8 +982,16 @@ func TestAgyRuntimeLoadClearsStaleTurn(t *testing.T) {
 	stub.mu.Lock()
 	cancels := stub.cancelCount
 	stub.mu.Unlock()
-	if cancels == 0 {
-		t.Fatal("loading a session must clear stale turns")
+	if cancels != 0 {
+		t.Fatal("reading history cancelled a turn")
+	}
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.prompt","cwd":"`+project+`","nativeId":"sess-load","backend":"agy","prompt":"hello"}`)); !response.OK {
+		t.Fatal("prompt failed")
+	}
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	if stub.cancelCount != 1 {
+		t.Fatal("first explicit prompt did not clear stale turn")
 	}
 }
 
