@@ -863,6 +863,14 @@ func (r *AgyRuntime) chatCancel(ctx context.Context, id string, cmd protocol.PiA
 	if clientErr != nil {
 		return r.unavailable(id), nil
 	}
+	// 先取消本地轮次上下文，让 runTurn 立即退出；否则 prompt 会一直挂到看门狗，
+	// 用户取消后还会补一条超时错误。
+	r.mu.Lock()
+	cancelTurn := r.cancelTurns[cmd.NativeID]
+	r.mu.Unlock()
+	if cancelTurn != nil {
+		cancelTurn()
+	}
 	if err := client.Cancel(ctx, cmd.NativeID); err != nil {
 		return r.errorEnvelope(id, err), nil
 	}

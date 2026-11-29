@@ -735,6 +735,50 @@ func TestAgyRuntimeCancelClearsApproval(t *testing.T) {
 	}
 }
 
+func TestAgyRuntimeChatCancelStopsTurnWithoutTimeoutError(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	stub := &stubAgyClient{nextID: "sess-cancel"}
+	stub.promptFn = func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	runtime := NewAgyRuntime(Config{WorkspaceRoots: []string{root}}, zap.NewNop(), nil)
+	runtime.newClient = func(context.Context) (agyClient, error) { return stub, nil }
+	if err := runtime.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer runtime.Stop()
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.create","cwd":"`+project+`","backend":"agy"}`)); !response.OK {
+		t.Fatalf("create: %+v", response)
+	}
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.prompt","cwd":"`+project+`","nativeId":"sess-cancel","prompt":"go","backend":"agy"}`)); !response.OK {
+		t.Fatalf("prompt: %+v", response)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("turn did not start")
+	}
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.cancel","cwd":"`+project+`","nativeId":"sess-cancel","backend":"agy"}`)); !response.OK {
+		t.Fatalf("cancel: %+v", response)
+	}
+	waitForAgyIdle(t, runtime, project, "sess-cancel")
+	runtime.mu.Lock()
+	messages := append([]protocol.PiChatMessage(nil), runtime.sessions["sess-cancel"].Messages...)
+	runtime.mu.Unlock()
+	for _, message := range messages {
+		if message.Error != nil {
+			t.Fatalf("cancel added error message: %+v", message.Error)
+		}
+	}
+}
+
 func waitForAgyIdle(t *testing.T, runtime *AgyRuntime, cwd, sessionID string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
