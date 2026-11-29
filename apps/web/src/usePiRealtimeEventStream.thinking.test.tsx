@@ -159,6 +159,33 @@ function renderAgyStream() {
     return { ...view, setEventState, setSessionStatus, refreshSnapshot, notifyTaskCompleted };
 }
 
+it("recovers a missed Antigravity approval into the Inbox on reconnect", async () => {
+    const approval = { id: "pia_missed", sessionId: session, tool: "bash", command: "npm test", backend: "agy", createdAt: at };
+    let sequence = 1;
+    const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+        const request = JSON.parse(String(init?.body));
+        if (request.operation !== "approval.list") return Response.json({});
+        return Response.json({ approvals: sequence === 1 ? [] : [approval], cursor: { epoch, sequence } });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const view = renderAgyStream();
+    try {
+        await act(async () => stream.handlers!.onOpen());
+        expect(useWebStore.getState().pendingPiApprovals).toEqual([]);
+        sequence++;
+        await act(async () => stream.handlers!.onOpen());
+        expect(useWebStore.getState().pendingPiApprovals).toMatchObject([{ ...approval, deviceId: device }]);
+        const next = { ...approval, id: "pia_live" };
+        await act(async () => stream.handlers!.onApproval(JSON.stringify({ body: {
+            type: "approval.replaced", sessionId: session, epoch, sequence: sequence + 1, approvals: [next],
+        } })));
+        expect(useWebStore.getState().pendingPiApprovals).toMatchObject([{ ...next, deviceId: device }]);
+    } finally {
+        view.unmount();
+        vi.unstubAllGlobals();
+    }
+});
+
 it("streams an Antigravity message larger than one frame without fetching history", async () => {
     vi.mocked(replayAgyChat).mockResolvedValue({ available: true, events: [], more: false });
     const view = renderAgyStream();

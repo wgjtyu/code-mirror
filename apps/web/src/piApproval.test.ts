@@ -19,6 +19,23 @@ describe("Pi approval protocol parsing", () => {
     expect(parsePiApproval({ ...base, tool: "bash", command: "npm test" })).toMatchObject({ tool: "bash", command: "npm test" });
   });
 
+    it.each(["pi", "agy", "x", `a${"9-".repeat(15)}z`])("preserves backend %s in snapshots and live events", (backend) => {
+        const { path: _path, ...base } = approval;
+        for (const item of [{ ...approval, backend }, { ...base, backend, tool: "bash", command: "npm test" }]) {
+            const approvals = [item];
+            expect(parsePiApprovalList({ approvals, cursor }, approval.sessionId)).toEqual({ approvals, cursor });
+            const event = { type: "approval.replaced", sessionId: approval.sessionId, ...cursor, approvals };
+            expect(parsePiApprovalEvent(JSON.stringify({ body: event }))).toEqual(event);
+        }
+    });
+
+    it("treats an empty backend like an omitted backend and rejects malformed IDs", () => {
+        expect(parsePiApproval({ ...approval, backend: "" })).toEqual(approval);
+        for (const backend of [null, 5, "AGY", " agy", "1agy", "-agy", "a_b", "agy\n", "a".repeat(33)]) {
+            expect(parsePiApproval({ ...approval, backend })).toBeNull();
+        }
+    });
+
   it("accepts approvals without an expiry", () => {
     const { expiresAt: _expiresAt, ...withoutExpiry } = approval;
     expect(parsePiApproval(withoutExpiry)).toEqual(withoutExpiry);

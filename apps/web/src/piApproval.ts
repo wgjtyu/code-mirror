@@ -2,7 +2,7 @@ import type { PiApproval, PiApprovalCursor, PiApprovalList, PiApprovalEvent } fr
 import type { PendingPiApproval } from "./store";
 
 const cursorKeys = new Set(["epoch", "sequence"]);
-const approvalKeys = new Set(["id", "sessionId", "tool", "path", "command", "reviewerFeedback", "createdAt", "expiresAt"]);
+const approvalKeys = new Set(["id", "sessionId", "backend", "tool", "path", "command", "reviewerFeedback", "createdAt", "expiresAt"]);
 const listKeys = new Set(["approvals", "cursor"]);
 const eventKeys = new Set(["type", "sessionId", "epoch", "sequence", "approvals"]);
 const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -11,6 +11,12 @@ export function parsePiApproval(value: unknown): PiApproval | null {
   if (!isExactRecord(value, approvalKeys)) return null;
   if (typeof value.id !== "string" || !/^pia_[A-Za-z0-9_-]+$/.test(value.id) || utf8Bytes(value.id) > 128) return null;
   if (!validSessionId(value.sessionId)) return null;
+    // 后端标识遵循 ValidateBackendID；缺省和空字符串都按旧版 Pi 审批处理。
+    const source: Pick<PiApproval, "backend"> = {};
+    if ("backend" in value && value.backend !== "") {
+        if (typeof value.backend !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(value.backend)) return null;
+        source.backend = value.backend;
+    }
   if (value.tool !== "read" && value.tool !== "write" && value.tool !== "edit" && value.tool !== "bash") return null;
   if (typeof value.createdAt !== "string" || !rfc3339.test(value.createdAt)) return null;
   const createdAt = Date.parse(value.createdAt);
@@ -31,10 +37,10 @@ export function parsePiApproval(value: unknown): PiApproval | null {
   const feedback = reviewerFeedback === undefined ? {} : { reviewerFeedback };
   if (value.tool === "bash") {
     if ("path" in value || typeof value.command !== "string" || !value.command || value.command.includes("\0") || utf8Bytes(value.command) > 8192) return null;
-    return { id: value.id, sessionId: value.sessionId, tool: value.tool, command: value.command, ...feedback, createdAt: value.createdAt, ...expiry };
+    return { id: value.id, sessionId: value.sessionId, ...source, tool: value.tool, command: value.command, ...feedback, createdAt: value.createdAt, ...expiry };
   }
   if ("command" in value || typeof value.path !== "string" || !validAbsoluteWirePath(value.path) || utf8Bytes(value.path) > 4096) return null;
-  return { id: value.id, sessionId: value.sessionId, tool: value.tool, path: value.path, ...feedback, createdAt: value.createdAt, ...expiry };
+    return { id: value.id, sessionId: value.sessionId, ...source, tool: value.tool, path: value.path, ...feedback, createdAt: value.createdAt, ...expiry };
 }
 
 export function parsePiApprovalCursor(value: unknown): PiApprovalCursor | null {
