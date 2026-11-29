@@ -207,3 +207,43 @@ func TestPiCatalogIndexPreservesTitleAndActivity(t *testing.T) {
 		t.Fatalf("last activity = %d want %d", cards[0].LastActivityTime, want)
 	}
 }
+
+func TestChatReplayValidatesScopeAndCursor(t *testing.T) {
+	const epoch = "abcdefghijklmnop"
+	request := httptest.NewRequest(http.MethodPost, "/api/devices/dev_1/coding-agent", strings.NewReader(`{"operation":"chat.replay","sessionId":"agy_1","replay":{"epoch":"abcdefghijklmnop","eventId":8}}`))
+	operation, body, err := decodePiPublicRequest(request)
+	if err != nil || operation != protocol.PiOpChatReplay {
+		t.Fatalf("unexpected request: %s %v", operation, err)
+	}
+	auth := piAuthContext{backend: protocol.BackendAgy, nativeID: "agy_1", projectPath: "/work/project",
+		chatReplay: &protocol.ChatReplayCursor{Epoch: epoch, EventID: 8}}
+	cmd, err := (&Server{}).buildAgentCommand(operation, auth, body)
+	if err != nil || cmd.Validate() != nil || cmd.Replay.EventID != 8 || cmd.Cwd != auth.projectPath {
+		t.Fatalf("unexpected command: %#v: %v", cmd, err)
+	}
+	frame := protocol.PiChatEvent{Type: "chat.patch", SessionID: "agy_1", Cwd: auth.projectPath,
+		Epoch: epoch, Sequence: 9, EventID: 9, PrevEventID: 8, Status: "idle", Messages: []protocol.PiChatMessage{}}
+	for _, test := range []struct {
+		name   string
+		mutate func(*protocol.PiChatEvent)
+		want   int
+	}{
+		{"allowed", func(*protocol.PiChatEvent) {}, http.StatusOK},
+		{"wrong session", func(e *protocol.PiChatEvent) { e.SessionID = "agy_2" }, http.StatusBadGateway},
+		{"wrong cwd", func(e *protocol.PiChatEvent) { e.Cwd = "/other" }, http.StatusBadGateway},
+		{"skips cursor", func(e *protocol.PiChatEvent) { e.EventID++; e.PrevEventID++ }, http.StatusBadGateway},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			event := frame
+			test.mutate(&event)
+			data, _ := json.Marshal(protocol.ChatReplayResult{Available: true, Events: []protocol.PiChatEvent{event}})
+			writer := httptest.NewRecorder()
+			if err := respondChatReplay(writer, data, auth); err != nil {
+				t.Fatal(err)
+			}
+			if writer.Code != test.want || strings.Contains(writer.Body.String(), auth.projectPath) {
+				t.Fatalf("unexpected response status %d", writer.Code)
+			}
+		})
+	}
+}

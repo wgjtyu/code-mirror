@@ -1,3 +1,5 @@
+import { checkAgyChatCompletion } from "./agyChatReplay";
+import { getAgyChatCheckpoint } from "./piChatCache";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate, useParams } from "react-router";
 import { AppShell, Box, Loader, Text } from "@mantine/core";
@@ -285,7 +287,7 @@ export function App() {
   });
   const { resetAuthForms, resetPasswordForm } = authForms;
   const [eventState, setEventState] = useState<
-    "offline" | "connecting" | "live" | "reconnecting"
+    "offline" | "connecting" | "live" | "reconnecting" | "syncing"
   >("offline");
   const { handleProjectListMetricsChange, projectListMetrics } =
     useProjectListMetrics();
@@ -1321,6 +1323,11 @@ export function App() {
     notifyPiApprovalRequested,
     onApprovalDiscovered: (approval) => onInboxInteractionDiscoveredRef.current("pi-approval", approval),
     onPiSessionIdle: (deviceId, sessionId) => {
+      const userId = useWebStore.getState().currentUserId;
+      if (getAgyChatCheckpoint(userId, deviceId, sessionId)) {
+        checkAgyChatCompletion(userId, deviceId, sessionId);
+        return;
+      }
       if (selectedDeviceIdRef.current !== deviceId || selectedSessionIdRef.current !== sessionId) return;
       const directory = activeDirectoryRef.current || derived.selectedSession?.directory || projectPathInput.trim();
       if (!directory) return;

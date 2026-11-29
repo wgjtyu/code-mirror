@@ -41,16 +41,14 @@ func (r *AgyRuntime) handleNotification(method string, params json.RawMessage) {
 	}
 	// 收到实时更新说明会话已经在运行；后续读取不应再次 load。
 	session.Loaded = true
+	before := append([]protocol.PiChatMessage(nil), session.Messages...)
 	changed := r.applyUpdateLocked(session, notification.Update)
 	if !changed {
 		r.mu.Unlock()
 		return
 	}
-	r.bumpLocked(session)
-	snapshot := *session
-	snapshot.Messages = append([]protocol.PiChatMessage(nil), session.Messages...)
+	r.publishChatLocked(session, before, false)
 	r.mu.Unlock()
-	r.emitChat(&snapshot)
 }
 
 func (r *AgyRuntime) applyUpdateLocked(session *agySession, update acp.Update) bool {
@@ -205,6 +203,8 @@ func (r *AgyRuntime) applyToolCallLocked(session *agySession, messageIndex int, 
 	// ACP 的 tool_call_update 可以只带变化的字段；已有条目要保留未变化的
 	// 名称、输入与输出，否则一个只带 status 的更新会把工具改写成 read。
 	if state, ok := session.Tools[id]; ok && state.index < len(message.Tools) {
+		// 先复制工具切片，让更新前的快照保留旧字段。
+		message.Tools = append([]protocol.PiToolCall(nil), message.Tools...)
 		tool := message.Tools[state.index]
 		if call.Kind != "" || call.Name != "" {
 			tool.Name = agyToolName(call)
@@ -237,58 +237,14 @@ func (r *AgyRuntime) applyToolCallLocked(session *agySession, messageIndex int, 
 	message.Tools = append(message.Tools, tool)
 }
 
-func (r *AgyRuntime) emitChat(session *agySession) {
-	if session == nil || len(session.Messages) == 0 {
-		return
-	}
-	envelope, status, err := agyChatEnvelope(session)
-	if err != nil {
-		r.logger.Debug("agy chat event rejected", zap.Error(err))
-		return
-	}
-	r.broadcast(envelope)
-	if r.piNotify != nil {
-		r.piNotify.ObserveChatStatus(session.Cwd, session.ID, status, session.Epoch, session.Sequence)
-	}
-}
-
-func agyChatEnvelope(session *agySession) (protocol.Envelope, string, error) {
-	status := "idle"
-	if session.Busy {
-		status = "busy"
-	}
-	event := protocol.PiChatEvent{
-		Type: "chat.replaced", SessionID: session.ID, Cwd: session.Cwd,
-		Epoch: session.Epoch, Sequence: session.Sequence, Status: status,
-		Messages: session.Messages, ContextUsage: agyContextUsage(session),
-	}
-	if err := event.Validate(); err != nil {
-		return protocol.Envelope{}, "", err
-	}
-	body, err := json.Marshal(event)
-	if err != nil {
-		return protocol.Envelope{}, "", err
-	}
-	if len(body) > protocol.MaxPiEventBytes {
-		// 大消息窗口走历史接口，避免直连和中继处理超限的正文帧。
-		event.Type = "chat.resync"
-		event.Messages = []protocol.PiChatMessage{}
-		body, err = json.Marshal(event)
-		if err != nil {
-			return protocol.Envelope{}, "", err
-		}
-	}
-	return protocol.Envelope{Event: "pi", ProjectPath: session.Cwd, Body: body}, status, nil
-}
-
 func (r *AgyRuntime) broadcast(envelope protocol.Envelope) {
 	r.mu.Lock()
-	subscribers := make([]*agySubscriber, 0, len(r.subscribers))
+	defer r.mu.Unlock()
+	r.broadcastLocked(envelope)
+}
+
+func (r *AgyRuntime) broadcastLocked(envelope protocol.Envelope) {
 	for _, subscriber := range r.subscribers {
-		subscribers = append(subscribers, subscriber)
-	}
-	r.mu.Unlock()
-	for _, subscriber := range subscribers {
 		select {
 		case subscriber.events <- envelope:
 		default:
@@ -365,27 +321,10 @@ func (r *AgyRuntime) SubscribeEvents(ctx context.Context, request protocol.Envel
 		defer r.unregisterSubscriber(request.SubscriptionID, token)
 		r.emitSessionIndex()
 		r.mu.Lock()
-		snapshots := make([]protocol.Envelope, 0, len(r.sessions))
-		for _, session := range r.sessions {
-			if len(session.Messages) == 0 {
-				continue
-			}
-			if envelope, _, err := agyChatEnvelope(session); err == nil {
-				snapshots = append(snapshots, envelope)
-			}
-		}
-		r.mu.Unlock()
-
-		r.mu.Lock()
 		subscriber := r.subscribers[request.SubscriptionID]
 		r.mu.Unlock()
-		if subscriber == nil {
+		if subscriber == nil || subscriber.token != token {
 			return
-		}
-		for _, snapshot := range snapshots {
-			if err := emit(snapshot); err != nil {
-				return
-			}
 		}
 		for {
 			select {
@@ -408,7 +347,7 @@ func (r *AgyRuntime) registerSubscriber(id string) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.nextSub++
-	r.subscribers[id] = &agySubscriber{token: r.nextSub, events: make(chan protocol.Envelope, 16)}
+	r.subscribers[id] = &agySubscriber{token: r.nextSub, events: make(chan protocol.Envelope, 64)}
 	return r.nextSub
 }
 

@@ -53,11 +53,18 @@ func TestBackendRouterDirectEventsFanOut(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	defer runtime.Stop()
-	router := &BackendRouter{agy: runtime, logger: zap.NewNop()}
+	router := &BackendRouter{agy: runtime, pi: NewPiRuntime(Config{}, zap.NewNop()), logger: zap.NewNop()}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	events := make(chan protocol.Envelope, 16)
+	relay := router.EventHandler()
+	if err := relay(ctx, protocol.Envelope{Target: protocol.RouteTargetPi, Method: http.MethodGet, Path: "/event", SubscriptionID: "relay:test"}, func(event protocol.Envelope) error {
+		events <- event
+		return nil
+	}); err != nil {
+		t.Fatalf("ready Antigravity must be sufficient for relay: %v", err)
+	}
 	start := time.Now()
 	if err := router.SubscribeDirectEvents(ctx, protocol.Envelope{
 		Target: protocol.RouteTargetPi, Method: http.MethodGet, Path: "/event", SubscriptionID: "direct:test",
@@ -73,18 +80,18 @@ func TestBackendRouterDirectEventsFanOut(t *testing.T) {
 
 	runtime.handleNotification("session/update", json.RawMessage(`{"sessionId":"sess-direct","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}`))
 	deadline := time.After(3 * time.Second)
-	for {
+	for received := 0; received < 2; {
 		select {
 		case event := <-events:
 			if event.Event != "pi" {
 				continue
 			}
 			var payload map[string]any
-			if json.Unmarshal(event.Body, &payload) == nil && payload["sessionId"] == "sess-direct" {
-				return
+			if json.Unmarshal(event.Body, &payload) == nil && payload["sessionId"] == "sess-direct" && payload["type"] == "chat.patch" {
+				received++
 			}
 		case <-deadline:
-			t.Fatal("direct stream did not deliver the agy chat event")
+			t.Fatal("direct and relay streams did not both deliver the agy chat event")
 		}
 	}
 }

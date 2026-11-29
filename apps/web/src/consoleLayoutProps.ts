@@ -52,7 +52,7 @@ type UseConsoleLayoutPropsOptions = {
   inboxHistory: InboxHistoryItem[];
   devices: Device[];
   devicesRefreshing: boolean;
-  eventState: "offline" | "connecting" | "live" | "reconnecting";
+  eventState: "offline" | "connecting" | "live" | "reconnecting" | "syncing";
   handleOpenProject: (path: string) => void;
   onProjectBack?: () => void;
   onSessionBack?: () => void;

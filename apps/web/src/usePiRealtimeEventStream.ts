@@ -1,10 +1,11 @@
+import { createAgyChatReplay } from "./agyChatReplay";
 import { useEffect, useRef, type MutableRefObject } from "react";
 import { isValidPiSessionId, listPiApprovals, logFrontend, type PiApprovalEvent } from "./api";
 import { subscribePiSessionEvents } from "./piEventStream";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { isDefinitivePiApprovalError } from "./piApprovalErrors";
 import { parsePiChatReplacement, piChatEventGap, type PiChatReplacement } from "./piEvent";
-import { capturePiChatRequest, commitPiChatSnapshot, getPiChatAnchor, getPiChatCursor, getPiChatLastEventId, hasPiChatMessage, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
+import { capturePiChatRequest, commitAgyChatPatch, getAgyChatCheckpoint, commitPiChatSnapshot, getPiChatAnchor, getPiChatCursor, getPiChatLastEventId, hasPiChatMessage, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
 import { getSessionProjectInfo } from "./pending";
 import { acceptedPiPromptSubmission, isPiCompletionAfterFloor, isPiPromptSubmissionInFlight, piPromptGeneration, settlePiPromptSubmission } from "./piPromptTracking";
 import { sessionKey } from "./sessionKeys";
@@ -21,7 +22,7 @@ type UsePiRealtimeEventStreamOptions = {
   selectedDeviceIdRef: MutableRefObject<string>;
   selectedSessionIdRef: MutableRefObject<string>;
   activeProjectPathRef: MutableRefObject<string>;
-  setEventState: (state: "offline" | "connecting" | "live" | "reconnecting") => void;
+  setEventState: (state: "offline" | "connecting" | "live" | "reconnecting" | "syncing") => void;
   setSessionStatus: (status: "unknown" | "idle" | "busy" | "retry" | "attention") => void;
    refreshSnapshot: () => Promise<EventCursor | undefined | void>;
   scrollMessagesToEndIfNearBottom: () => void;
@@ -118,6 +119,7 @@ export function usePiRealtimeEventStream({
     let snapshotQueued = false;
     let snapshotRequired: EventCursor | undefined;
     let connectionGeneration = 0;
+    let sourceReady = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let retryDelay = 250;
     let approvalCursor: EventCursor | undefined;
@@ -158,7 +160,10 @@ export function usePiRealtimeEventStream({
       }
       // 空基线表示一次性追赶窗口，按整窗替换；有基线才按增量合并。
       const append = replacement.type === "chat.delta" && Boolean(replacement.baseMessageId);
-      if (!commitPiChatSnapshot(trustedUserId, trustedDeviceId, trustedSessionId, replacement, { select: true, append })) {
+      if (replacement.type === "chat.patch") {
+        if (!commitAgyChatPatch(trustedUserId, trustedDeviceId, trustedSessionId, replacement, true)) return false;
+        cursor = replacement;
+      } else if (!commitPiChatSnapshot(trustedUserId, trustedDeviceId, trustedSessionId, replacement, { select: true, append })) {
           cursor = getPiChatCursor(trustedUserId, trustedDeviceId, trustedSessionId);
           if (cursor?.status) setSessionStatusRef.current(cursor.status);
           if (!cursor || cursor.epoch !== replacement.epoch || cursor.sequence < replacement.sequence) return false;
@@ -277,6 +282,16 @@ export function usePiRealtimeEventStream({
         if (approvalSnapshotQueued && isCurrent()) void refreshApprovalSnapshot();
       }
     };
+    const replay = createAgyChatReplay({
+        userId: trustedUserId, deviceId: trustedDeviceId, sessionId: trustedSessionId, current: isCurrent,
+        apply: (frame) => {
+            cursor = getPiChatCursor(trustedUserId, trustedDeviceId, trustedSessionId);
+            lastEventId = getPiChatLastEventId(trustedUserId, trustedDeviceId, trustedSessionId);
+            return applyReplacement(frame);
+        },
+        loadHistory: () => { if (!snapshotInFlight) void refreshAuthoritativeSnapshot(); },
+        onSyncing: (syncing) => { if (sourceReady) setEventState(syncing ? "syncing" : "live"); },
+    });
     const refreshAuthoritativeSnapshot = async (force = false) => {
       if (!isCurrent()) return;
       if (force && retryTimer !== undefined) {
@@ -352,6 +367,7 @@ export function usePiRealtimeEventStream({
         }
       } finally {
         snapshotInFlight = false;
+        replay.afterHistory();
         if (snapshotQueued && isCurrent() && retryTimer === undefined) {
             trace("snapshot_retry");
             retryTimer = setTimeout(() => {
@@ -367,13 +383,14 @@ export function usePiRealtimeEventStream({
     // 事件来源由 piEventStream 选择：直连可用时走 STUN 隧道，否则回退中继 SSE。
     const handleStreamOpen = () => {
       if (!isCurrent()) return;
+      sourceReady = true;
       connectionGeneration++;
       invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
       snapshotRequired = undefined;
       cursor = undefined;
       buffered = [];
       bufferedBytes = 0;
-      void refreshAuthoritativeSnapshot(true);
+      if (!replay.resume()) void refreshAuthoritativeSnapshot(true);
       approvalCursor = undefined;
       approvalBuffered = [];
       approvalBufferedBytes = 0;
@@ -395,6 +412,10 @@ export function usePiRealtimeEventStream({
       if (replacement.sessionId !== trustedSessionId) {
         trace("session_mismatch");
         return;
+      }
+      if (replacement.type === "chat.patch") {
+          replay.offer(replacement);
+          return;
       }
       const eventInfo = { type: replacement.type, sequence: replacement.sequence, eventId: replacement.eventId ?? null, prevEventId: replacement.prevEventId ?? null };
       const bytes = new TextEncoder().encode(data).byteLength;
@@ -522,6 +543,7 @@ export function usePiRealtimeEventStream({
     };
     const handleStreamError = () => {
       if (!isCurrent()) return;
+      sourceReady = false;
       connectionGeneration++;
       invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
       cursor = undefined;
@@ -533,7 +555,7 @@ export function usePiRealtimeEventStream({
       approvalSnapshotGeneration++;
       void refreshApprovalSnapshot();
       setEventState("reconnecting");
-      void refreshAuthoritativeSnapshot(true);
+      if (!getAgyChatCheckpoint(trustedUserId, trustedDeviceId, trustedSessionId)) void refreshAuthoritativeSnapshot(true);
     };
     const anchor = getPiChatAnchor(trustedUserId, trustedDeviceId, trustedSessionId);
     const routing = useWebStore.getState().piRoutingBySessionKey[`${trustedDeviceId}:${trustedSessionId}`];
@@ -558,6 +580,7 @@ export function usePiRealtimeEventStream({
       clearInterval(heartbeatTimer);
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
+      replay.close();
       stream();
     };
   }, [auth, currentUserId, selectedDeviceId, selectedSessionId, selectedDeviceIdRef, selectedSessionIdRef, sessionBackend, setEventState]);

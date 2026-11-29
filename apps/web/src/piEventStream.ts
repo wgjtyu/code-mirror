@@ -30,7 +30,7 @@ type PiDirectFrame = {
   body?: unknown;
 };
 
-type PiDirectTranslated = { event: "pi" | "pi-approval"; data: string } | { reset: true };
+type PiDirectTranslated = { event: "pi" | "pi-approval"; data: string };
 
 // parsePiDirectFrame 只做形状解析。返回 null 表示不是可投递的事件帧。
 function parsePiDirectFrame(raw: string): { event: "pi" | "pi-approval"; body: Record<string, unknown>; nativeId: string; cwd: string } | { reset: true } | null {
@@ -193,17 +193,21 @@ export function subscribePiSessionEvents(
       onEvent: (data) => {
         if (closed) return;
         // 设备级直连流包含其他会话的帧；只投递当前订阅的会话。
-        const translated = translatePiDirectEventForSession(sessionId, data);
-        if (!translated) {
-          logDirectDrop(data);
-          return;
-        }
-        if ("reset" in translated) {
-          // Pi runtime 重启：让调用方修复，并重建直接订阅以获得新的游标边界。
+        const frame = parsePiDirectFrame(data);
+        if (frame && "reset" in frame) {
+          if (source === "direct") {
+            source = "relay";
+            startRelay();
+          }
           handlers.onError();
           restartDirect();
           return;
         }
+        if (!frame || frame.nativeId !== sessionId) {
+          logDirectDrop(data);
+          return;
+        }
+        const translated = translatePiFrame(frame.event, frame.body, sessionId);
         maybeTakeOver();
         if (translated.event === "pi") handlers.onChat(translated.data);
         else handlers.onApproval(translated.data);

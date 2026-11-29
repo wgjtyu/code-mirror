@@ -660,7 +660,7 @@ func (s *Server) writeAccountPiSessionActivity(w http.ResponseWriter, user User,
 	}
 	for key := range fields {
 		switch key {
-		case "type", "sessionId", "cwd", "epoch", "sequence", "status", "messages", "removals", "baseMessageId", "contextUsage", "eventId", "prevEventId":
+		case "type", "sessionId", "cwd", "epoch", "sequence", "status", "messages", "removals", "baseMessageId", "contextUsage", "eventId", "prevEventId", "appendText", "appendThinking":
 		default:
 			return false
 		}

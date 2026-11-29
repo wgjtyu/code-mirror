@@ -1,6 +1,6 @@
 import { isValidPiSessionId, listPiChatHistory, type MessageBundle, type PiChatHistory, type PiChatMessage, type PiContextUsage } from "./api";
 import { subscribeToIndexedDbPurgeSignals } from "./indexedDbStorage";
-import { piChatMessagesToBundles } from "./piEvent";
+import { piChatMessagesToBundles, type PiChatReplacement } from "./piEvent";
 import { sessionKey } from "./sessionKeys";
 import { useWebStore } from "./store";
 
@@ -18,6 +18,7 @@ type Scope = {
     anchor?: string;
     // 已应用的最后一个事件编号；旧版 bridge 不提供时为 undefined。
     lastEventId?: number;
+    patchMessages?: Map<string, PiChatMessage>;
 };
 declare const requestBrand: unique symbol;
 type PiChatRequest = { readonly [requestBrand]: true };
@@ -82,6 +83,40 @@ export function getPiChatLastEventId(userId: string, deviceId: string, sessionId
     return scopes.get(sessionKey(deviceId, sessionId))?.lastEventId;
 }
 
+export function getAgyChatCheckpoint(userId: string, deviceId: string, sessionId: string) {
+    if (!authorized(userId, deviceId, sessionId)) return;
+    const scope = scopes.get(sessionKey(deviceId, sessionId));
+    if (!scope?.cursor || !scope.patchMessages || scope.lastEventId === undefined) return;
+    return { ...scope.cursor, eventId: scope.lastEventId };
+}
+
+export function commitAgyChatPatch(userId: string, deviceId: string, sessionId: string, patch: PiChatReplacement, select = false): boolean {
+    const checkpoint = getAgyChatCheckpoint(userId, deviceId, sessionId);
+    const raw = scopes.get(sessionKey(deviceId, sessionId))?.patchMessages;
+    if (!raw || !checkpoint || patch.epoch !== checkpoint.epoch || patch.prevEventId !== checkpoint.eventId
+        || patch.sequence <= checkpoint.sequence) return false;
+    const messages = patch.messages.map((part): PiChatMessage | null => {
+        const old = raw.get(part.id);
+        if (!old) return patch.appendText || patch.appendThinking ? null : part;
+        if (old.role !== part.role || old.createdAt !== part.createdAt) return null;
+        const next = { ...old, ...part };
+        if (patch.appendText) next.text = (old.text || "") + part.text;
+        if (patch.appendThinking) next.thinking = (old.thinking || "") + part.thinking;
+        // 增量追加也必须保留完整消息的字段上限。
+        if ((patch.appendText && new TextEncoder().encode(next.text).byteLength > (32 << 10))
+            || (patch.appendThinking && new TextEncoder().encode(next.thinking).byteLength > (32 << 10))) return null;
+        if (part.tools) {
+            const tools = new Map(old.tools?.map((tool) => [tool.id, tool]));
+            for (const tool of part.tools) tools.set(tool.id, tool);
+            if (tools.size > 32) return null;
+            next.tools = [...tools.values()];
+        }
+        return next;
+    });
+    if (messages.some((msg) => msg === null)) return false;
+    return commitPiChatSnapshot(userId, deviceId, sessionId, { ...patch, messages: messages as PiChatMessage[], patchStream: true }, { select, append: true });
+}
+
 // 本地缓存是否仍持有某条消息；用于判断增量基线是否连续。
 export function hasPiChatMessage(userId: string, deviceId: string, sessionId: string, messageId: string): boolean {
     if (!authorized(userId, deviceId, sessionId)) return false;
@@ -94,7 +129,7 @@ function messageBundles(key: string): MessageBundle[] {
 
 // 按 id 合并增量：已存在的消息原位替换，新消息追加。排序由 store 的
 // canonicalMessageOrder 统一收敛。
-function mergeMessageBundles(base: MessageBundle[], delta: MessageBundle[]): MessageBundle[] {
+function mergeMessageBundles(base: MessageBundle[], delta: MessageBundle[], preserveParents = false): MessageBundle[] {
     if (delta.length === 0) return base;
     const positions = new Map<string, number>();
     base.forEach((bundle, index) => positions.set(bundle.info.id, index));
@@ -105,7 +140,8 @@ function mergeMessageBundles(base: MessageBundle[], delta: MessageBundle[]): Mes
             positions.set(bundle.info.id, merged.length);
             merged.push(bundle);
         } else {
-            merged[at] = bundle;
+            merged[at] = preserveParents && bundle.info.role === "assistant"
+                ? { ...bundle, info: { ...bundle.info, parentID: base[at]?.info.parentID } } : bundle;
         }
     }
     return merged;
@@ -122,7 +158,7 @@ export function commitPiChatSnapshot(
     userId: string,
     deviceId: string,
     sessionId: string,
-    snapshot: { epoch: string; sequence: number; status: "busy" | "idle"; messages: PiChatMessage[]; removals?: string[]; contextUsage?: PiContextUsage | null; eventId?: number },
+    snapshot: { epoch: string; sequence: number; status: "busy" | "idle"; messages: PiChatMessage[]; removals?: string[]; contextUsage?: PiContextUsage | null; eventId?: number; patchStream?: boolean },
     options: { request?: ReturnType<typeof capturePiChatRequest>; select?: boolean; append?: boolean } = {},
 ): boolean {
     const scope = scopeFor(userId, deviceId, sessionId);
@@ -157,7 +193,7 @@ export function commitPiChatSnapshot(
         ? messageBundles(key).filter((message) => !snapshot.removals!.includes(message.info.id))
         : messageBundles(key);
     const messages = options.append
-        ? mergeMessageBundles(retained, piChatMessagesToBundles(snapshot.messages, lastUserId(retained)))
+        ? mergeMessageBundles(retained, piChatMessagesToBundles(snapshot.messages, lastUserId(retained)), snapshot.patchStream)
         : piChatMessagesToBundles(snapshot.messages);
     if (previous?.epoch !== snapshot.epoch) scope.revision++;
     // Same-cursor HTTP reads can repair resyncs or observe unsubscribed changes.
@@ -172,9 +208,19 @@ export function commitPiChatSnapshot(
             ? Math.max(scope.lastEventId ?? 0, snapshot.eventId)
             : snapshot.eventId;
     }
+    if (snapshot.patchStream) {
+        if (!options.append || previous?.epoch !== snapshot.epoch || !scope.patchMessages) scope.patchMessages = new Map();
+        for (const id of snapshot.removals ?? []) scope.patchMessages.delete(id);
+        for (const message of snapshot.messages) scope.patchMessages.set(message.id, message);
+    } else if (captured || previous?.epoch !== snapshot.epoch) {
+        scope.patchMessages = undefined;
+    }
     // Publish the cursor before Zustand notifies cache subscribers, in the same synchronous commit.
     // null 或缺失都表示用量未知，删除旧值，避免展示过期数字。
-    if (options.append && snapshot.messages.length === 0 && !snapshot.removals?.length) {
+    const currentUsage = useWebStore.getState().piContextUsageBySessionKey[key];
+    const usageChanged = snapshot.patchStream && (currentUsage?.tokens !== snapshot.contextUsage?.tokens
+        || currentUsage?.contextWindow !== snapshot.contextUsage?.contextWindow);
+    if (options.append && snapshot.messages.length === 0 && !snapshot.removals?.length && !usageChanged) {
         // 没有新消息时只推进 cursor 与锚点，避免无意义的整段写入。
         scope.anchor = syncAnchor(messageBundles(key), snapshot.status);
         if (options.select) select();
@@ -244,6 +290,7 @@ export function commitPiChatHistoryResult(
         messages: loaded.history.messages,
         contextUsage: loaded.history.contextUsage,
         eventId: loaded.history.eventId,
+        patchStream: loaded.history.patchStream,
     }, { request: loaded.request, select: options.select, append: loaded.append });
 }
 
@@ -272,6 +319,7 @@ useWebStore.subscribe((state, previous) => {
             else if (previous.messagesBySessionKey[key] && !state.messagesBySessionKey[key]) {
                 // Capacity eviction is not revocation; mounted streams keep their identity.
                 scope.cursor = undefined;
+                scope.patchMessages = undefined;
                 // 本地消息已不在，旧锚点失效；下一次必须整窗拉取。
                 scope.anchor = undefined;
                 scope.generation++;

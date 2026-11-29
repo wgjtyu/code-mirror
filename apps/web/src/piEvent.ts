@@ -13,7 +13,7 @@ export type PiEventCursor = { epoch: string; sequence: number };
 export type PiEventMessage = PiChatMessage & { id: string };
 export type PiChatReplacement = PiEventCursor & {
   // chat.delta 是增量；chat.replaced 只用于兼容旧版 bridge 的整窗替换。
-  type: "chat.delta" | "chat.replaced" | "chat.resync";
+  type: "chat.delta" | "chat.replaced" | "chat.resync" | "chat.patch";
   sessionId: string;
   status: "busy" | "idle";
   messages: PiEventMessage[];
@@ -27,6 +27,8 @@ export type PiChatReplacement = PiEventCursor & {
   // 旧版 bridge 两个字段都缺失。
   eventId?: number;
   prevEventId?: number;
+  appendText?: boolean;
+  appendThinking?: boolean;
 };
 
 // 增量帧可能是部分消息；整窗帧只用于旧版 bridge。拒绝形状非法的帧，
@@ -35,7 +37,7 @@ export function parsePiChatReplacement(data: string): PiChatReplacement | null {
   try {
     const outer = JSON.parse(data) as { body?: unknown };
     const value = outer.body && typeof outer.body === "object" ? outer.body as Record<string, unknown> : outer as Record<string, unknown>;
-    if ((value.type !== "chat.delta" && value.type !== "chat.replaced" && value.type !== "chat.resync") || !isValidPiSessionId(value.sessionId) || typeof value.epoch !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(value.epoch) || !Number.isSafeInteger(value.sequence) || Number(value.sequence) < 1 || (value.status !== "busy" && value.status !== "idle") || !Array.isArray(value.messages) || value.messages.length > 1000 || (value.type === "chat.resync" && value.messages.length !== 0)) return null;
+    if ((value.type !== "chat.delta" && value.type !== "chat.replaced" && value.type !== "chat.resync" && value.type !== "chat.patch") || !isValidPiSessionId(value.sessionId) || typeof value.epoch !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(value.epoch) || !Number.isSafeInteger(value.sequence) || Number(value.sequence) < 1 || (value.status !== "busy" && value.status !== "idle") || !Array.isArray(value.messages) || value.messages.length > 1000 || (value.type === "chat.resync" && value.messages.length !== 0)) return null;
     const baseMessageId = parsePiMessageID(value.baseMessageId);
     const removals = parsePiRemovals(value.removals);
     if (baseMessageId === null || removals === null) return null;
@@ -79,8 +81,17 @@ export function parsePiChatReplacement(data: string): PiChatReplacement | null {
     // 两个字段必须同时存在或同时缺失。
     if ((eventId === undefined) !== (prevEventId === undefined)) return null;
     if (eventId !== undefined && (eventId < 1 || prevEventId === undefined || prevEventId >= eventId)) return null;
+    if (value.type === "chat.patch") {
+      if (eventId === undefined || prevEventId !== eventId - 1 || baseMessageId || messages.length > 1
+          || (value.appendText !== undefined && typeof value.appendText !== "boolean")
+          || (value.appendThinking !== undefined && typeof value.appendThinking !== "boolean")
+          || ((value.appendText || value.appendThinking) && messages[0]?.role !== "assistant")
+          || (value.appendText && !messages[0]?.text) || (value.appendThinking && !messages[0]?.thinking)) return null;
+    } else if (value.appendText !== undefined || value.appendThinking !== undefined) return null;
     return {
       type: value.type, sessionId: value.sessionId, epoch: value.epoch, sequence: Number(value.sequence), status: value.status, messages, contextUsage: usage.usage,
+      ...(value.appendText ? { appendText: true } : {}),
+      ...(value.appendThinking ? { appendThinking: true } : {}),
       ...(baseMessageId !== undefined ? { baseMessageId } : {}),
       ...(removals !== undefined ? { removals } : {}),
       ...(eventId !== undefined ? { eventId, prevEventId } : {}),

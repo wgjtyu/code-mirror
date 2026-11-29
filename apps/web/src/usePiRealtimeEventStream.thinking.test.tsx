@@ -1,3 +1,4 @@
+import { replayAgyChat } from "./api";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { capturePiChatRequest, commitPiChatHistoryResult, commitPiChatSnapshot, getPiChatCursor } from "./piChatCache";
@@ -17,6 +18,11 @@ vi.mock("./piEventStream", () => ({
     stream.handlers = handlers;
     return () => undefined;
   }),
+}));
+
+vi.mock("./api", async (original) => ({
+    ...await original<typeof import("./api")>(),
+    replayAgyChat: vi.fn(),
 }));
 
 import { usePiRealtimeEventStream } from "./usePiRealtimeEventStream";
@@ -128,4 +134,68 @@ it("keeps history progress during resyncs and reads the final version before not
         view.unmount();
         vi.useRealTimers();
     }
+});
+
+function patch(eventId: number, messages: PiChatMessage[], status: "busy" | "idle" = "busy", appendText = false) {
+    return { type: "chat.patch", sessionId: session, epoch, sequence: eventId, eventId, prevEventId: eventId - 1, status, messages, ...(appendText ? { appendText } : {}) };
+}
+
+function renderAgyStream() {
+    const selectedDeviceIdRef = { current: device };
+    const selectedSessionIdRef = { current: session };
+    const setSessionStatus = vi.fn();
+    const setEventState = vi.fn();
+    const refreshSnapshot = vi.fn();
+    const notifyTaskCompleted = vi.fn();
+    commitPiChatSnapshot(user, device, session, {
+        epoch, sequence: 0, eventId: 0, patchStream: true, status: "busy", messages: [],
+    }, { select: true });
+    const view = renderHook(() => usePiRealtimeEventStream({
+        auth: "authenticated", selectedDeviceId: device, selectedSessionId: session,
+        selectedDeviceIdRef, selectedSessionIdRef, activeProjectPathRef: { current: "/work/proj" },
+        setEventState, setSessionStatus, refreshSnapshot,
+        scrollMessagesToEndIfNearBottom: vi.fn(), notifyTaskCompleted,
+    }));
+    return { ...view, setEventState, setSessionStatus, refreshSnapshot, notifyTaskCompleted };
+}
+
+it("streams an Antigravity message larger than one frame without fetching history", async () => {
+    vi.mocked(replayAgyChat).mockResolvedValue({ available: true, events: [], more: false });
+    const view = renderAgyStream();
+    const assistant = { id: "assistant", role: "assistant" as const, createdAt: at };
+    const text = "x".repeat(28 << 10);
+    await act(async () => stream.handlers!.onChat(JSON.stringify(patch(1, [{ ...assistant, text: "first" }]))));
+    expect(useWebStore.getState().messages.at(-1)?.parts[0].text).toBe("first");
+    for (let index = 0; index < 12; index++) {
+        const tool = { id: `tool_${index}`, name: "bash" as const, input: {}, status: "completed" as const, output: text };
+        await act(async () => stream.handlers!.onChat(JSON.stringify(patch(index + 2, [{ ...assistant, tools: [tool] }]))));
+    }
+    expect(useWebStore.getState().messages.at(-1)?.parts).toHaveLength(13);
+    expect(view.refreshSnapshot).not.toHaveBeenCalled();
+    expect(view.notifyTaskCompleted).not.toHaveBeenCalled();
+    await act(async () => stream.handlers!.onChat(JSON.stringify(patch(14, [], "idle"))));
+    expect(view.notifyTaskCompleted).toHaveBeenCalledExactlyOnceWith(session);
+});
+
+it("resumes from the applied cursor on source switch and holds idle until the final text arrives", async () => {
+    let resolve!: (result: Awaited<ReturnType<typeof replayAgyChat>>) => void;
+    vi.mocked(replayAgyChat).mockReset().mockReturnValue(new Promise((done) => { resolve = done; }));
+    const view = renderAgyStream();
+    const assistant = { id: "assistant", role: "assistant" as const, createdAt: at };
+    await act(async () => stream.handlers!.onChat(JSON.stringify(patch(1, [{ ...assistant, text: "a" }]))));
+    await act(async () => {
+        stream.handlers!.onError();
+        stream.handlers!.onOpen();
+        stream.handlers!.onChat(JSON.stringify(patch(3, [], "idle")));
+    });
+    expect(replayAgyChat).toHaveBeenCalledExactlyOnceWith(device, session, { epoch, eventId: 1 }, expect.anything());
+    expect(view.setEventState).toHaveBeenLastCalledWith("syncing");
+    expect(view.setSessionStatus).not.toHaveBeenCalledWith("idle");
+    expect(view.notifyTaskCompleted).not.toHaveBeenCalled();
+    await act(async () => resolve({ available: true, events: [patch(2, [{ ...assistant, text: "b" }], "busy", true), patch(3, [], "idle")], more: false }));
+    expect(useWebStore.getState().messages.at(-1)?.parts[0].text).toBe("ab");
+    expect(view.setSessionStatus).toHaveBeenLastCalledWith("idle");
+    expect(view.setEventState).toHaveBeenLastCalledWith("live");
+    expect(view.notifyTaskCompleted).toHaveBeenCalledExactlyOnceWith(session);
+    expect(view.refreshSnapshot).not.toHaveBeenCalled();
 });

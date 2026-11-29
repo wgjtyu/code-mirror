@@ -554,90 +554,91 @@ func TestAgyRuntimeSubscribeEmitsIndex(t *testing.T) {
 	}
 }
 
-func TestAgyRuntimeResyncsOversizedChatEvents(t *testing.T) {
+func TestAgyRuntimeStreamsAndReplaysLargeUpdate(t *testing.T) {
 	root := t.TempDir()
 	runtime := newTestAgyRuntime(t, &stubAgyClient{}, root)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events := make(chan protocol.Envelope, 64)
+	for _, sub := range []string{"relay", "direct"} {
+		if err := runtime.SubscribeEvents(ctx, protocol.Envelope{
+			Method: http.MethodGet, Path: "/event", SubscriptionID: sub, Target: protocol.RouteTargetPi,
+		}, func(event protocol.Envelope) error {
+			select {
+			case events <- event:
+			case <-ctx.Done():
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	runtime.mu.Lock()
 	session := runtime.newSessionLocked("sess-large", root)
 	session.Loaded = true
 	session.Busy = true
-	session.Sequence = 2
-	for i := range 10 {
-		session.Messages = append(session.Messages, protocol.PiChatMessage{
-			ID: "msg_" + string(rune('a'+i)), Role: "assistant",
-			Text: strings.Repeat("大", (30<<10)/3), CreatedAt: agyTimestamp(),
+	session.Messages = []protocol.PiChatMessage{{ID: "old", Role: "user", Text: "not changed", CreatedAt: agyTimestamp()}}
+	before := append([]protocol.PiChatMessage(nil), session.Messages...)
+	reply := protocol.PiChatMessage{ID: "reply", Role: "assistant", Text: "start", CreatedAt: agyTimestamp()}
+	for i := range 12 {
+		reply.Tools = append(reply.Tools, protocol.PiToolCall{
+			ID: "tool_" + string(rune('a'+i)), Name: "bash", Status: "completed",
+			Input: map[string]any{"command": "echo test"}, Output: strings.Repeat("x", 28<<10),
 		})
 	}
-	initial := *session
+	session.Messages = append(session.Messages, reply)
+	runtime.publishChatLocked(session, before, false)
+	before = append([]protocol.PiChatMessage(nil), session.Messages...)
+	session.Messages[1].Text += " more"
+	session.Busy = false
+	runtime.publishChatLocked(session, before, true)
+	end, epoch := session.ChatEventID, session.Epoch
 	runtime.mu.Unlock()
-
-	events := make(chan protocol.Envelope, 16)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if err := runtime.SubscribeEvents(ctx, protocol.Envelope{
-		Method: http.MethodGet, Path: "/event", SubscriptionID: "sub-large", Target: protocol.RouteTargetPi,
-	}, func(event protocol.Envelope) error {
-		events <- event
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	if end != 15 {
+		t.Fatalf("expected 15 frames, got %d", end)
 	}
-	assertNextChat := func(wantType, wantStatus string, wantSeq uint64, wantCount int) {
-		t.Helper()
-		deadline := time.After(5 * time.Second)
-		for {
-			select {
-			case envelope := <-events:
-				if envelope.Event != "pi" {
-					continue
-				}
-				if len(envelope.Body) > protocol.MaxPiEventBytes {
-					t.Fatalf("chat frame has %d bytes", len(envelope.Body))
-				}
-				var event protocol.PiChatEvent
-				if err := json.Unmarshal(envelope.Body, &event); err != nil {
-					t.Fatal(err)
-				}
-				if err := event.Validate(); err != nil {
-					t.Fatal(err)
-				}
-				if event.Type != wantType || event.Status != wantStatus || event.Sequence != wantSeq ||
-					event.SessionID != initial.ID || event.Cwd != initial.Cwd || event.Epoch != initial.Epoch ||
-					event.Messages == nil || len(event.Messages) != wantCount {
-					t.Fatalf("event = type %q status %q seq %d session %q messages %d", event.Type, event.Status, event.Sequence, event.SessionID, len(event.Messages))
-				}
-				return
-			case <-deadline:
-				t.Fatal("chat event not received")
+	seen := map[uint64]int{}
+	deadline := time.After(5 * time.Second)
+	for seen[end] < 2 {
+		select {
+		case envelope := <-events:
+			if envelope.Event != "pi" {
+				continue
 			}
+			var event protocol.PiChatEvent
+			if err := json.Unmarshal(envelope.Body, &event); err != nil || event.Validate() != nil || len(envelope.Body) > protocol.MaxPiEventBytes {
+				t.Fatalf("invalid frame: %v size %d", err, len(envelope.Body))
+			}
+			if event.Type != "chat.patch" || event.PrevEventID != event.EventID-1 || (event.Status == "idle") != (event.EventID == end) {
+				t.Fatalf("frame %d: %s %s", event.EventID, event.Type, event.Status)
+			}
+			for _, msg := range event.Messages {
+				if msg.ID != "reply" {
+					t.Fatal("retransmitted unchanged message")
+				}
+			}
+			if event.EventID == end-1 && (!event.AppendText || event.Messages[0].Text != " more") {
+				t.Fatal("expected a text suffix before completion")
+			}
+			seen[event.EventID]++
+		case <-deadline:
+			t.Fatalf("did not receive final frame on both streams: %v", seen)
 		}
 	}
-	assertNextChat("chat.resync", "busy", 2, 0)
-
-	small := initial
-	small.Sequence++
-	small.Messages = small.Messages[:1]
-	runtime.emitChat(&small)
-	assertNextChat("chat.replaced", "busy", 3, 1)
-
+	for id := uint64(1); id <= end; id++ {
+		if seen[id] != 2 {
+			t.Fatalf("frame %d seen %d times", id, seen[id])
+		}
+	}
 	runtime.mu.Lock()
-	session.Busy = false
-	session.Sequence = 4
-	complete := *session
-	runtime.mu.Unlock()
-	runtime.emitChat(&complete)
-	assertNextChat("chat.resync", "idle", 4, 0)
-
-	response, err := runtime.chatHistory(ctx, "history", protocol.PiAgentCommand{NativeID: initial.ID, Cwd: initial.Cwd})
-	if err != nil || !response.OK {
-		t.Fatalf("history failed: status=%d err=%v", response.Status, err)
+	defer runtime.mu.Unlock()
+	page := runtime.chatReplayLocked("sess-large", root, protocol.ChatReplayCursor{Epoch: epoch, EventID: 6})
+	if !page.Available || page.More || len(page.Events) != int(end-6) || page.Events[0].EventID != 7 || page.Events[len(page.Events)-1].Status != "idle" {
+		t.Fatalf("bad replay: available %v, more %v, frames %d", page.Available, page.More, len(page.Events))
 	}
-	var history protocol.PiChatHistoryResult
-	if err := json.Unmarshal(response.Body, &history); err != nil {
-		t.Fatal(err)
-	}
-	if history.Status != "idle" || history.Cursor.Sequence != 4 || len(history.Messages) != len(initial.Messages) || len(response.Body) <= protocol.MaxPiEventBytes {
-		t.Fatalf("history lost content: status=%q seq=%d messages=%d bytes=%d", history.Status, history.Cursor.Sequence, len(history.Messages), len(response.Body))
+	runtime.chatJournal = nil
+	if runtime.chatReplayLocked("sess-large", root, protocol.ChatReplayCursor{Epoch: epoch, EventID: 6}).Available {
+		t.Fatal("evicted range must not be reported available")
 	}
 }
 

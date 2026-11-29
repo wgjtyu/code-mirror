@@ -460,11 +460,15 @@ func (rt *BackendRouter) EventHandler() EventHandler {
 		close(results)
 		var firstErr error
 		for err := range results {
-			if err != nil && firstErr == nil {
+			// 一个后端不可用时不要关闭另一个后端已就绪的中继订阅。
+			if err == nil {
+				return nil
+			}
+			if firstErr == nil {
 				firstErr = err
 			}
 		}
-		if pi == nil && agy == nil {
+		if firstErr == nil {
 			return fmt.Errorf("unsupported event target")
 		}
 		return firstErr

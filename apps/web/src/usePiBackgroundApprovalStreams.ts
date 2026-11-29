@@ -1,3 +1,4 @@
+import { createAgyChatReplay } from "./agyChatReplay";
 import { useEffect, useRef } from "react";
 import { isValidPiSessionId, listPiApprovals, logFrontend, type PiApprovalEvent } from "./api";
 import { subscribePiSessionEvents } from "./piEventStream";
@@ -9,7 +10,7 @@ import { acceptedPiPromptSubmission, isPiCompletionAfterFloor, isPiPromptSubmiss
 import { type PendingPiApproval, useWebStore } from "./store";
 import { interactionCompositeKeyForItem } from "./interactionIdentity";
 import { accountInteractionCovers } from "./accountInteractionCoverage";
-import { capturePiChatRequest, commitPiChatHistoryResult, commitPiChatSnapshot, fetchPiChatHistoryDelta, getPiChatCursor, getPiChatLastEventId, hasPiChatMessage, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
+import { capturePiChatRequest, commitAgyChatPatch, getAgyChatCheckpoint, commitPiChatHistoryResult, commitPiChatSnapshot, fetchPiChatHistoryDelta, getPiChatCursor, getPiChatLastEventId, hasPiChatMessage, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
 
 type UsePiBackgroundApprovalStreamsOptions = {
   auth: string;
@@ -84,6 +85,7 @@ export function usePiBackgroundApprovalStreams({
         snapshotGeneration++;
         if (retryTimer !== undefined) clearTimeout(retryTimer);
         controller.abort();
+        replay.close();
         stream?.();
         const store = useWebStore.getState();
         setRuntimeStatus(deviceId, sessionId, "idle");
@@ -116,6 +118,20 @@ export function usePiBackgroundApprovalStreams({
           // The realtime stream retries; approval details stay memory-only.
         }
       };
+      const replay = createAgyChatReplay({
+          userId: trustedUserId, deviceId, sessionId, current: isSessionCurrent,
+          apply: (frame) => {
+              if (!commitAgyChatPatch(trustedUserId, deviceId, sessionId, frame)) return false;
+              chatCursor = frame;
+              setRuntimeStatus(deviceId, sessionId, frame.status);
+              const prompt = acceptedPiPromptSubmission(trustedUserId, deviceId, sessionId);
+              if (prompt) settlePiPromptSubmission(trustedUserId, deviceId, sessionId, prompt, frame);
+              if (frame.status === "idle" && !isPiPromptSubmissionInFlight(trustedUserId, deviceId, sessionId)
+                  && isPiCompletionAfterFloor(trustedUserId, deviceId, sessionId, frame)) retire();
+              return true;
+          },
+          loadHistory: () => { if (!chatInFlight) void refreshCompletion(); },
+      });
       const refreshCompletion = async (force = false) => {
         if (!isSessionCurrent()) return;
         if (force && retryTimer !== undefined) {
@@ -186,6 +202,7 @@ export function usePiBackgroundApprovalStreams({
           chatQueued = true;
         } finally {
           chatInFlight = false;
+          replay.afterHistory();
           if (chatQueued && isSessionCurrent() && retryTimer === undefined) {
               retryTimer = setTimeout(() => {
                   retryTimer = undefined;
@@ -206,6 +223,7 @@ export function usePiBackgroundApprovalStreams({
       };
       cleanups.push(() => {
           controller.abort();
+          replay.close();
           if (retryTimer !== undefined) clearTimeout(retryTimer);
           invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
       });
@@ -217,7 +235,7 @@ export function usePiBackgroundApprovalStreams({
         chatRequired = undefined;
         invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
         void refreshSnapshot(snapshotGeneration);
-        void refreshCompletion(true);
+        if (!replay.resume()) void refreshCompletion(true);
       };
       const handleApprovalEvent = (data: string) => {
         if (!isSessionCurrent() || accountInteractionCovers("pi", deviceId)) return;
@@ -238,6 +256,10 @@ export function usePiBackgroundApprovalStreams({
         const replacement = parsePiChatReplacement(data);
         if (!replacement || replacement.sessionId !== sessionId) {
             void refreshCompletion();
+            return;
+        }
+        if (replacement.type === "chat.patch") {
+            replay.offer(replacement);
             return;
         }
         const knownCursor = getPiChatCursor(trustedUserId, deviceId, sessionId) || chatCursor;
@@ -307,7 +329,7 @@ export function usePiBackgroundApprovalStreams({
         chatGeneration++;
         invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
         void refreshSnapshot(snapshotGeneration);
-        void refreshCompletion(true);
+        if (!getAgyChatCheckpoint(trustedUserId, deviceId, sessionId)) void refreshCompletion(true);
       };
       // 事件来源由 piEventStream 选择：直连可用时走 STUN 隧道，否则回退中继 SSE。
       stream = subscribePiSessionEvents(deviceId, sessionId, {

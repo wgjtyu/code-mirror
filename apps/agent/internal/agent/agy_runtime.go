@@ -123,6 +123,7 @@ type agySession struct {
 	ContextSize int64
 	Epoch       string
 	Sequence    uint64
+	ChatEventID uint64
 	AssistantID string
 	LastEmit    time.Time
 }
@@ -150,24 +151,26 @@ type AgyRuntime struct {
 	workspace   []string
 	workspaceOK bool
 
-	mu          sync.Mutex
-	state       AgyState
-	lastErr     error
-	client      agyClient
-	version     string
-	tier        string
-	sessions    map[string]*agySession
-	deleted     map[string]bool
-	approvals   map[string]*agyPendingApproval
-	loadLocks   map[string]*sync.Mutex
-	cancelTurns map[string]context.CancelFunc
-	subscribers map[string]*agySubscriber
-	nextSub     uint64
-	nextMsg     uint64
-	indexEpoch  string
-	indexSeq    uint64
-	doneCh      chan struct{}
-	stopped     bool
+	mu               sync.Mutex
+	state            AgyState
+	lastErr          error
+	client           agyClient
+	version          string
+	tier             string
+	sessions         map[string]*agySession
+	deleted          map[string]bool
+	approvals        map[string]*agyPendingApproval
+	loadLocks        map[string]*sync.Mutex
+	cancelTurns      map[string]context.CancelFunc
+	subscribers      map[string]*agySubscriber
+	nextSub          uint64
+	nextMsg          uint64
+	chatJournal      []agyChatJournalEntry
+	chatJournalBytes int
+	indexEpoch       string
+	indexSeq         uint64
+	doneCh           chan struct{}
+	stopped          bool
 }
 
 // NewAgyRuntime builds the Antigravity runtime. Binary discovery is deferred to
@@ -368,6 +371,8 @@ func (r *AgyRuntime) Stop() {
 		delete(r.approvals, approvalID)
 	}
 	r.sessions = map[string]*agySession{}
+	r.chatJournal = nil
+	r.chatJournalBytes = 0
 	subscribers := make([]*agySubscriber, 0, len(r.subscribers))
 	for _, sub := range r.subscribers {
 		subscribers = append(subscribers, sub)
@@ -469,6 +474,8 @@ func (r *AgyRuntime) Handle(ctx context.Context, request protocol.Envelope) (pro
 		return r.deleteSession(ctx, request.ID, cmd)
 	case protocol.PiOpChatHistory:
 		return r.chatHistory(ctx, request.ID, cmd)
+	case protocol.PiOpChatReplay:
+		return r.chatReplay(request.ID, cmd)
 	case protocol.PiOpChatPrompt:
 		return r.chatPrompt(ctx, request.ID, cmd)
 	case protocol.PiOpChatCancel:
@@ -546,6 +553,9 @@ func (r *AgyRuntime) ensureSession(id, cwd string) (*agySession, error) {
 		session = r.newSessionLocked(id, cwd)
 	}
 	session.Loaded = true
+	if session.Cwd == "" {
+		session.Cwd = cwd
+	}
 	r.applySessionOptionsLocked(session, options)
 	r.mu.Unlock()
 	// 磁盘上的会话可能留着上一进程未结束的轮次；新进程加载后清一次，
@@ -707,17 +717,21 @@ func (r *AgyRuntime) chatHistory(ctx context.Context, id string, cmd protocol.Pi
 		return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusNotFound, OK: false, Error: "session not found"}, nil
 	}
 	r.mu.Lock()
-	messages := append([]protocol.PiChatMessage(nil), session.Messages...)
+	messages := append([]protocol.PiChatMessage{}, session.Messages...)
 	cursor := protocol.PiChatCursor{Epoch: session.Epoch, Sequence: session.Sequence}
 	status := "idle"
 	if session.Busy {
 		status = "busy"
 	}
 	usage := agyContextUsage(session)
+	eventID := session.ChatEventID
+	for i := range messages {
+		messages[i].Tools = append([]protocol.PiToolCall(nil), messages[i].Tools...)
+	}
 	r.mu.Unlock()
 	body, _ := json.Marshal(protocol.PiChatHistoryResult{
 		Messages: messages, Cursor: cursor, Status: status, ContextUsage: usage,
-		AnchorFound: false, Truncated: false,
+		AnchorFound: false, Truncated: false, EventID: eventID, PatchStream: true,
 	})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
@@ -735,18 +749,17 @@ func (r *AgyRuntime) chatPrompt(ctx context.Context, id string, cmd protocol.PiA
 		r.mu.Unlock()
 		return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusConflict, OK: false, Error: "session is busy"}, nil
 	}
+	before := append([]protocol.PiChatMessage(nil), session.Messages...)
 	session.Messages = append(session.Messages, protocol.PiChatMessage{
 		ID: r.nextMessageIDLocked(), Role: "user", Text: cmd.Prompt, CreatedAt: agyTimestamp(),
 	})
+	r.trimMessagesLocked(session)
 	session.Busy = true
 	session.AssistantID = ""
-	r.bumpLocked(session)
-	snapshot := *session
-	snapshot.Messages = append([]protocol.PiChatMessage(nil), session.Messages...)
 	turnCtx, cancel := context.WithTimeout(context.Background(), agyTurnTimeout)
 	r.cancelTurns[cmd.NativeID] = cancel
+	r.publishChatLocked(session, before, false)
 	r.mu.Unlock()
-	r.emitChat(&snapshot)
 	r.emitSessionIndex()
 
 	// ACP 的 session/prompt 会阻塞到整轮结束；这里立即返回并把结果留给事件流，
@@ -834,6 +847,7 @@ func (r *AgyRuntime) runTurn(client agyClient, sessionID, prompt string, turnCtx
 		r.mu.Unlock()
 		return
 	}
+	before := append([]protocol.PiChatMessage(nil), session.Messages...)
 	session.Busy = false
 	if result != nil && result.Usage != nil {
 		session.ContextUsed = result.Usage.TotalTokens
@@ -847,11 +861,8 @@ func (r *AgyRuntime) runTurn(client agyClient, sessionID, prompt string, turnCtx
 		}
 		session.Messages[index].Error = &protocol.PiChatMessageError{Reason: "error", Message: message}
 	}
-	r.bumpLocked(session)
-	snapshot := *session
-	snapshot.Messages = append([]protocol.PiChatMessage(nil), session.Messages...)
+	r.publishChatLocked(session, before, true)
 	r.mu.Unlock()
-	r.emitChat(&snapshot)
 	r.emitSessionIndex()
 	if err != nil && !errors.Is(err, context.Canceled) {
 		r.logger.Warn("agy turn failed", zap.String("session", sessionID), zap.Error(err))

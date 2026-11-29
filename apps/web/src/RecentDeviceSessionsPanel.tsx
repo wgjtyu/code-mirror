@@ -33,7 +33,8 @@ export type RecentDeviceSessionsEventState =
   | "offline"
   | "connecting"
   | "live"
-  | "reconnecting";
+  | "reconnecting"
+  | "syncing";
 
 type RecentDeviceSessionsPanelProps = {
   deviceId: string;

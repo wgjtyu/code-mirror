@@ -87,7 +87,7 @@ export function ChatPanel({
   contextUsage: ContextUsage | null;
   deviceId: string;
   disabled: boolean;
-  eventState: "offline" | "connecting" | "live" | "reconnecting";
+  eventState: "offline" | "connecting" | "live" | "reconnecting" | "syncing";
   handlePromptKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
   messageBlocks: (messages: MessageBundle[], streamingMessageId: string) => MessageBlockSegment[];
   /** Render context (device, project, workspace, session) of `messageBlocks`. */
@@ -442,8 +442,9 @@ function SessionStatusControl({ detail, disabled, loading, onStop, status, termi
   );
 }
 
-function eventStatusIcon(eventState: "offline" | "connecting" | "live" | "reconnecting") {
+function eventStatusIcon(eventState: "offline" | "connecting" | "live" | "reconnecting" | "syncing") {
   if (eventState === "live") return { color: "green", icon: <IconPlugConnected size={15} stroke={2} />, label: "Live" };
+  if (eventState === "syncing") return { color: "yellow", icon: <IconRefresh size={15} stroke={2} />, label: "Syncing messages" };
   if (eventState === "reconnecting") return { color: "yellow", icon: <IconRefresh size={15} stroke={2} />, label: "Reconnecting" };
   if (eventState === "connecting") return { color: "yellow", icon: <IconPlugConnected size={15} stroke={2} />, label: "Connecting" };
   return { color: "gray", icon: <IconPlugConnectedX size={15} stroke={2} />, label: "Offline" };

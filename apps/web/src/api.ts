@@ -1029,6 +1029,7 @@ export type PiCodingAgentOperation =
   | 'session.clone'
   | 'session.name.regenerate'
   | 'chat.history'
+  | 'chat.replay'
   | 'chat.prompt'
   | 'chat.cancel'
   | 'chat.compact'
@@ -1060,6 +1061,7 @@ export type PiChatHistory = {
   anchorFound?: boolean;
   truncated?: boolean;
   eventId?: number;
+  patchStream?: boolean;
 };
 export type PiApproval = {
   id: string;
@@ -1131,6 +1133,7 @@ export type PiCodingAgentRequest =
   | { operation: 'session.clone'; sessionId: string }
   | { operation: 'session.name.regenerate'; sessionId: string }
   | { operation: 'chat.history'; sessionId: string; afterMessageId?: string }
+  | { operation: 'chat.replay'; sessionId: string; replay: { epoch: string; eventId: number } }
   | { operation: 'chat.prompt'; sessionId: string; prompt: string; attachments?: PiPromptAttachment[] }
   | { operation: 'chat.cancel'; sessionId: string }
   | { operation: 'chat.compact'; sessionId: string }
@@ -1339,6 +1342,10 @@ export async function regeneratePiSessionName(
   return data.session;
 }
 
+export async function replayAgyChat(deviceId: string, sessionId: string, replay: { epoch: string; eventId: number }, options: RequestSignalOptions = {}) {
+    return await piCodingAgentSend<{ available: boolean; events: unknown[]; more: boolean }>(deviceId, { operation: 'chat.replay', sessionId, replay }, options);
+}
+
 export async function listPiChatHistory(deviceId: string, sessionId: string, options: RequestSignalOptions & { afterMessageId?: string } = {}): Promise<PiChatHistory> {
   const { afterMessageId, ...requestOptions } = options;
   return await piCodingAgentSend<PiChatHistory>(deviceId, { operation: 'chat.history', sessionId, ...(afterMessageId ? { afterMessageId } : {}) }, requestOptions);
@@ -1541,6 +1548,7 @@ export function isValidPiOperation(value: unknown): value is PiCodingAgentOperat
     value === 'session.clone' ||
     value === 'session.name.regenerate' ||
     value === 'chat.history' ||
+    value === 'chat.replay' ||
     value === 'chat.prompt' ||
     value === 'chat.cancel' ||
     value === 'chat.compact' ||

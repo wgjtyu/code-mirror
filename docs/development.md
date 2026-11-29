@@ -73,9 +73,10 @@ Shared routing:
 - pending approvals: Pi approval events, scoped to a device and session.
 
 The Agent validates every requested directory against `workspaceRoots`. Selected
-chats consume bounded content snapshots. Antigravity sends `chat.resync` instead
-of an oversized chat frame on both direct and relay streams. The Web client
-then reads `chat.history`. See [ADR-0168](ADR/0168.resync-oversized-antigravity-chat-events.md).
+chats consume bounded content snapshots. Antigravity sends ordered `chat.patch` frames on
+both direct and relay streams. The Web client resumes from its last applied frame
+through `chat.replay`. It reads history only if it has no usable baseline.
+See [ADR-0169](ADR/0169.stream-antigravity-chat-patches.md).
 Recent views use metadata-only account hints and authorized history revalidation.
 
 ## Web

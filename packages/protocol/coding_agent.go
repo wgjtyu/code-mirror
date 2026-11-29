@@ -23,6 +23,7 @@ const (
 	PiOpSessionClone          = "session.clone"
 	PiOpSessionNameRegenerate = "session.name.regenerate"
 	PiOpChatHistory           = "chat.history"
+	PiOpChatReplay            = "chat.replay"
 	PiOpChatPrompt            = "chat.prompt"
 	PiOpChatCancel            = "chat.cancel"
 	PiOpChatCompact           = "chat.compact"
@@ -639,6 +640,9 @@ type PiChatEvent struct {
 	EventID uint64 `json:"eventId"`
 	// PrevEventID 是同一会话上一条已发送事件的编号；首条事件为 0。
 	PrevEventID uint64 `json:"prevEventId"`
+	// patch 帧只覆盖提供的字段；流式正文与思考内容可以只追加后缀。
+	AppendText     bool `json:"appendText,omitempty"`
+	AppendThinking bool `json:"appendThinking,omitempty"`
 }
 
 // ValidPiChatMessageID reports whether id is a public Pi chat message id. The
@@ -649,7 +653,7 @@ func ValidPiChatMessageID(id string) bool {
 }
 
 func (e PiChatEvent) Validate() error {
-	if (e.Type != "chat.replaced" && e.Type != "chat.delta" && e.Type != "chat.resync") || e.SessionID == "" || len(e.SessionID) > MaxPiNativeIDBytes || e.Sequence == 0 || (e.Status != "busy" && e.Status != "idle") || len(e.Messages) > MaxPiHistoryMessages || len(e.Removals) > MaxPiHistoryMessages {
+	if (e.Type != "chat.replaced" && e.Type != "chat.delta" && e.Type != "chat.resync" && e.Type != "chat.patch") || e.SessionID == "" || len(e.SessionID) > MaxPiNativeIDBytes || e.Sequence == 0 || (e.Status != "busy" && e.Status != "idle") || len(e.Messages) > MaxPiHistoryMessages || len(e.Removals) > MaxPiHistoryMessages {
 		return fmt.Errorf("invalid pi chat event")
 	}
 	if e.Cwd != "" && (len(e.Cwd) > MaxPiApprovalIndexCWDBytes || !utf8.ValidString(e.Cwd) || strings.ContainsRune(e.Cwd, '\x00') || !isCleanWirePath(e.Cwd)) {
@@ -660,6 +664,17 @@ func (e PiChatEvent) Validate() error {
 	}
 	if e.Type == "chat.resync" && (len(e.Messages) != 0 || len(e.Removals) != 0) {
 		return fmt.Errorf("invalid pi chat resync event")
+	}
+	if e.Type == "chat.patch" {
+		if e.EventID == 0 || e.PrevEventID != e.EventID-1 || e.BaseMessageID != "" || e.Messages == nil || len(e.Messages) > 1 {
+			return fmt.Errorf("invalid chat patch")
+		}
+		if (e.AppendText || e.AppendThinking) && (len(e.Messages) != 1 || e.Messages[0].Role != "assistant" ||
+			(e.AppendText && e.Messages[0].Text == "") || (e.AppendThinking && e.Messages[0].Thinking == "")) {
+			return fmt.Errorf("invalid chat patch append")
+		}
+	} else if e.AppendText || e.AppendThinking {
+		return fmt.Errorf("append flags require chat patch")
 	}
 	if e.BaseMessageID != "" && !ValidPiChatMessageID(e.BaseMessageID) {
 		return fmt.Errorf("invalid pi chat base message id")
@@ -1509,7 +1524,23 @@ type PiChatHistoryResult struct {
 	// Truncated 表示返回结果丢弃了更早的消息，客户端必须替换本地窗口。
 	Truncated bool `json:"truncated"`
 	// EventID 是该会话最后一次已发送事件的编号，用于初始化漏检基线。
+	EventID     uint64 `json:"eventId"`
+	PatchStream bool   `json:"patchStream,omitempty"`
+}
+
+// 补发只返回小页有序事件，避免恢复时重传整个消息窗口。
+const MaxChatReplayBytes = 512 << 10
+const MaxChatReplayEvents = 64
+
+type ChatReplayCursor struct {
+	Epoch   string `json:"epoch"`
 	EventID uint64 `json:"eventId"`
+}
+
+type ChatReplayResult struct {
+	Available bool          `json:"available"`
+	Events    []PiChatEvent `json:"events"`
+	More      bool          `json:"more"`
 }
 
 type PiChatPromptResult struct {
@@ -1760,7 +1791,8 @@ type PiAgentCommand struct {
 	Offset int    `json:"offset,omitempty"`
 	Limit  int    `json:"limit,omitempty"`
 	// AfterMessageID 只用于 chat.history：只返回该消息之后的消息。
-	AfterMessageID string `json:"afterMessageId,omitempty"`
+	AfterMessageID string            `json:"afterMessageId,omitempty"`
+	Replay         *ChatReplayCursor `json:"replay,omitempty"`
 	// MessageID 只用于 session.fork：源会话中可 fork 的公开聊天消息 id。
 	MessageID string `json:"messageId,omitempty"`
 	// Attachments 只用于 chat.prompt：Web 附带的图片或文本文件。
@@ -1826,6 +1858,13 @@ func (c PiAgentCommand) Validate() error {
 		}
 		if !ValidPiChatMessageID(c.MessageID) {
 			return fmt.Errorf("invalid messageId")
+		}
+	case PiOpChatReplay:
+		if c.Backend != BackendAgy || c.Cwd == "" || c.NativeID == "" || c.Replay == nil {
+			return fmt.Errorf("invalid chat replay request")
+		}
+		if err := (PiChatCursor{Epoch: c.Replay.Epoch}).Validate(); err != nil {
+			return err
 		}
 	case PiOpChatHistory:
 		if c.Cwd == "" || c.NativeID == "" {
@@ -1903,6 +1942,9 @@ func (c PiAgentCommand) Validate() error {
 	}
 	if c.Operation != PiOpApprovalHistory && (c.Offset != 0 || c.Limit != 0) {
 		return fmt.Errorf("pagination fields not allowed")
+	}
+	if c.Operation != PiOpChatReplay && c.Replay != nil {
+		return fmt.Errorf("replay cursor not allowed")
 	}
 	if c.Operation != PiOpChatHistory && c.AfterMessageID != "" {
 		return fmt.Errorf("afterMessageId not allowed")

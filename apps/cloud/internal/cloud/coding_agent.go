@@ -145,6 +145,12 @@ type piSessionForkRequest struct {
 	MessageID string `json:"messageId"`
 }
 
+type piChatReplayRequest struct {
+	Operation string                    `json:"operation"`
+	SessionID string                    `json:"sessionId"`
+	Replay    protocol.ChatReplayCursor `json:"replay"`
+}
+
 // piChatHistoryRequest 只新增可选的增量锚点。旧客户端仍只发
 // operation 与 sessionId，可以继续严格解码。
 type piChatHistoryRequest struct {
@@ -590,6 +596,9 @@ var piOperationKeys = map[string]struct {
 		optional:  map[string]bool{},
 		noNull:    map[string]bool{},
 	},
+	protocol.PiOpChatReplay: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true, "replay": true},
+	},
 	protocol.PiOpChatHistory: {
 		mandatory: map[string]bool{"operation": true, "sessionId": true},
 		optional:  map[string]bool{"afterMessageId": true},
@@ -674,6 +683,8 @@ func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
 		dst = &piSessionActionRequest{}
 	case protocol.PiOpSessionFork:
 		dst = &piSessionForkRequest{}
+	case protocol.PiOpChatReplay:
+		dst = &piChatReplayRequest{}
 	case protocol.PiOpChatHistory:
 		dst = &piChatHistoryRequest{}
 	case protocol.PiOpApprovalHistory:
@@ -899,6 +910,7 @@ type piAuthContext struct {
 	thinkingLevel   string
 	approvalID      string
 	messageID       string
+	chatReplay      *protocol.ChatReplayCursor
 }
 
 func (s *Server) authorizeAndResolve(user User, deviceID string, operation string, body json.RawMessage) (piAuthContext, error) {
@@ -970,7 +982,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 		}
 		ctx.backend = backend
 		return ctx, nil
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionClone, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear, protocol.PiOpApprovalHistory, protocol.PiOpSessionFork:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionClone, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatReplay, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpChatCompact, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear, protocol.PiOpApprovalHistory, protocol.PiOpSessionFork:
 		var req piSessionActionRequest
 		if operation == protocol.PiOpChatPrompt {
 			var prompt piChatPromptRequest
@@ -1009,6 +1021,13 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 				return ctx, err
 			}
 			req.SessionID = history.SessionID
+		} else if operation == protocol.PiOpChatReplay {
+			var replay piChatReplayRequest
+			if err := decodeJSONStrict(&replay, body); err != nil {
+				return ctx, err
+			}
+			req.SessionID = replay.SessionID
+			ctx.chatReplay = &replay.Replay
 		} else if operation == protocol.PiOpChatHistory {
 			// chat.history 可携带增量锚点，必须用 piChatHistoryRequest 解码，
 			// 否则严格解码会把 afterMessageId 当作未知字段。
@@ -1129,6 +1148,13 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 		cmd.NativeID = authCtx.nativeID
 		cmd.MessageID = authCtx.messageID
 		return cmd, nil
+	case protocol.PiOpChatReplay:
+		var req piChatReplayRequest
+		if err := decodeJSONStrict(&req, body); err != nil {
+			return cmd, err
+		}
+		cmd.Cwd, cmd.NativeID, cmd.Replay = authCtx.projectPath, authCtx.nativeID, &req.Replay
+		return cmd, nil
 	case protocol.PiOpChatHistory:
 		cmd.Cwd = authCtx.projectPath
 		cmd.NativeID = authCtx.nativeID
@@ -1239,6 +1265,8 @@ func (s *Server) respondCodingAgent(w *codedAgentResponseWriter, operation strin
 		}
 		s.invalidatePiCatalogProject(deviceID, authCtx.projectPath)
 		return nil
+	case protocol.PiOpChatReplay:
+		return respondChatReplay(w, response.Body, authCtx)
 	case protocol.PiOpChatHistory:
 		return respondPiChatHistory(w, response.Body)
 	case protocol.PiOpChatPrompt:
@@ -1275,6 +1303,36 @@ func decodeSidecarResponse(dst any, body json.RawMessage) error {
 		return errors.New("duplicate JSON keys")
 	}
 	return decodeJSONStrict(dst, body)
+}
+
+// 补发不使用客户端给出的身份。返回前检查每帧仍属于已授权的会话并移除目录。
+func respondChatReplay(w http.ResponseWriter, body json.RawMessage, auth piAuthContext) error {
+	var result protocol.ChatReplayResult
+	if len(body) > protocol.MaxChatReplayBytes+1024 || decodeSidecarResponse(&result, body) != nil ||
+		result.Events == nil || len(result.Events) > protocol.MaxChatReplayEvents ||
+		(!result.Available && (len(result.Events) != 0 || result.More)) || (result.More && len(result.Events) == 0) {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid chat replay response")
+		return nil
+	}
+	if auth.chatReplay == nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "missing chat replay cursor")
+		return nil
+	}
+	previous := auth.chatReplay.EventID
+	for i := range result.Events {
+		event := &result.Events[i]
+		encoded, err := json.Marshal(event)
+		if err != nil || len(encoded) > protocol.MaxPiEventBytes || event.Validate() != nil || event.Type != "chat.patch" ||
+			event.SessionID != auth.nativeID || event.Cwd != auth.projectPath || event.Epoch != auth.chatReplay.Epoch ||
+			event.PrevEventID != previous || (i > 0 && event.Sequence <= result.Events[i-1].Sequence) {
+			writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid chat replay event")
+			return nil
+		}
+		previous = event.EventID
+		event.Cwd = ""
+	}
+	writeJSON(w, http.StatusOK, result)
+	return nil
 }
 
 func respondPiChatHistory(w http.ResponseWriter, body json.RawMessage) error {

@@ -13,7 +13,7 @@ type UseRealtimeEventStreamOptions = {
   selectedDeviceIdRef: MutableRefObject<string>;
   selectedSessionIdRef: MutableRefObject<string>;
   activeDirectoryRef: MutableRefObject<string>;
-  setEventState: (state: "offline" | "connecting" | "live" | "reconnecting") => void;
+  setEventState: (state: "offline" | "connecting" | "live" | "reconnecting" | "syncing") => void;
   setSessionStatus: (status: SessionStatusType) => void;
   scrollMessagesToEndIfNearBottom: () => void;
   notifyTaskCompleted: (sessionId: string) => void;
