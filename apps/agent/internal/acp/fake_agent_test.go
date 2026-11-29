@@ -12,6 +12,7 @@ import (
 // fakeAgentEnv switches the test binary into fake-ACP-server mode. Using the
 // test binary itself avoids shipping a separate fixture executable.
 const fakeAgentEnv = "CM_ACP_FAKE_AGENT"
+const fakeAgentStringPermissionIDEnv = "CM_ACP_FAKE_AGENT_STRING_PERMISSION_ID"
 
 // runFakeAgent serves a minimal but protocol-shaped ACP agent on stdio.
 func runFakeAgent() {
@@ -129,7 +130,12 @@ func runFakeAgent() {
 				},
 			}})
 			nextID++
-			permissionID := nextID
+			var id any = nextID
+			if os.Getenv(fakeAgentStringPermissionIDEnv) == "1" {
+				id = fmt.Sprintf("permission-%d", nextID)
+			}
+			encodedID, _ := json.Marshal(id)
+			permissionID := json.RawMessage(encodedID)
 			send(map[string]any{"jsonrpc": "2.0", "id": permissionID, "method": "session/request_permission", "params": map[string]any{
 				"sessionId": params.SessionID,
 				"toolCall":  map[string]any{"toolCallId": "call-1", "title": "Write probe.txt", "kind": "edit", "status": "pending"},
@@ -138,8 +144,7 @@ func runFakeAgent() {
 					{"optionId": "deny", "name": "Deny", "kind": "reject_once"},
 				},
 			}})
-			// The fake keeps reading so the permission response is consumed; the
-			// outer loop handles it before the next line arrives.
+			// 只有回复保留了原请求 ID 和类型，模拟审批才会结束。
 			for permissionOutcome == "" {
 				line, err := reader.ReadString('\n')
 				if err != nil {
@@ -155,7 +160,7 @@ func runFakeAgent() {
 						cancelled.Store(true)
 						break
 					}
-					if reply.ID != nil {
+					if reply.Method == "" && string(reply.ID) == string(permissionID) {
 						permissionOutcome = string(reply.Result)
 					}
 				}

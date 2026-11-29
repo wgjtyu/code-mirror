@@ -389,8 +389,11 @@ func (c *Client) dispatch(message inboundMessage) {
 }
 
 func (c *Client) handleRequest(message inboundMessage) {
-	var id int64
-	if err := json.Unmarshal(message.ID, &id); err != nil {
+	// 入站 ID 已通过 JSON 解码。保留数字或字符串，回复时不得改变其类型。
+	id := message.ID
+	switch id[0] {
+	case '"', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+	default:
 		return
 	}
 	c.handler.RLock()
@@ -412,7 +415,7 @@ func (c *Client) handleRequest(message inboundMessage) {
 	c.writeResponse(id, result, nil)
 }
 
-func (c *Client) writeResponse(id int64, result any, rpcErr *RPCError) {
+func (c *Client) writeResponse(id json.RawMessage, result any, rpcErr *RPCError) {
 	message := map[string]any{"jsonrpc": "2.0", "id": id}
 	if rpcErr != nil {
 		message["error"] = rpcErr

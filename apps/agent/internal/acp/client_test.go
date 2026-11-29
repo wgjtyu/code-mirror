@@ -99,6 +99,18 @@ func TestSessionLifecycle(t *testing.T) {
 }
 
 func TestPromptStreamsAndRequestsPermission(t *testing.T) {
+	t.Run("numeric ID", func(t *testing.T) {
+		t.Setenv(fakeAgentStringPermissionIDEnv, "0")
+		assertPromptStreamsAndRequestsPermission(t)
+	})
+	t.Run("string ID", func(t *testing.T) {
+		t.Setenv(fakeAgentStringPermissionIDEnv, "1")
+		assertPromptStreamsAndRequestsPermission(t)
+	})
+}
+
+func assertPromptStreamsAndRequestsPermission(t *testing.T) {
+	t.Helper()
 	var mu sync.Mutex
 	var updates []string
 	var permission *PermissionRequest
