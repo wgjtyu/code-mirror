@@ -459,8 +459,13 @@ export function usePiRealtimeEventStream({
           return;
         }
         trace("resync_repair", eventInfo);
+        const knownEpoch = snapshotRequired?.epoch ?? cursor?.epoch
+            ?? getPiChatCursor(trustedUserId, trustedDeviceId, trustedSessionId)?.epoch;
+        // 同一运行代的连续刷新信号只提高目标版本，不作废在途读取。
+        if (!snapshotInFlight || knownEpoch !== replacement.epoch) {
+            invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
+        }
         snapshotRequired = replacement;
-        invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
         setRuntimeStatus(replacement.status);
         const promptSubmission = acceptedPiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId);
         if (replacement.status === "busy" && promptSubmission) {

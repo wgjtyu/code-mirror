@@ -1,8 +1,8 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { commitPiChatSnapshot, getPiChatCursor } from "./piChatCache";
+import { capturePiChatRequest, commitPiChatHistoryResult, commitPiChatSnapshot, getPiChatCursor } from "./piChatCache";
 import { useWebStore } from "./store";
-import type { PiChatMessage } from "./api";
+import type { PiChatHistory, PiChatMessage } from "./api";
 
 type StreamHandlers = {
   onOpen: () => void;
@@ -78,4 +78,54 @@ describe("live thinking updates", () => {
     await waitFor(() => expect(useWebStore.getState().messages.at(-1)?.parts[0].text).toBe("first thought and more"));
     view.unmount();
   });
+});
+
+it("keeps history progress during resyncs and reads the final version before notifying", async () => {
+    const initial = { epoch, sequence: 1, status: "busy" as const };
+    commitPiChatSnapshot(user, device, session, { ...initial, messages: [] }, { select: true });
+    const notifyTaskCompleted = vi.fn();
+    const pending: Array<(history: PiChatHistory) => void> = [];
+    const refreshSnapshot = vi.fn(async () => {
+        const request = capturePiChatRequest(user, device, session);
+        const history = await new Promise<PiChatHistory>((resolve) => pending.push(resolve));
+        commitPiChatHistoryResult(user, device, session, { request, history, append: false }, { select: true });
+        return getPiChatCursor(user, device, session);
+    });
+    const resync = (sequence: number, status: "busy" | "idle") => stream.handlers!.onChat(JSON.stringify({ body: {
+        type: "chat.resync", sessionId: session, epoch, sequence, status, messages: [],
+    } }));
+    vi.useFakeTimers();
+    const view = renderHook(() => usePiRealtimeEventStream({
+        auth: "authenticated",
+        selectedDeviceId: device,
+        selectedSessionId: session,
+        selectedDeviceIdRef: { current: device },
+        selectedSessionIdRef: { current: session },
+        activeProjectPathRef: { current: "/work/proj" },
+        setEventState: vi.fn(),
+        setSessionStatus: vi.fn(),
+        refreshSnapshot,
+        scrollMessagesToEndIfNearBottom: vi.fn(),
+        notifyTaskCompleted,
+    }));
+    try {
+        await act(async () => {
+            resync(2, "busy");
+            resync(3, "busy");
+            resync(4, "idle");
+        });
+        expect(refreshSnapshot).toHaveBeenCalledTimes(1);
+        await act(async () => pending[0]({ cursor: { epoch, sequence: 3 }, status: "busy", messages: [thinking("partial reply")] }));
+        expect(useWebStore.getState().messages.at(-1)?.parts[0].text).toBe("partial reply");
+        expect(notifyTaskCompleted).not.toHaveBeenCalled();
+
+        await act(() => vi.advanceTimersByTimeAsync(250));
+        expect(refreshSnapshot).toHaveBeenCalledTimes(2);
+        await act(async () => pending[1]({ cursor: { epoch, sequence: 4 }, status: "idle", messages: [thinking("final reply")] }));
+        expect(useWebStore.getState().messages.at(-1)?.parts[0].text).toBe("final reply");
+        expect(notifyTaskCompleted).toHaveBeenCalledExactlyOnceWith(session);
+    } finally {
+        view.unmount();
+        vi.useRealTimers();
+    }
 });

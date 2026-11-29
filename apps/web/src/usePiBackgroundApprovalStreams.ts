@@ -262,7 +262,10 @@ export function usePiBackgroundApprovalStreams({
         }
         if (replacement.type === "chat.resync" || changedEpoch) {
             if (chatRequired?.epoch === replacement.epoch && replacement.sequence <= chatRequired.sequence) return;
-            invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
+            // 同一运行代的在途历史仍可更新正文，完成仍须等到最新版本。
+            if (!chatInFlight || (chatRequired?.epoch ?? knownCursor?.epoch) !== replacement.epoch) {
+                invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
+            }
             const promptSubmission = acceptedPiPromptSubmission(trustedUserId, deviceId, sessionId);
             if (!changedEpoch && replacement.status === "busy" && promptSubmission) settlePiPromptSubmission(trustedUserId, deviceId, sessionId, promptSubmission, replacement);
             chatRequired = replacement;

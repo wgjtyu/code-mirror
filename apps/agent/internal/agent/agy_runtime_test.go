@@ -554,6 +554,93 @@ func TestAgyRuntimeSubscribeEmitsIndex(t *testing.T) {
 	}
 }
 
+func TestAgyRuntimeResyncsOversizedChatEvents(t *testing.T) {
+	root := t.TempDir()
+	runtime := newTestAgyRuntime(t, &stubAgyClient{}, root)
+	runtime.mu.Lock()
+	session := runtime.newSessionLocked("sess-large", root)
+	session.Loaded = true
+	session.Busy = true
+	session.Sequence = 2
+	for i := range 10 {
+		session.Messages = append(session.Messages, protocol.PiChatMessage{
+			ID: "msg_" + string(rune('a'+i)), Role: "assistant",
+			Text: strings.Repeat("大", (30<<10)/3), CreatedAt: agyTimestamp(),
+		})
+	}
+	initial := *session
+	runtime.mu.Unlock()
+
+	events := make(chan protocol.Envelope, 16)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := runtime.SubscribeEvents(ctx, protocol.Envelope{
+		Method: http.MethodGet, Path: "/event", SubscriptionID: "sub-large", Target: protocol.RouteTargetPi,
+	}, func(event protocol.Envelope) error {
+		events <- event
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertNextChat := func(wantType, wantStatus string, wantSeq uint64, wantCount int) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case envelope := <-events:
+				if envelope.Event != "pi" {
+					continue
+				}
+				if len(envelope.Body) > protocol.MaxPiEventBytes {
+					t.Fatalf("chat frame has %d bytes", len(envelope.Body))
+				}
+				var event protocol.PiChatEvent
+				if err := json.Unmarshal(envelope.Body, &event); err != nil {
+					t.Fatal(err)
+				}
+				if err := event.Validate(); err != nil {
+					t.Fatal(err)
+				}
+				if event.Type != wantType || event.Status != wantStatus || event.Sequence != wantSeq ||
+					event.SessionID != initial.ID || event.Cwd != initial.Cwd || event.Epoch != initial.Epoch ||
+					event.Messages == nil || len(event.Messages) != wantCount {
+					t.Fatalf("event = type %q status %q seq %d session %q messages %d", event.Type, event.Status, event.Sequence, event.SessionID, len(event.Messages))
+				}
+				return
+			case <-deadline:
+				t.Fatal("chat event not received")
+			}
+		}
+	}
+	assertNextChat("chat.resync", "busy", 2, 0)
+
+	small := initial
+	small.Sequence++
+	small.Messages = small.Messages[:1]
+	runtime.emitChat(&small)
+	assertNextChat("chat.replaced", "busy", 3, 1)
+
+	runtime.mu.Lock()
+	session.Busy = false
+	session.Sequence = 4
+	complete := *session
+	runtime.mu.Unlock()
+	runtime.emitChat(&complete)
+	assertNextChat("chat.resync", "idle", 4, 0)
+
+	response, err := runtime.chatHistory(ctx, "history", protocol.PiAgentCommand{NativeID: initial.ID, Cwd: initial.Cwd})
+	if err != nil || !response.OK {
+		t.Fatalf("history failed: status=%d err=%v", response.Status, err)
+	}
+	var history protocol.PiChatHistoryResult
+	if err := json.Unmarshal(response.Body, &history); err != nil {
+		t.Fatal(err)
+	}
+	if history.Status != "idle" || history.Cursor.Sequence != 4 || len(history.Messages) != len(initial.Messages) || len(response.Body) <= protocol.MaxPiEventBytes {
+		t.Fatalf("history lost content: status=%q seq=%d messages=%d bytes=%d", history.Status, history.Cursor.Sequence, len(history.Messages), len(response.Body))
+	}
+}
+
 func TestAgyRuntimeStatus(t *testing.T) {
 	stub := &stubAgyClient{nextID: "sess-1"}
 	runtime := newTestAgyRuntime(t, stub, t.TempDir())

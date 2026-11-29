@@ -241,6 +241,18 @@ func (r *AgyRuntime) emitChat(session *agySession) {
 	if session == nil || len(session.Messages) == 0 {
 		return
 	}
+	envelope, status, err := agyChatEnvelope(session)
+	if err != nil {
+		r.logger.Debug("agy chat event rejected", zap.Error(err))
+		return
+	}
+	r.broadcast(envelope)
+	if r.piNotify != nil {
+		r.piNotify.ObserveChatStatus(session.Cwd, session.ID, status, session.Epoch, session.Sequence)
+	}
+}
+
+func agyChatEnvelope(session *agySession) (protocol.Envelope, string, error) {
 	status := "idle"
 	if session.Busy {
 		status = "busy"
@@ -251,17 +263,22 @@ func (r *AgyRuntime) emitChat(session *agySession) {
 		Messages: session.Messages, ContextUsage: agyContextUsage(session),
 	}
 	if err := event.Validate(); err != nil {
-		r.logger.Debug("agy chat event rejected", zap.Error(err))
-		return
+		return protocol.Envelope{}, "", err
 	}
 	body, err := json.Marshal(event)
 	if err != nil {
-		return
+		return protocol.Envelope{}, "", err
 	}
-	r.broadcast(protocol.Envelope{Event: "pi", ProjectPath: session.Cwd, Body: body})
-	if r.piNotify != nil {
-		r.piNotify.ObserveChatStatus(session.Cwd, session.ID, status, session.Epoch, session.Sequence)
+	if len(body) > protocol.MaxPiEventBytes {
+		// 大消息窗口走历史接口，避免直连和中继处理超限的正文帧。
+		event.Type = "chat.resync"
+		event.Messages = []protocol.PiChatMessage{}
+		body, err = json.Marshal(event)
+		if err != nil {
+			return protocol.Envelope{}, "", err
+		}
 	}
+	return protocol.Envelope{Event: "pi", ProjectPath: session.Cwd, Body: body}, status, nil
 }
 
 func (r *AgyRuntime) broadcast(envelope protocol.Envelope) {
@@ -353,19 +370,8 @@ func (r *AgyRuntime) SubscribeEvents(ctx context.Context, request protocol.Envel
 			if len(session.Messages) == 0 {
 				continue
 			}
-			snapshot := *session
-			snapshot.Messages = append([]protocol.PiChatMessage(nil), session.Messages...)
-			status := "idle"
-			if session.Busy {
-				status = "busy"
-			}
-			event := protocol.PiChatEvent{
-				Type: "chat.replaced", SessionID: session.ID, Cwd: session.Cwd,
-				Epoch: session.Epoch, Sequence: session.Sequence, Status: status,
-				Messages: snapshot.Messages, ContextUsage: agyContextUsage(session),
-			}
-			if body, err := json.Marshal(event); err == nil && event.Validate() == nil {
-				snapshots = append(snapshots, protocol.Envelope{Event: "pi", ProjectPath: session.Cwd, Body: body})
+			if envelope, _, err := agyChatEnvelope(session); err == nil {
+				snapshots = append(snapshots, envelope)
 			}
 		}
 		r.mu.Unlock()
