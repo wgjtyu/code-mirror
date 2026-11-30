@@ -33,6 +33,9 @@ The Web loads the active project session list and archive count from the Cloud
 project catalog. It loads archived pages when the user expands the archive. See
 [ADR-0174](docs/ADR/0174.use-cloud-project-session-catalog.md).
 
+Session status snapshots update one coding backend at a time. See
+[ADR-0175](docs/ADR/0175.scope-runtime-status-by-backend.md).
+
 ## Workspace
 
 - `apps/cloud`: Go Cloud server for auth, devices, WebSocket tunnels, and API routing.

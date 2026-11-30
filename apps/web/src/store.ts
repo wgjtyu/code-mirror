@@ -242,6 +242,7 @@ type WebState = {
     projectPath: string,
     sessionId: string,
     status: "busy" | "idle",
+    fromAccountStream?: boolean,
   ) => void;
   clearDeviceRuntimeStatus: (deviceId: string, preservePi?: boolean) => void;
   setSelectedSessionId: (value: string) => void;
@@ -678,11 +679,11 @@ export const useWebStore = create<WebState>()(
           }
           return { sessionRuntimeStatusByProjectKey };
         }),
-      setPiSessionRuntimeStatus: (deviceId, projectPath, sessionId, status) =>
+      setPiSessionRuntimeStatus: (deviceId, projectPath, sessionId, status, fromAccountStream = false) =>
         set((state) => {
           if (!deviceId || !isPiProjectWorkspaceKey(projectPath) || !sessionId) return {};
           const projectKey = `${deviceId}:${projectPath}`;
-          const accountScoped = state.piAccountStatusDeviceIds.includes(deviceId);
+          const accountScoped = !fromAccountStream && state.piAccountStatusDeviceIds.includes(deviceId);
           const fallbackStatus = state.piFallbackRuntimeStatusByProjectKey[projectKey]?.[sessionId];
           const runtimeStatus = state.sessionRuntimeStatusByProjectKey[projectKey]?.[sessionId];
           // 流式事件通常重复报告同一个运行状态：值未变化时不产生新对象。

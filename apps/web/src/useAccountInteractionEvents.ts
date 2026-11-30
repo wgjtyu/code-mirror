@@ -6,6 +6,7 @@ import { logPiApprovalDiagnostic } from "./piApprovalDiagnostics";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { getSessionProjectInfo, sessionProjectIndexKey } from "./pending";
 import { type PendingPiApproval, useWebStore } from "./store";
+import type { SessionBackend } from "./sessionBackend";
 import type { SessionStatusType } from "./sessionStatus";
 import { getPiChatCursor, prunePiChatScopes } from "./piChatCache";
 import { publishPiSessionActivity } from "./piSessionActivity";
@@ -67,7 +68,7 @@ export function useAccountInteractionEvents({
         const refreshControllers = new Map<string, AbortController>();
         const refVersions = new Map<string, number>();
         const piIndexVersions = new Map<string, number>();
-        const piStatusVersions = new Map<string, { epoch: string; sequence: number }>();
+        const piStatusSnapshots = new Map<string, Map<SessionBackend | "", PiSessionStatusSnapshot>>();
         const piContentVersions = new Map<string, { epoch: string; sequence: number }>();
         const piReadyDevices = new Set<string>();
         const piBaselineDevices = new Set<string>();
@@ -241,7 +242,7 @@ export function useAccountInteractionEvents({
             const nextScopes = parseScopes(frame);
             if (!nextScopes) return;
             invalidatePiRefreshes();
-            piStatusVersions.clear();
+            piStatusSnapshots.clear();
             piContentVersions.clear();
             clearPiAccountRuntimeStatuses();
             scopes = nextScopes;
@@ -347,9 +348,11 @@ export function useAccountInteractionEvents({
             const authorized = scopes.some((scope) => scope.backend === "pi" && scope.deviceId === snapshot.deviceId)
                 && snapshot.refs.every((ref) => scopes.some((scope) => scopeContains(scope, ref)));
             if (!authorized) return;
-            const previous = piStatusVersions.get(snapshot.deviceId);
+            const snapshots = piStatusSnapshots.get(snapshot.deviceId) ?? new Map<SessionBackend | "", PiSessionStatusSnapshot>();
+            const previous = snapshots.get(snapshot.sessionBackend);
             if (previous?.epoch === snapshot.epoch && previous.sequence >= snapshot.sequence) return;
-            piStatusVersions.set(snapshot.deviceId, { epoch: snapshot.epoch, sequence: snapshot.sequence });
+            snapshots.set(snapshot.sessionBackend, snapshot);
+            piStatusSnapshots.set(snapshot.deviceId, snapshots);
             // 状态索引与聊天事件走不同通道。若页面仍持有 busy 游标却先看到 idle，
             // 说明聊天事件可能丢失，主动拉取一次权威历史，避免只更新状态不更新正文。
             for (const ref of snapshot.refs) {
@@ -357,7 +360,12 @@ export function useAccountInteractionEvents({
                 const cursor = getPiChatCursor(trustedUserId, ref.deviceId, ref.sessionId);
                 if (cursor?.status === "busy") piSessionIdleRef.current?.(ref.deviceId, ref.sessionId);
             }
-            replacePiRuntimeStatusSnapshot(snapshot.deviceId, snapshot.refs, scopes);
+            // 旧 Cloud 没有后端标识，只能更新已有条目，不能按遗漏条目清除状态。
+            const currentKeys = new Set(snapshot.refs.map(sourceKey));
+            const removed = snapshot.sessionBackend
+                ? (previous?.refs ?? []).filter((ref) => !currentKeys.has(sourceKey(ref)))
+                : [];
+            replacePiRuntimeStatusSnapshot(snapshot.deviceId, snapshot.refs, removed);
             // Cloud already scopes the canonical index. Re-check local scopes so
             // a revoked frame cannot update a card that is being evicted.
             const metadataRefs = snapshot.refs
@@ -394,7 +402,10 @@ export function useAccountInteractionEvents({
             piContentVersions.delete(key);
             piContentVersions.set(key, { epoch, sequence: Number(sequence) });
             if (piContentVersions.size > 1000) piContentVersions.delete(piContentVersions.keys().next().value!);
-            useWebStore.getState().markObservedSessionActivity(target.deviceId, target.sessionId, Date.now());
+            const store = useWebStore.getState();
+            store.markObservedSessionActivity(target.deviceId, target.sessionId, Date.now());
+            store.setPiSessionRuntimeStatus(target.deviceId, target.projectPath, target.sessionId,
+                visiblePiStatus(trustedUserId, target.deviceId, target.sessionId, status), true);
             publishPiSessionActivity({
                 userId: trustedUserId, deviceId: target.deviceId, projectId: target.projectId,
                 sessionId: target.sessionId, epoch, sequence: Number(sequence), status,
@@ -418,7 +429,7 @@ export function useAccountInteractionEvents({
                 removeAccountInteractionCoverage(target.backend, target.deviceId);
                 if (target.backend === "pi") {
                     invalidatePiRefreshes(target.deviceId);
-                    piStatusVersions.delete(target.deviceId);
+                    piStatusSnapshots.delete(target.deviceId);
                     clearPiAccountRuntimeStatuses(target.deviceId);
                     publishPiSessionActivity({ userId: trustedUserId, deviceId: target.deviceId, reset: true });
                 }
@@ -430,8 +441,11 @@ export function useAccountInteractionEvents({
                 removeAccountInteractionCoverage(target.backend, target.deviceId);
                 if (target.backend === "pi") {
                     invalidatePiRefreshes(target.deviceId);
-                    piStatusVersions.delete(target.deviceId);
-                    clearPiAccountRuntimeStatuses(target.deviceId);
+                    // 个别会话尚未匹配到目录时，仍保留其他后端的已知状态。
+                    if (frame.reason !== "unknown_pi_session_status" && frame.reason !== "unknown_pi_session_activity") {
+                        piStatusSnapshots.delete(target.deviceId);
+                        clearPiAccountRuntimeStatuses(target.deviceId);
+                    }
                     publishPiSessionActivity({ userId: trustedUserId, deviceId: target.deviceId, reset: true });
                 }
             }
@@ -440,7 +454,7 @@ export function useAccountInteractionEvents({
             if (isCurrent()) publishPiSessionActivity({ userId: trustedUserId, deviceId: "", reset: true });
             clearAccountInteractionCoverage();
             invalidatePiRefreshes();
-            piStatusVersions.clear();
+            piStatusSnapshots.clear();
             clearPiAccountRuntimeStatuses();
         };
 
@@ -486,15 +500,20 @@ type PiSessionStatusSource = InteractionSource & {
     modifiedAt?: string;
 };
 
-function parsePiSessionStatusSnapshot(frame: Record<string, unknown>): {
+type PiSessionStatusSnapshot = {
     deviceId: string;
+    sessionBackend: SessionBackend | "";
     epoch: string;
     sequence: number;
     refs: PiSessionStatusSource[];
-} | null {
+};
+
+function parsePiSessionStatusSnapshot(frame: Record<string, unknown>): PiSessionStatusSnapshot | null {
     const deviceId = frameString(frame, "deviceId");
     const epoch = frameString(frame, "epoch");
     const sequence = frame.sequence;
+    const sessionBackend = frame.sessionBackend ?? "";
+    if (sessionBackend !== "" && sessionBackend !== "pi" && sessionBackend !== "agy" && sessionBackend !== "codex") return null;
     const values = Array.isArray(frame.refs) ? frame.refs : null;
     if (frame.backend !== "pi" || frame.type !== "session-status-index.replaced" || !deviceId
         || !/^[A-Za-z0-9_-]{16,128}$/.test(epoch) || !Number.isSafeInteger(sequence) || (sequence as number) <= 0
@@ -522,7 +541,7 @@ function parsePiSessionStatusSnapshot(frame: Record<string, unknown>): {
             ...(modifiedAt ? { modifiedAt } : {}),
         });
     }
-    return { deviceId, epoch, sequence: sequence as number, refs };
+    return { deviceId, sessionBackend, epoch, sequence: sequence as number, refs };
 }
 
 function optionalText(value: unknown): string | undefined {
@@ -536,41 +555,29 @@ function optionalTimestamp(value: unknown): string | undefined {
     return Number.isFinite(Date.parse(value)) ? value : undefined;
 }
 
-function replacePiRuntimeStatusSnapshot(deviceId: string, refs: PiSessionStatusSource[], scopes: InteractionSource[]) {
+function visiblePiStatus(userId: string, deviceId: string, sessionId: string, status: "busy" | "idle") {
+    // 提示提交期间，观察流可能先报告提交前的 idle。
+    return status === "idle" && isPiPromptSubmissionInFlight(userId, deviceId, sessionId) ? "busy" : status;
+}
+
+function replacePiRuntimeStatusSnapshot(deviceId: string, refs: PiSessionStatusSource[], removed: PiSessionStatusSource[]) {
     useWebStore.setState((store) => {
         const sessionRuntimeStatusByProjectKey = { ...store.sessionRuntimeStatusByProjectKey };
         const piFallbackRuntimeStatusByProjectKey = { ...store.piFallbackRuntimeStatusByProjectKey };
-        for (const [projectKey, statuses] of Object.entries(sessionRuntimeStatusByProjectKey)) {
-            const target = piRuntimeProjectTarget(projectKey);
-            if (!target || target.deviceId !== deviceId) continue;
-            const next = { ...statuses };
-            for (const sessionId of Object.keys(next)) {
-                if (scopes.some((scope) => scopeContains(scope, { ...target, sessionId }))) delete next[sessionId];
+        for (const statuses of [sessionRuntimeStatusByProjectKey, piFallbackRuntimeStatusByProjectKey]) {
+            for (const ref of removed) {
+                const projectKey = `${deviceId}:${ref.projectPath}`;
+                if (!statuses[projectKey]) continue;
+                const next = { ...statuses[projectKey] };
+                delete next[ref.sessionId];
+                if (Object.keys(next).length > 0) statuses[projectKey] = next;
+                else delete statuses[projectKey];
             }
-            if (Object.keys(next).length > 0) sessionRuntimeStatusByProjectKey[projectKey] = next;
-            else delete sessionRuntimeStatusByProjectKey[projectKey];
-        }
-        for (const [projectKey, statuses] of Object.entries(piFallbackRuntimeStatusByProjectKey)) {
-            const target = piRuntimeProjectTarget(projectKey);
-            if (!target || target.deviceId !== deviceId) continue;
-            const next = { ...statuses };
-            for (const sessionId of Object.keys(next)) {
-                if (scopes.some((scope) => scopeContains(scope, { ...target, sessionId }))) delete next[sessionId];
-            }
-            if (Object.keys(next).length > 0) piFallbackRuntimeStatusByProjectKey[projectKey] = next;
-            else delete piFallbackRuntimeStatusByProjectKey[projectKey];
         }
         const sessionProjectIndex = { ...store.sessionProjectIndex };
         for (const ref of refs) {
             const projectKey = `${deviceId}:${ref.projectPath}`;
-            // The first status index created for a prompt observer describes
-            // the state before that prompt was forwarded. Keep the optimistic
-            // busy state until prompt acceptance/reconciliation establishes a
-            // post-submission status.
-            const status = ref.status === "idle"
-                && isPiPromptSubmissionInFlight(store.currentUserId, deviceId, ref.sessionId)
-                ? "busy"
-                : ref.status;
+            const status = visiblePiStatus(store.currentUserId, deviceId, ref.sessionId, ref.status);
             sessionRuntimeStatusByProjectKey[projectKey] = {
                 ...(sessionRuntimeStatusByProjectKey[projectKey] || {}),
                 [ref.sessionId]: status,

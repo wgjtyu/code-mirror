@@ -101,12 +101,13 @@ type canonicalPiApprovalIndexRef struct {
 }
 
 type canonicalPiSessionStatusIndexReplacement struct {
-	Backend  string                             `json:"backend"`
-	DeviceID string                             `json:"deviceId"`
-	Type     string                             `json:"type"`
-	Epoch    string                             `json:"epoch"`
-	Sequence uint64                             `json:"sequence"`
-	Refs     []canonicalPiSessionStatusIndexRef `json:"refs"`
+	Backend        string                             `json:"backend"`
+	SessionBackend string                             `json:"sessionBackend"`
+	DeviceID       string                             `json:"deviceId"`
+	Type           string                             `json:"type"`
+	Epoch          string                             `json:"epoch"`
+	Sequence       uint64                             `json:"sequence"`
+	Refs           []canonicalPiSessionStatusIndexRef `json:"refs"`
 }
 
 type canonicalPiSessionStatusIndexRef struct {
@@ -770,6 +771,8 @@ func canonicalPiSessionStatusIndex(scope piInteractionScope, deviceID string, en
 	if !ok {
 		return result, false, false
 	}
+	// 保留账户事件的路由类型，同时标出这份快照实际覆盖的后端。
+	result.SessionBackend = protocol.NormalizeBackend(raw.Backend)
 	result.Type = raw.Type
 	result.Epoch = raw.Epoch
 	result.Sequence = raw.Sequence

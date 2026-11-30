@@ -718,3 +718,22 @@ func TestAccountPiSessionActivityDeduplicatesRepeatedSequence(t *testing.T) {
 		t.Fatalf("new epoch was dropped: %s", body)
 	}
 }
+
+func TestCanonicalSessionStatusIndexPreservesSourceBackend(t *testing.T) {
+	for _, backend := range []string{"", protocol.BackendPi, protocol.BackendAgy, protocol.BackendCodex} {
+		t.Run(protocol.NormalizeBackend(backend)+backend, func(t *testing.T) {
+			body, err := json.Marshal(protocol.PiSessionStatusIndexEvent{
+				Type: protocol.PiSessionStatusIndexEventReplaced, Backend: backend,
+				Epoch: "abcdefghijklmnop", Sequence: 1, Refs: []protocol.PiSessionStatusIndexRef{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			envelope := protocol.Envelope{Event: "pi-session-status-index", Body: body}
+			status, unknown, ok := canonicalPiSessionStatusIndex(piInteractionScope{}, "device-1", envelope)
+			if !ok || unknown || status.Backend != string(accountInteractionPi) || status.SessionBackend != protocol.NormalizeBackend(backend) {
+				t.Fatalf("canonical status = %#v unknown=%t ok=%t", status, unknown, ok)
+			}
+		})
+	}
+}
