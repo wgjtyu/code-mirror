@@ -46,11 +46,15 @@ export function usePiApprovalResponses({
     }
   }, [selectedDeviceId, selectedSessionId]);
 
-  async function respondToPiApproval(approval: PendingPiApproval, decision: PiApprovalDecision, note?: string) {
+  async function respondToPiApproval(approval: PendingPiApproval, decision: PiApprovalDecision, note?: string, answers?: Record<string, string[]>) {
     setApprovingPiApprovalAction({ id: approval.id, decision, interactionKey: interactionCompositeKeyForItem("pi-approval", approval) });
     setError("");
     try {
-      await respondPiApproval(approval.deviceId, approval.sessionId, approval.id, decision, note);
+      if (answers && Object.keys(answers).length > 0) {
+          await respondPiApproval(approval.deviceId, approval.sessionId, approval.id, decision, note, {}, answers);
+      } else {
+          await respondPiApproval(approval.deviceId, approval.sessionId, approval.id, decision, note);
+      }
       const state = useWebStore.getState();
       state.recordInboxPiApprovalResponse(approval, decision);
       state.removePendingPiApproval(approval.id, approval.deviceId, approval.projectPath, approval.sessionId);

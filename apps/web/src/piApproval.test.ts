@@ -73,4 +73,28 @@ describe("Pi approval protocol parsing", () => {
       .toMatchObject({ type: "approval.resync", approvals: [] });
     expect(parsePiApprovalEvent(JSON.stringify({ body: { type: "approval.resync", sessionId: approval.sessionId, ...cursor, approvals: [approval] } }))).toBeNull();
   });
+
+  it("parses structured question approvals and rejects malformed questions", () => {
+      const { path: _path, ...base } = approval;
+      const questionApproval = {
+          ...base,
+          backend: "codex",
+          tool: "question",
+          questions: [
+              {
+                  id: "q1",
+                  header: "Target",
+                  question: "Pick a branch",
+                  options: [
+                      { label: "dev", description: "Development branch" },
+                      { label: "main" },
+                  ],
+                  isOther: true,
+              },
+          ],
+      };
+      expect(parsePiApproval(questionApproval)).toEqual(questionApproval);
+      expect(parsePiApproval({ ...questionApproval, questions: [] })).toBeNull();
+      expect(parsePiApproval({ ...questionApproval, path: "/tmp/a" })).toBeNull();
+  });
 });

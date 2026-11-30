@@ -1063,14 +1063,27 @@ export type PiChatHistory = {
   eventId?: number;
   patchStream?: boolean;
 };
+export type PiApprovalQuestionOption = {
+    label: string;
+    description?: string;
+};
+export type PiApprovalQuestion = {
+    id: string;
+    header?: string;
+    question: string;
+    options?: PiApprovalQuestionOption[];
+    isOther?: boolean;
+    isSecret?: boolean;
+};
 export type PiApproval = {
   id: string;
   sessionId: string;
-  // pi / agy；空值按 pi 处理（ADR-0163）。
+  // pi / agy / codex；空值按 pi 处理（ADR-0163、ADR-0172）。
   backend?: string;
-  tool: 'read' | 'write' | 'edit' | 'bash';
+  tool: 'read' | 'write' | 'edit' | 'bash' | 'question';
   path?: string;
   command?: string;
+  questions?: PiApprovalQuestion[];
   reviewerFeedback?: string;
   createdAt: string;
   expiresAt?: string;
@@ -1140,7 +1153,7 @@ export type PiCodingAgentRequest =
   | { operation: 'model.list'; sessionId: string }
   | { operation: 'model.set'; sessionId: string; providerId: string; modelId: string; thinkingLevel: PiThinkingLevel }
   | { operation: 'approval.list'; sessionId: string }
-  | { operation: 'approval.respond'; sessionId: string; approvalId: string; decision: PiApprovalDecision; note?: string }
+  | { operation: 'approval.respond'; sessionId: string; approvalId: string; decision: PiApprovalDecision; note?: string; answers?: Record<string, string[]> }
   | { operation: 'approval.clear'; sessionId: string }
   | { operation: 'approval.history'; sessionId: string; offset: number; limit: number };
 
@@ -1154,9 +1167,8 @@ async function piCodingAgentSend<T>(
   if ("sessionId" in request) {
     const store = useWebStore.getState();
     const routing = store.piRoutingBySessionKey[`${deviceId}:${request.sessionId}`];
-    // Antigravity 会话不走直连：直连数据面只服务 Pi（ADR-0164）。
     const backend = routing?.backend ?? piSessionBackend(deviceId, request.sessionId);
-    const direct = routing && (!backend || backend === "pi" || backend === "agy")
+    const direct = routing && (!backend || backend === "pi" || backend === "agy" || backend === "codex")
       ? piDirectAgentCommand(request, directTransportLevel(deviceId), routing)
       : null;
     if (direct) {
@@ -1398,6 +1410,7 @@ function piDirectAgentCommand(request: PiCodingAgentRequest, level: DirectLevel,
       cmd.approvalId = request.approvalId;
       cmd.decision = request.decision;
       if (request.note) cmd.note = request.note;
+      if (request.answers) cmd.answers = request.answers;
       break;
     case "approval.history":
       cmd.offset = request.offset;
@@ -1434,9 +1447,16 @@ export async function listPiApprovals(deviceId: string, sessionId: string, optio
   return parsed;
 }
 
-export async function respondPiApproval(deviceId: string, sessionId: string, approvalId: string, decision: PiApprovalDecision, note?: string, options: RequestSignalOptions = {}): Promise<void> {
+export async function respondPiApproval(deviceId: string, sessionId: string, approvalId: string, decision: PiApprovalDecision, note?: string, options: RequestSignalOptions = {}, answers?: Record<string, string[]>): Promise<void> {
   const trimmedNote = note?.trim() || undefined;
-  const data = await piCodingAgentSend<unknown>(deviceId, { operation: 'approval.respond', sessionId, approvalId, decision, ...(trimmedNote ? { note: trimmedNote } : {}) }, options);
+  const data = await piCodingAgentSend<unknown>(deviceId, {
+      operation: 'approval.respond',
+      sessionId,
+      approvalId,
+      decision,
+      ...(trimmedNote ? { note: trimmedNote } : {}),
+      ...(answers && Object.keys(answers).length > 0 ? { answers } : {}),
+  }, options);
   if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).length !== 2 || (data as { ok?: unknown }).ok !== true || (data as { approvalId?: unknown }).approvalId !== approvalId) {
     throw new Error('coding-agent approval.respond response is malformed');
   }

@@ -37,6 +37,7 @@ export function CreateSessionModal({
     availableBackends === null || availableBackends.includes(id);
   const piAvailable = backendAvailable("pi");
   const agyAvailable = backendAvailable("agy");
+  const codexAvailable = backendAvailable("codex");
 
   useEffect(() => {
     if (opened) {
@@ -76,6 +77,12 @@ export function CreateSessionModal({
               label="Antigravity"
               description="Google Antigravity CLI. Uses your signed-in plan and quota."
             />
+            <Radio
+                value="codex"
+                disabled={!codexAvailable}
+                label="Codex"
+                description="OpenAI Codex CLI. Supports images, forks, and session approvals."
+            />
           </Stack>
         </Radio.Group>
         {availabilityLoading && (
@@ -88,6 +95,12 @@ export function CreateSessionModal({
             Antigravity is not available on this device. Install and sign in to
             `agy` to enable it.
           </Text>
+        )}
+        {availableBackends !== null && !codexAvailable && (
+            <Text size="xs" c="dimmed">
+                Codex is not available on this device. Install and sign in to
+                `codex` (`codex login`) to enable it.
+            </Text>
         )}
         <TextInput
           label="Title"

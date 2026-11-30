@@ -150,6 +150,17 @@ const (
 	PiApprovalToolWrite = "write"
 	PiApprovalToolEdit  = "edit"
 	PiApprovalToolBash  = "bash"
+	// PiApprovalToolQuestion 表示模型向用户发起结构化提问（如 Codex requestUserInput，ADR-0172）。
+	PiApprovalToolQuestion = "question"
+)
+
+const (
+	MaxPiApprovalQuestions          = 16
+	MaxPiApprovalQuestionOptions    = 16
+	MaxPiApprovalQuestionIDBytes    = 128
+	MaxPiApprovalQuestionTextBytes  = 2048
+	MaxPiApprovalAnswerBytes        = 2048
+	MaxPiApprovalAnswersPerQuestion = 16
 )
 
 const (
@@ -725,17 +736,58 @@ func (c PiChatCursor) Validate() error {
 
 type PiApprovalCursor = PiChatCursor
 
+// PiApprovalQuestionOption 是模型向用户提问时的单个可选项（ADR-0172）。
+type PiApprovalQuestionOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// PiApprovalQuestion 是模型向用户发起的一道问题，支持选项与自由输入（ADR-0172）。
+type PiApprovalQuestion struct {
+	ID       string                     `json:"id"`
+	Header   string                     `json:"header,omitempty"`
+	Question string                     `json:"question"`
+	Options  []PiApprovalQuestionOption `json:"options,omitempty"`
+	IsOther  bool                       `json:"isOther,omitempty"`
+	IsSecret bool                       `json:"isSecret,omitempty"`
+}
+
+func (q PiApprovalQuestion) Validate() error {
+	if q.ID == "" || len(q.ID) > MaxPiApprovalQuestionIDBytes || !utf8.ValidString(q.ID) || strings.ContainsAny(q.ID, "\x00\n\r\t") {
+		return fmt.Errorf("invalid pi approval question id")
+	}
+	if len(q.Header) > MaxPiApprovalQuestionTextBytes || !utf8.ValidString(q.Header) || strings.Contains(q.Header, "\x00") {
+		return fmt.Errorf("invalid pi approval question header")
+	}
+	if q.Question == "" || len(q.Question) > MaxPiApprovalQuestionTextBytes || !utf8.ValidString(q.Question) || strings.Contains(q.Question, "\x00") {
+		return fmt.Errorf("invalid pi approval question text")
+	}
+	if len(q.Options) > MaxPiApprovalQuestionOptions {
+		return fmt.Errorf("too many pi approval question options")
+	}
+	for _, option := range q.Options {
+		if option.Label == "" || len(option.Label) > MaxPiApprovalQuestionTextBytes || !utf8.ValidString(option.Label) || strings.Contains(option.Label, "\x00") {
+			return fmt.Errorf("invalid pi approval question option label")
+		}
+		if len(option.Description) > MaxPiApprovalQuestionTextBytes || !utf8.ValidString(option.Description) || strings.Contains(option.Description, "\x00") {
+			return fmt.Errorf("invalid pi approval question option description")
+		}
+	}
+	return nil
+}
+
 type PiApproval struct {
 	ID        string `json:"id"`
 	SessionID string `json:"sessionId"`
 	// Backend 让 Web 区分审批来源；Antigravity 不提供「总是允许」（ADR-0165）。
-	Backend          string `json:"backend,omitempty"`
-	Tool             string `json:"tool"`
-	Path             string `json:"path,omitempty"`
-	Command          string `json:"command,omitempty"`
-	ReviewerFeedback string `json:"reviewerFeedback,omitempty"`
-	CreatedAt        string `json:"createdAt"`
-	ExpiresAt        string `json:"expiresAt,omitempty"`
+	Backend          string               `json:"backend,omitempty"`
+	Tool             string               `json:"tool"`
+	Path             string               `json:"path,omitempty"`
+	Command          string               `json:"command,omitempty"`
+	Questions        []PiApprovalQuestion `json:"questions,omitempty"`
+	ReviewerFeedback string               `json:"reviewerFeedback,omitempty"`
+	CreatedAt        string               `json:"createdAt"`
+	ExpiresAt        string               `json:"expiresAt,omitempty"`
 }
 
 func (a PiApproval) Validate() error {
@@ -752,12 +804,26 @@ func (a PiApproval) Validate() error {
 	}
 	switch a.Tool {
 	case PiApprovalToolRead, PiApprovalToolWrite, PiApprovalToolEdit:
-		if a.Command != "" || len(a.Path) > MaxPiApprovalPathBytes || strings.Contains(a.Path, "\x00") || !isCleanWirePath(a.Path) {
+		if a.Command != "" || len(a.Questions) > 0 || len(a.Path) > MaxPiApprovalPathBytes || strings.Contains(a.Path, "\x00") || !isCleanWirePath(a.Path) {
 			return fmt.Errorf("invalid pi approval file scope")
 		}
 	case PiApprovalToolBash:
-		if a.Path != "" || a.Command == "" || len(a.Command) > MaxPiApprovalCommandBytes || strings.Contains(a.Command, "\x00") {
+		if a.Path != "" || len(a.Questions) > 0 || a.Command == "" || len(a.Command) > MaxPiApprovalCommandBytes || strings.Contains(a.Command, "\x00") {
 			return fmt.Errorf("invalid pi approval command")
+		}
+	case PiApprovalToolQuestion:
+		if a.Path != "" || a.Command != "" || len(a.Questions) == 0 || len(a.Questions) > MaxPiApprovalQuestions {
+			return fmt.Errorf("invalid pi approval questions")
+		}
+		seenIDs := make(map[string]struct{}, len(a.Questions))
+		for _, question := range a.Questions {
+			if err := question.Validate(); err != nil {
+				return err
+			}
+			if _, duplicate := seenIDs[question.ID]; duplicate {
+				return fmt.Errorf("duplicate pi approval question id")
+			}
+			seenIDs[question.ID] = struct{}{}
 		}
 	default:
 		return fmt.Errorf("invalid pi approval tool")
@@ -784,7 +850,7 @@ func (a PiApproval) Validate() error {
 func (a *PiApproval) UnmarshalJSON(data []byte) error {
 	allowed := map[string]bool{
 		"id": true, "sessionId": true, "backend": true, "tool": true, "path": true,
-		"command": true, "reviewerFeedback": true, "createdAt": true, "expiresAt": true,
+		"command": true, "questions": true, "reviewerFeedback": true, "createdAt": true, "expiresAt": true,
 	}
 	if err := checkExactObjectKeys(data, "PiApproval", allowed); err != nil {
 		return err
@@ -805,14 +871,19 @@ func (a *PiApproval) UnmarshalJSON(data []byte) error {
 	}
 	_, hasPath := fields["path"]
 	_, hasCommand := fields["command"]
+	_, hasQuestions := fields["questions"]
 	switch decoded.Tool {
 	case PiApprovalToolRead, PiApprovalToolWrite, PiApprovalToolEdit:
-		if !hasPath || hasCommand {
+		if !hasPath || hasCommand || hasQuestions {
 			return fmt.Errorf("PiApproval file tool requires only path")
 		}
 	case PiApprovalToolBash:
-		if hasPath || !hasCommand {
+		if hasPath || !hasCommand || hasQuestions {
 			return fmt.Errorf("PiApproval bash tool requires only command")
+		}
+	case PiApprovalToolQuestion:
+		if hasPath || hasCommand || !hasQuestions {
+			return fmt.Errorf("PiApproval question tool requires only questions")
 		}
 	}
 	*a = PiApproval(decoded)
@@ -849,6 +920,27 @@ func validatePiApprovalDecision(decision string) error {
 func ValidatePiApprovalNote(note string) error {
 	if len(note) > MaxPiApprovalNoteBytes || strings.Contains(note, "\x00") {
 		return fmt.Errorf("invalid pi approval note")
+	}
+	return nil
+}
+
+// ValidatePiApprovalAnswers 校验结构化提问的回答映射（ADR-0172）。
+func ValidatePiApprovalAnswers(answers map[string][]string) error {
+	if len(answers) > MaxPiApprovalQuestions {
+		return fmt.Errorf("too many pi approval answers")
+	}
+	for questionID, values := range answers {
+		if questionID == "" || len(questionID) > MaxPiApprovalQuestionIDBytes || !utf8.ValidString(questionID) || strings.ContainsAny(questionID, "\x00\n\r\t") {
+			return fmt.Errorf("invalid pi approval answer question id")
+		}
+		if len(values) > MaxPiApprovalAnswersPerQuestion {
+			return fmt.Errorf("too many pi approval answer values")
+		}
+		for _, value := range values {
+			if len(value) > MaxPiApprovalAnswerBytes || !utf8.ValidString(value) || strings.Contains(value, "\x00") {
+				return fmt.Errorf("invalid pi approval answer value")
+			}
+		}
 	}
 	return nil
 }
@@ -1787,9 +1879,11 @@ type PiAgentCommand struct {
 	Decision      string `json:"decision,omitempty"`
 	// Note 是用户审批附言，只用于 approval.respond。它随工具结果返回给模型，
 	// 不改变审批范围，也不进入 session 授权。
-	Note   string `json:"note,omitempty"`
-	Offset int    `json:"offset,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
+	Note string `json:"note,omitempty"`
+	// Answers 只用于 approval.respond 回答模型提问（tool == "question"，ADR-0172）。
+	Answers map[string][]string `json:"answers,omitempty"`
+	Offset  int                 `json:"offset,omitempty"`
+	Limit   int                 `json:"limit,omitempty"`
 	// AfterMessageID 只用于 chat.history：只返回该消息之后的消息。
 	AfterMessageID string            `json:"afterMessageId,omitempty"`
 	Replay         *ChatReplayCursor `json:"replay,omitempty"`
@@ -1860,7 +1954,7 @@ func (c PiAgentCommand) Validate() error {
 			return fmt.Errorf("invalid messageId")
 		}
 	case PiOpChatReplay:
-		if c.Backend != BackendAgy || c.Cwd == "" || c.NativeID == "" || c.Replay == nil {
+		if (c.Backend != BackendAgy && c.Backend != BackendCodex) || c.Cwd == "" || c.NativeID == "" || c.Replay == nil {
 			return fmt.Errorf("invalid chat replay request")
 		}
 		if err := (PiChatCursor{Epoch: c.Replay.Epoch}).Validate(); err != nil {
@@ -1931,13 +2025,16 @@ func (c PiAgentCommand) Validate() error {
 		if err := ValidatePiApprovalNote(c.Note); err != nil {
 			return err
 		}
+		if err := ValidatePiApprovalAnswers(c.Answers); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unsupported operation: %s", c.Operation)
 	}
 	if c.Operation != PiOpModelSet && (c.ProviderID != "" || c.ModelID != "" || c.ThinkingLevel != "") {
 		return fmt.Errorf("model fields not allowed")
 	}
-	if c.Operation != PiOpApprovalRespond && (c.ApprovalID != "" || c.Decision != "" || c.Note != "") {
+	if c.Operation != PiOpApprovalRespond && (c.ApprovalID != "" || c.Decision != "" || c.Note != "" || len(c.Answers) > 0) {
 		return fmt.Errorf("approval fields not allowed")
 	}
 	if c.Operation != PiOpApprovalHistory && (c.Offset != 0 || c.Limit != 0) {

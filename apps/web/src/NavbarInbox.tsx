@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { ActionIcon, Alert, Badge, Box, Button, Card, Code, Group, Kbd, Popover, ScrollArea, Stack, Text, Textarea } from "@mantine/core";
+import { ActionIcon, Alert, Badge, Box, Button, Card, Code, Group, Kbd, PasswordInput, Popover, Radio, ScrollArea, Stack, Text, Textarea, TextInput } from "@mantine/core";
 import { IconChevronRight, IconInbox } from "@tabler/icons-react";
 import { isEditableTarget } from "./appHelpers";
 import { ProjectResource, type PiApprovalDecision } from "./api";
+import { sessionBackendLabel } from "./sessionBackend";
 import { formatCalendarTime } from "./timeUtils";
 import { getExactSessionProjectInfo, getSessionProjectInfo } from "./pending";
 import { sessionKey } from "./sessionKeys";
@@ -26,7 +27,7 @@ export type NavbarInboxContentProps = {
   approvingPiApprovalAction?: ApprovingPiApprovalAction;
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   sessionTitles?: Record<string, string>;
-  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision, note?: string) => void;
+  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision, note?: string, answers?: Record<string, string[]>) => void;
   canRespondPiApproval?: (approval: PendingPiApproval) => boolean;
   // 点击待审批条目时请求上层打开审批弹窗；不传时列表不提供点击入口。
   onOpenInteraction?: (interaction: InboxInteraction) => void;
@@ -138,7 +139,7 @@ export function InboxSingleInteraction({
   projectResources?: readonly ProjectResource[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   sessionTitles?: Record<string, string>;
-  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision, note?: string) => void;
+  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision, note?: string, answers?: Record<string, string[]>) => void;
   emptyState?: string;
   readOnly?: boolean;
 }) {
@@ -163,7 +164,7 @@ export function InboxSingleInteraction({
   }, [approvingPiApprovalAction]);
 
   useEffect(() => {
-    if (!piApproval || readOnly || approvingPiApprovalAction) return;
+    if (!piApproval || readOnly || approvingPiApprovalAction || piApproval.tool === "question") return;
 
     // 仅在没有其他浮层遮挡时响应 1/2/3，避免弹窗内快捷键影响背后的页面。
     function handleKeyDown(event: KeyboardEvent) {
@@ -349,13 +350,28 @@ function PiPermissionCard({ approval, busyDecision, context, note = "", noteErro
   note?: string;
   noteError?: string;
   onNoteChange?: (value: string) => void;
-  onRespond?: (approval: PendingPiApproval, decision: PiApprovalDecision, note?: string) => void;
+  onRespond?: (approval: PendingPiApproval, decision: PiApprovalDecision, note?: string, answers?: Record<string, string[]>) => void;
   onOpen?: () => void;
   readOnly?: boolean;
   showSensitiveDetails?: boolean;
   showShortcuts?: boolean;
 }) {
   const isAgy = approval.backend === "agy";
+  const sourceLabel = sessionBackendLabel(approval.backend);
+  if (approval.tool === "question") {
+      return (
+          <QuestionInteractionCard
+              approval={approval}
+              busyDecision={busyDecision}
+              context={context}
+              onRespond={onRespond}
+              onOpen={onOpen}
+              readOnly={readOnly}
+              showSensitiveDetails={showSensitiveDetails}
+              sourceLabel={sourceLabel}
+          />
+      );
+  }
   return (
     <PermissionCardLayout
       busyResponse={busyDecision}
@@ -372,8 +388,8 @@ function PiPermissionCard({ approval, busyDecision, context, note = "", noteErro
       showProjectPath={false}
       showSecond={!isAgy}
       showShortcuts={showShortcuts}
-      source={isAgy ? "Antigravity" : "Pi"}
-      title={isAgy ? "Antigravity requests tool approval" : "Pi requests tool approval"}
+      source={sourceLabel}
+      title={`${sourceLabel} requests tool approval`}
       type={approval.tool}
     >
       {showSensitiveDetails && approval.path && <Text size="sm" mt="sm">Target: <Code>{approval.path}</Code></Text>}
@@ -390,6 +406,200 @@ function PiPermissionCard({ approval, busyDecision, context, note = "", noteErro
       )}
     </PermissionCardLayout>
   );
+}
+
+const QUESTION_OTHER_SENTINEL = "__code_mirror_other__";
+
+function QuestionInteractionCard({
+    approval,
+    busyDecision,
+    context,
+    onRespond,
+    onOpen,
+    readOnly,
+    showSensitiveDetails,
+    sourceLabel,
+}: {
+    approval: PendingPiApproval;
+    busyDecision?: PiApprovalDecision;
+    context: InteractionDisplayContext;
+    onRespond?: (approval: PendingPiApproval, decision: PiApprovalDecision, note?: string, answers?: Record<string, string[]>) => void;
+    onOpen?: () => void;
+    readOnly: boolean;
+    showSensitiveDetails: boolean;
+    sourceLabel: string;
+}) {
+    const questions = approval.questions || [];
+    const [selectedById, setSelectedById] = useState<Record<string, string>>(() => {
+        const initial: Record<string, string> = {};
+        for (const q of questions) {
+            if (q.options && q.options.length > 0) initial[q.id] = q.options[0].label;
+        }
+        return initial;
+    });
+    const [customById, setCustomById] = useState<Record<string, string>>({});
+
+    useEffect(() => {
+        const next: Record<string, string> = {};
+        for (const q of approval.questions || []) {
+            if (q.options && q.options.length > 0) next[q.id] = q.options[0].label;
+        }
+        setSelectedById(next);
+        setCustomById({});
+    }, [approval.deviceId, approval.id]);
+
+    function submitAnswers() {
+        const answers: Record<string, string[]> = {};
+        for (const q of questions) {
+            const hasOptions = Boolean(q.options && q.options.length > 0);
+            const selected = selectedById[q.id] || "";
+            const custom = (customById[q.id] || "").trim();
+            if (hasOptions && selected && selected !== QUESTION_OTHER_SENTINEL) {
+                answers[q.id] = [selected];
+            } else if (custom) {
+                answers[q.id] = [custom];
+            }
+        }
+        onRespond?.(approval, "once", undefined, answers);
+    }
+
+    const openable = Boolean(onOpen);
+    function handleCardClick(event: MouseEvent<HTMLDivElement>) {
+        if (!onOpen) return;
+        const target = event.target;
+        if (target instanceof Element && target.closest("button, a, input, textarea, select, summary, details, [role='button'], [role='link']")) return;
+        onOpen();
+    }
+
+    return (
+        <Card
+            className={openable ? "permission-card permission-card--openable" : "permission-card"}
+            withBorder
+            data-openable={openable ? "" : undefined}
+            onClick={openable ? handleCardClick : undefined}
+        >
+            <div className="permission-card-content">
+                <Group justify="space-between" align="flex-start" gap="sm">
+                    <Box>
+                        <Group gap="xs" mb={6}>
+                            <Badge color="violet" variant="filled">question</Badge>
+                            <Badge color="gray" variant="light">{sourceLabel}</Badge>
+                        </Group>
+                        <Text fw={800}>{`${sourceLabel} asks for your input`}</Text>
+                        <Stack gap={2} mt={4}>
+                            <Text size="xs" c="dimmed">Project <Code>{context.projectName}</Code></Text>
+                            <Text size="xs" c="dimmed">Session <Code>{context.sessionName}</Code></Text>
+                        </Stack>
+                    </Box>
+                    <Text size="xs" c="dimmed">{formatCalendarTime(Date.parse(approval.createdAt))}</Text>
+                </Group>
+                {showSensitiveDetails && (
+                    <Stack gap="md" mt="md">
+                        {questions.map((q) => {
+                            const hasOptions = Boolean(q.options && q.options.length > 0);
+                            const selected = selectedById[q.id] || "";
+                            const showCustomInput = !hasOptions || (q.isOther && selected === QUESTION_OTHER_SENTINEL);
+                            return (
+                                <Box key={q.id}>
+                                    {q.header && <Text size="xs" fw={700} c="dimmed" tt="uppercase">{q.header}</Text>}
+                                    <Text size="sm" fw={600} mt={2}>{q.question}</Text>
+                                    {hasOptions && (
+                                        <Radio.Group
+                                            mt="xs"
+                                            value={selected}
+                                            onChange={(value) => setSelectedById((prev) => ({ ...prev, [q.id]: value }))}
+                                        >
+                                            <Stack gap="xs">
+                                                {q.options!.map((opt) => (
+                                                    <Radio
+                                                        key={opt.label}
+                                                        value={opt.label}
+                                                        label={opt.label}
+                                                        description={opt.description}
+                                                        disabled={readOnly || Boolean(busyDecision)}
+                                                    />
+                                                ))}
+                                                {q.isOther && (
+                                                    <Radio
+                                                        value={QUESTION_OTHER_SENTINEL}
+                                                        label="Other"
+                                                        disabled={readOnly || Boolean(busyDecision)}
+                                                    />
+                                                )}
+                                            </Stack>
+                                        </Radio.Group>
+                                    )}
+                                    {showCustomInput && !readOnly && (
+                                        q.isSecret ? (
+                                            <PasswordInput
+                                                mt="xs"
+                                                placeholder="Enter your answer"
+                                                value={customById[q.id] || ""}
+                                                onChange={(event) => setCustomById((prev) => ({ ...prev, [q.id]: event.currentTarget.value }))}
+                                                disabled={Boolean(busyDecision)}
+                                            />
+                                        ) : (
+                                            <TextInput
+                                                mt="xs"
+                                                placeholder="Enter your answer"
+                                                value={customById[q.id] || ""}
+                                                onChange={(event) => setCustomById((prev) => ({ ...prev, [q.id]: event.currentTarget.value }))}
+                                                disabled={Boolean(busyDecision)}
+                                            />
+                                        )
+                                    )}
+                                </Box>
+                            );
+                        })}
+                    </Stack>
+                )}
+            </div>
+            {!readOnly && (
+                <Box className="permission-actions" role="group" aria-label="Question response">
+                    <Button
+                        className="permission-action permission-action--once"
+                        size="sm"
+                        radius="xl"
+                        color="violet"
+                        loading={busyDecision === "once"}
+                        disabled={Boolean(busyDecision && busyDecision !== "once")}
+                        onClick={submitAnswers}
+                    >
+                        <span className="permission-action-label">Submit answer</span>
+                    </Button>
+                    <Button
+                        className="permission-action permission-action--reject"
+                        size="sm"
+                        radius="xl"
+                        color="red"
+                        variant="light"
+                        loading={busyDecision === "reject"}
+                        disabled={Boolean(busyDecision && busyDecision !== "reject")}
+                        onClick={() => onRespond?.(approval, "reject")}
+                    >
+                        <span className="permission-action-label">Decline</span>
+                    </Button>
+                </Box>
+            )}
+            {onOpen && (
+                <Button
+                    className="permission-review-button"
+                    fullWidth
+                    mt="sm"
+                    radius="xl"
+                    size="sm"
+                    variant="light"
+                    rightSection={<IconChevronRight size={16} stroke={2.2} aria-hidden="true" />}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        onOpen();
+                    }}
+                >
+                    Answer question
+                </Button>
+            )}
+        </Card>
+    );
 }
 
 function PermissionCardLayout({ busyResponse, children, context, createdAt, note = "", noteError, onNoteChange, onRespond, onOpen, readOnly, secondDecision, secondLabel, showProjectPath = true, showSecond = true, showShortcuts, source, title, type }: {

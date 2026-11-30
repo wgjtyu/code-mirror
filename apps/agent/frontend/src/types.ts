@@ -14,6 +14,8 @@ export type AgentConfig = {
    piApprovalReviewerMaxQueued: number;
    agyBinaryPath?: string;
    agySandbox?: boolean;
+   codexBinaryPath?: string;
+   codexSandbox?: string;
  };
 
 export type AgyStatus = {
@@ -22,6 +24,14 @@ export type AgyStatus = {
   configured?: boolean;
   tier?: string;
   error?: string;
+};
+
+export type CodexStatus = {
+    state: string;
+    version?: string;
+    configured?: boolean;
+    tier?: string;
+    error?: string;
 };
 
 export type PiReviewerModelOption = {
@@ -80,6 +90,7 @@ export type AgentStatus = {
    runtimeAvailable?: boolean;
    piRuntime?: PiRuntimeStatus;
    agyStatus?: AgyStatus;
+   codexStatus?: CodexStatus;
  };
 
 export type MessageState = {

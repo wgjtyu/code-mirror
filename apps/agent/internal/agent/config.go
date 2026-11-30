@@ -100,6 +100,9 @@ type Config struct {
 	// Cloud 配置（ADR-0165）。
 	AgyBinaryPath string `json:"agyBinaryPath,omitempty"`
 	AgySandbox    bool   `json:"agySandbox,omitempty"`
+	// CodexBinaryPath 为空时自动在 PATH 中查找 codex；CodexSandbox 默认 workspace-write（ADR-0172）。
+	CodexBinaryPath string `json:"codexBinaryPath,omitempty"`
+	CodexSandbox    string `json:"codexSandbox,omitempty"`
 
 	WorkspaceRoots                   []string `json:"workspaceRoots"`
 	UpdateURL                        string   `json:"updateUrl"`
@@ -171,25 +174,48 @@ func ValidateConfig(config Config) error {
 	if err := validateAgyBinaryPath(config.AgyBinaryPath); err != nil {
 		return err
 	}
+	if err := validateCodexBinaryPath(config.CodexBinaryPath); err != nil {
+		return err
+	}
+	if err := validateCodexSandbox(config.CodexSandbox); err != nil {
+		return err
+	}
 	return nil
 }
 
 // validateAgyBinaryPath 接受裸命令名或绝对路径，拒绝控制字符与相对目录。
 func validateAgyBinaryPath(value string) error {
+	return validateBinaryPath("agyBinaryPath", value)
+}
+
+func validateCodexBinaryPath(value string) error {
+	return validateBinaryPath("codexBinaryPath", value)
+}
+
+func validateBinaryPath(field, value string) error {
 	if value == "" {
 		return nil
 	}
 	if len(value) > 4096 || strings.ContainsRune(value, '\x00') || strings.ContainsAny(value, "\r\n\t") {
-		return fmt.Errorf("invalid agyBinaryPath")
+		return fmt.Errorf("invalid %s", field)
 	}
 	path := strings.TrimSpace(value)
 	if path != value || path == "" {
-		return fmt.Errorf("invalid agyBinaryPath")
+		return fmt.Errorf("invalid %s", field)
 	}
 	if strings.ContainsAny(path, `/\\`) && !filepath.IsAbs(path) {
-		return fmt.Errorf("agyBinaryPath must be absolute or a bare command name")
+		return fmt.Errorf("%s must be absolute or a bare command name", field)
 	}
 	return nil
+}
+
+func validateCodexSandbox(value string) error {
+	switch strings.TrimSpace(value) {
+	case "", "workspace-write", "read-only", "danger-full-access":
+		return nil
+	default:
+		return fmt.Errorf("invalid codexSandbox %q", value)
+	}
 }
 
 func ConfigPath() (string, error) {

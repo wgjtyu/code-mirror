@@ -17,6 +17,11 @@ describe("sessionBackend", () => {
     expect(sessionBackendColor("agy")).toBe("teal");
   });
 
+  it("labels Codex sessions", () => {
+    expect(sessionBackendLabel("codex")).toBe("Codex");
+    expect(sessionBackendColor("codex")).toBe("violet");
+  });
+
   it("keeps unknown backend ids visible", () => {
     expect(normalizeSessionBackend("future")).toBe("future");
     expect(sessionBackendLabel("future")).toBe("future");

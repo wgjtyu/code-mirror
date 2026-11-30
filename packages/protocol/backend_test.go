@@ -14,6 +14,7 @@ func TestValidateBackendID(t *testing.T) {
 	}{
 		{"pi", BackendPi, true},
 		{"agy", BackendAgy, true},
+		{"codex", BackendCodex, true},
 		{"future backend", "opencode", true},
 		{"dash", "gemini-cli", true},
 		{"empty", "", false},
@@ -45,7 +46,7 @@ func TestNormalizeBackendDefaultsToPi(t *testing.T) {
 }
 
 func TestIsKnownBackend(t *testing.T) {
-	if !IsKnownBackend(BackendPi) || !IsKnownBackend(BackendAgy) {
+	if !IsKnownBackend(BackendPi) || !IsKnownBackend(BackendAgy) || !IsKnownBackend(BackendCodex) {
 		t.Fatal("known backends must be recognized")
 	}
 	if IsKnownBackend("opencode") {
@@ -218,5 +219,73 @@ func TestPiSessionCommands(t *testing.T) {
 	duplicate.Commands = []PiCommand{{Name: "compact", Description: "a"}, {Name: "compact", Description: "b"}}
 	if err := duplicate.Validate(); err == nil {
 		t.Fatal("duplicate command accepted")
+	}
+}
+
+func TestCodexProtocolExtensions(t *testing.T) {
+	replay := PiAgentCommand{
+		Operation: PiOpChatReplay,
+		Backend:   BackendCodex,
+		Cwd:       "/work/proj",
+		NativeID:  "thread-1",
+		Replay:    &ChatReplayCursor{Epoch: "codex-epoch-00001", EventID: 3},
+	}
+	if err := replay.Validate(); err != nil {
+		t.Fatalf("codex chat.replay rejected: %v", err)
+	}
+
+	questionApproval := PiApproval{
+		ID:        "pia_q1",
+		SessionID: "thread-1",
+		Backend:   BackendCodex,
+		Tool:      PiApprovalToolQuestion,
+		Questions: []PiApprovalQuestion{
+			{
+				ID:       "q1",
+				Header:   "Approach",
+				Question: "Choose an option",
+				Options: []PiApprovalQuestionOption{
+					{Label: "A", Description: "Option A"},
+					{Label: "B", Description: "Option B"},
+				},
+				IsOther: true,
+			},
+		},
+		CreatedAt: "2026-11-30T00:00:00Z",
+	}
+	encoded, err := json.Marshal(questionApproval)
+	if err != nil {
+		t.Fatalf("marshal question approval: %v", err)
+	}
+	var decoded PiApproval
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("unmarshal question approval: %v", err)
+	}
+	if decoded.Tool != PiApprovalToolQuestion || len(decoded.Questions) != 1 || decoded.Questions[0].ID != "q1" {
+		t.Fatalf("decoded question approval mismatch: %+v", decoded)
+	}
+
+	respond := PiAgentCommand{
+		Operation:  PiOpApprovalRespond,
+		Backend:    BackendCodex,
+		Cwd:        "/work/proj",
+		NativeID:   "thread-1",
+		ApprovalID: "pia_q1",
+		Decision:   PiApprovalDecisionOnce,
+		Answers:    map[string][]string{"q1": {"A"}},
+	}
+	if err := respond.Validate(); err != nil {
+		t.Fatalf("question approval.respond rejected: %v", err)
+	}
+
+	invalidRespond := PiAgentCommand{
+		Operation: PiOpSessionGet,
+		Backend:   BackendCodex,
+		Cwd:       "/work/proj",
+		NativeID:  "thread-1",
+		Answers:   map[string][]string{"q1": {"A"}},
+	}
+	if err := invalidRespond.Validate(); err == nil {
+		t.Fatal("answers on non-approval command must be rejected")
 	}
 }

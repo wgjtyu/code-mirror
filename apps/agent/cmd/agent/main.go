@@ -72,6 +72,16 @@ func main() {
 			}()
 		}
 	}
+	if router.SupportsAgy() {
+		if err := router.StartAgy(piCtx); err != nil {
+			logger.Warn("agent agy runtime failed to launch", zap.Error(err))
+		}
+	}
+	if router.SupportsCodex() {
+		if err := router.StartCodex(piCtx); err != nil {
+			logger.Warn("agent codex runtime failed to launch", zap.Error(err))
+		}
+	}
 
 	logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
 

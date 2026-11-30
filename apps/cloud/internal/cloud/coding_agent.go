@@ -175,11 +175,12 @@ type piModelSetRequest struct {
 }
 
 type piApprovalRespondRequest struct {
-	Operation  string `json:"operation"`
-	SessionID  string `json:"sessionId"`
-	ApprovalID string `json:"approvalId"`
-	Decision   string `json:"decision"`
-	Note       string `json:"note,omitempty"`
+	Operation  string              `json:"operation"`
+	SessionID  string              `json:"sessionId"`
+	ApprovalID string              `json:"approvalId"`
+	Decision   string              `json:"decision"`
+	Note       string              `json:"note,omitempty"`
+	Answers    map[string][]string `json:"answers,omitempty"`
 }
 
 type piApprovalHistoryRequest struct {
@@ -721,6 +722,9 @@ func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
 			if err := protocol.ValidatePiApprovalNote(respond.Note); err != nil {
 				return "", nil, err
 			}
+			if err := protocol.ValidatePiApprovalAnswers(respond.Answers); err != nil {
+				return "", nil, err
+			}
 		} else if operation == protocol.PiOpApprovalHistory {
 			history := dst.(*piApprovalHistoryRequest)
 			sessionID = history.SessionID
@@ -1193,7 +1197,7 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 		if err := decodeJSONStrict(&req, body); err != nil {
 			return cmd, err
 		}
-		cmd.Cwd, cmd.NativeID, cmd.ApprovalID, cmd.Decision, cmd.Note = authCtx.projectPath, authCtx.nativeID, req.ApprovalID, req.Decision, req.Note
+		cmd.Cwd, cmd.NativeID, cmd.ApprovalID, cmd.Decision, cmd.Note, cmd.Answers = authCtx.projectPath, authCtx.nativeID, req.ApprovalID, req.Decision, req.Note, req.Answers
 		return cmd, nil
 	default:
 		return cmd, errors.New("unknown operation")
@@ -2183,10 +2187,14 @@ func (s *Server) piProjectCatalogAccessRole(user User, project projectResource) 
 
 // defaultSessionTitle 为没有标题的会话提供后端相关的占位名。
 func defaultSessionTitle(backend string) string {
-	if protocol.NormalizeBackend(backend) == protocol.BackendAgy {
+	switch protocol.NormalizeBackend(backend) {
+	case protocol.BackendAgy:
 		return "Antigravity session"
+	case protocol.BackendCodex:
+		return "Codex session"
+	default:
+		return "Pi session"
 	}
-	return "Pi session"
 }
 
 func toPublicSession(meta *piSessionRow) publicPiSession {

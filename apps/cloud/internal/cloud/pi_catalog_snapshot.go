@@ -9,13 +9,19 @@ import (
 	"code-mirror/packages/protocol"
 )
 
-// piCatalogSnapshot 是设备最近一次推送的完整 Pi 会话索引。
-// Cloud 用它组装项目目录，不再为每次目录请求经隧道读取设备（ADR-0113）。
+type piCatalogBackendVersion struct {
+	Epoch    string
+	Sequence uint64
+}
+
+// piCatalogSnapshot 是设备最近一次推送的完整编码会话索引。
+// Cloud 用它组装项目目录，不再为每次目录请求经隧道读取设备（ADR-0113、ADR-0164）。
 type piCatalogSnapshot struct {
-	Epoch     string
-	Sequence  uint64
-	AppliedAt time.Time
-	Refs      []protocol.PiSessionStatusIndexRef
+	Epoch           string
+	Sequence        uint64
+	BackendVersions map[string]piCatalogBackendVersion
+	AppliedAt       time.Time
+	Refs            []protocol.PiSessionStatusIndexRef
 	// EmptyProjects 记录哪些项目最近一次权威 session.list 明确返回了空结果。
 	// 只有补建快照会写入这里；桥接推送没有空结果语义，不能标记空项目。
 	EmptyProjects map[string]time.Time
@@ -52,15 +58,21 @@ func (s *Server) storePiCatalogSnapshot(deviceID string, event protocol.PiSessio
 	}
 	backend := protocol.NormalizeBackend(event.Backend)
 	previous, exists := s.piCatalog[deviceID]
-	if backend == protocol.BackendPi && exists && previous.Epoch == event.Epoch && previous.Sequence >= event.Sequence {
-		return
+	if exists {
+		if prevVer, ok := previous.BackendVersions[backend]; ok {
+			if prevVer.Epoch == event.Epoch && prevVer.Sequence >= event.Sequence {
+				return
+			}
+		} else if backend == protocol.BackendPi && previous.Epoch == event.Epoch && previous.Sequence >= event.Sequence {
+			return
+		}
 	}
 	now := time.Now().UTC()
 	emptyProjects := freshEmptyProjects(previous.EmptyProjects, now)
 	for _, ref := range refs {
 		delete(emptyProjects, cleanDirectory(ref.Cwd))
 	}
-	// 每个后端只替换自己的 refs，另一个后端的会话继续保留（ADR-0164）。
+	// 每个后端只替换自己的 refs，其他后端的会话继续保留（ADR-0164、ADR-0172）。
 	merged := make([]protocol.PiSessionStatusIndexRef, 0, len(previous.Refs)+len(refs))
 	for _, ref := range previous.Refs {
 		if protocol.NormalizeBackend(ref.Backend) == backend {
@@ -69,12 +81,18 @@ func (s *Server) storePiCatalogSnapshot(deviceID string, event protocol.PiSessio
 		merged = append(merged, ref)
 	}
 	merged = append(merged, refs...)
+	versions := make(map[string]piCatalogBackendVersion, len(previous.BackendVersions)+1)
+	for k, v := range previous.BackendVersions {
+		versions[k] = v
+	}
+	versions[backend] = piCatalogBackendVersion{Epoch: event.Epoch, Sequence: event.Sequence}
 	s.piCatalog[deviceID] = piCatalogSnapshot{
-		Epoch:         event.Epoch,
-		Sequence:      event.Sequence,
-		AppliedAt:     now,
-		Refs:          merged,
-		EmptyProjects: emptyProjects,
+		Epoch:           event.Epoch,
+		Sequence:        event.Sequence,
+		BackendVersions: versions,
+		AppliedAt:       now,
+		Refs:            merged,
+		EmptyProjects:   emptyProjects,
 	}
 }
 

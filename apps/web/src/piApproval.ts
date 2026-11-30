@@ -1,8 +1,10 @@
-import type { PiApproval, PiApprovalCursor, PiApprovalList, PiApprovalEvent } from "./api";
+import type { PiApproval, PiApprovalCursor, PiApprovalList, PiApprovalEvent, PiApprovalQuestion, PiApprovalQuestionOption } from "./api";
 import type { PendingPiApproval } from "./store";
 
 const cursorKeys = new Set(["epoch", "sequence"]);
-const approvalKeys = new Set(["id", "sessionId", "backend", "tool", "path", "command", "reviewerFeedback", "createdAt", "expiresAt"]);
+const approvalKeys = new Set(["id", "sessionId", "backend", "tool", "path", "command", "questions", "reviewerFeedback", "createdAt", "expiresAt"]);
+const questionKeys = new Set(["id", "header", "question", "options", "isOther", "isSecret"]);
+const questionOptionKeys = new Set(["label", "description"]);
 const listKeys = new Set(["approvals", "cursor"]);
 const eventKeys = new Set(["type", "sessionId", "epoch", "sequence", "approvals"]);
 const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -17,7 +19,7 @@ export function parsePiApproval(value: unknown): PiApproval | null {
         if (typeof value.backend !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(value.backend)) return null;
         source.backend = value.backend;
     }
-  if (value.tool !== "read" && value.tool !== "write" && value.tool !== "edit" && value.tool !== "bash") return null;
+  if (value.tool !== "read" && value.tool !== "write" && value.tool !== "edit" && value.tool !== "bash" && value.tool !== "question") return null;
   if (typeof value.createdAt !== "string" || !rfc3339.test(value.createdAt)) return null;
   const createdAt = Date.parse(value.createdAt);
   if (!Number.isFinite(createdAt)) return null;
@@ -35,12 +37,56 @@ export function parsePiApproval(value: unknown): PiApproval | null {
     reviewerFeedback = value.reviewerFeedback;
   }
   const feedback = reviewerFeedback === undefined ? {} : { reviewerFeedback };
+  if (value.tool === "question") {
+      if ("path" in value || "command" in value || !Array.isArray(value.questions)) return null;
+      const questions = parseApprovalQuestions(value.questions);
+      if (!questions) return null;
+      return { id: value.id, sessionId: value.sessionId, ...source, tool: value.tool, questions, ...feedback, createdAt: value.createdAt, ...expiry };
+  }
+  if ("questions" in value) return null;
   if (value.tool === "bash") {
     if ("path" in value || typeof value.command !== "string" || !value.command || value.command.includes("\0") || utf8Bytes(value.command) > 8192) return null;
     return { id: value.id, sessionId: value.sessionId, ...source, tool: value.tool, command: value.command, ...feedback, createdAt: value.createdAt, ...expiry };
   }
   if ("command" in value || typeof value.path !== "string" || !validAbsoluteWirePath(value.path) || utf8Bytes(value.path) > 4096) return null;
     return { id: value.id, sessionId: value.sessionId, ...source, tool: value.tool, path: value.path, ...feedback, createdAt: value.createdAt, ...expiry };
+}
+
+function parseApprovalQuestions(raw: unknown[]): PiApprovalQuestion[] | null {
+    if (raw.length === 0 || raw.length > 16) return null;
+    const questions: PiApprovalQuestion[] = [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+        if (!isExactRecord(item, questionKeys)) return null;
+        if (typeof item.id !== "string" || !item.id || utf8Bytes(item.id) > 128 || /[\0\n\r\t]/.test(item.id) || seen.has(item.id)) return null;
+        if (typeof item.question !== "string" || !item.question || utf8Bytes(item.question) > 2048 || item.question.includes("\0")) return null;
+        if ("header" in item && (typeof item.header !== "string" || utf8Bytes(item.header) > 2048 || item.header.includes("\0"))) return null;
+        if ("isOther" in item && typeof item.isOther !== "boolean") return null;
+        if ("isSecret" in item && typeof item.isSecret !== "boolean") return null;
+        const header = typeof item.header === "string" && item.header ? item.header : undefined;
+        let options: PiApprovalQuestionOption[] | undefined;
+        if ("options" in item && item.options !== undefined) {
+            if (!Array.isArray(item.options) || item.options.length > 16) return null;
+            options = [];
+            for (const opt of item.options) {
+                if (!isExactRecord(opt, questionOptionKeys)) return null;
+                if (typeof opt.label !== "string" || !opt.label || utf8Bytes(opt.label) > 2048 || opt.label.includes("\0")) return null;
+                if ("description" in opt && (typeof opt.description !== "string" || utf8Bytes(opt.description) > 2048 || opt.description.includes("\0"))) return null;
+                const description = typeof opt.description === "string" && opt.description ? opt.description : undefined;
+                options.push({ label: opt.label, ...(description ? { description } : {}) });
+            }
+        }
+        seen.add(item.id);
+        questions.push({
+            id: item.id,
+            ...(header ? { header } : {}),
+            question: item.question,
+            ...(options ? { options } : {}),
+            ...(item.isOther ? { isOther: true } : {}),
+            ...(item.isSecret ? { isSecret: true } : {}),
+        });
+    }
+    return questions;
 }
 
 export function parsePiApprovalCursor(value: unknown): PiApprovalCursor | null {

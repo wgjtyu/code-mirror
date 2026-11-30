@@ -11,6 +11,8 @@ const (
 	BackendPi = "pi"
 	// BackendAgy 是 Google Antigravity CLI 的 ACP 后端。
 	BackendAgy = "agy"
+	// BackendCodex 是 OpenAI Codex CLI 的 App Server 后端（ADR-0172）。
+	BackendCodex = "codex"
 	// MaxBackendIDBytes 限制后端标识长度，避免协议与存储被无界字符串占用。
 	MaxBackendIDBytes = 32
 )
@@ -56,5 +58,5 @@ func ValidateBackendID(value string) error {
 // IsKnownBackend 报告标识是否属于当前已实现的后端。未知但语法合法的后端
 // 仍然可以出现在会话记录中，只是不支持聊天操作。
 func IsKnownBackend(value string) bool {
-	return value == BackendPi || value == BackendAgy
+	return value == BackendPi || value == BackendAgy || value == BackendCodex
 }

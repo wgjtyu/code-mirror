@@ -1,7 +1,7 @@
 import type { Dispatch, FormEvent, SetStateAction } from "react";
 import { Link, useNavigate } from "react-router";
 import { ConnectionCard } from "../components/ConnectionCard";
-import type { AgentConfig, AgyStatus, ConnectionStatus, MessageState, PiReviewerModelOption, UpdateProgress } from "../types";
+import type { AgentConfig, AgyStatus, CodexStatus, ConnectionStatus, MessageState, PiReviewerModelOption, UpdateProgress } from "../types";
 
 export type SettingsPageProps = {
   cloudHost: string;
@@ -11,6 +11,7 @@ export type SettingsPageProps = {
   connectionStatus: ConnectionStatus;
   runtimeAvailable: boolean;
   agyStatus?: AgyStatus;
+  codexStatus?: CodexStatus;
   message: MessageState | null;
   reloading: boolean;
   reload: () => Promise<void>;
@@ -31,7 +32,7 @@ export type SettingsPageProps = {
 };
 
 export function SettingsPage(props: SettingsPageProps) {
-  const { config, configured, connectionReady, connectionStatus, runtimeAvailable, agyStatus, cloudHost, message, reloading, reload, save, saving, setConfig, setWorkspaceRoots, version, workspaceRoots, updating, updateProgress, checkForUpdate, reviewerModels, reviewerModelsLoading, reviewerModelsError, piReviewerCatalogAvailable, reloadReviewerModels } = props;
+  const { config, configured, connectionReady, connectionStatus, runtimeAvailable, agyStatus, codexStatus, cloudHost, message, reloading, reload, save, saving, setConfig, setWorkspaceRoots, version, workspaceRoots, updating, updateProgress, checkForUpdate, reviewerModels, reviewerModelsLoading, reviewerModelsError, piReviewerCatalogAvailable, reloadReviewerModels } = props;
   const navigate = useNavigate();
   const providers = reviewerModels.filter((model, index) => reviewerModels.findIndex((candidate) => candidate.providerId === model.providerId) === index);
   const providerModels = reviewerModels.filter((model) => model.providerId === config.piApprovalReviewerProviderId);
@@ -135,11 +136,42 @@ export function SettingsPage(props: SettingsPageProps) {
           </div>
         </section>
 
+        <section className="form-section">
+            <div className="section-copy">
+                <h3>Codex</h3>
+                <p>Optional OpenAI Codex CLI backend. Install <code>codex</code> and sign in once with <code>codex login</code>. Sessions choose this backend when they are created; the choice cannot be changed later.</p>
+                <p>
+                    Status: {codexStatus ? `${codexStatus.state}${codexStatus.version ? ` · v${codexStatus.version}` : ""}${codexStatus.tier ? ` · ${codexStatus.tier}` : ""}${codexStatus.error ? ` · ${codexStatus.error}` : ""}` : "unknown"}
+                </p>
+            </div>
+            <div className="field-grid">
+                <label className="field wide">
+                    <span>codex binary path</span>
+                    <input
+                        value={config.codexBinaryPath || ""}
+                        onChange={(event) => setConfig({ ...config, codexBinaryPath: event.target.value })}
+                        placeholder="codex (from PATH)"
+                    />
+                </label>
+                <label className="field wide">
+                    <span>Codex sandbox policy</span>
+                    <select
+                        value={config.codexSandbox || "workspace-write"}
+                        onChange={(event) => setConfig({ ...config, codexSandbox: event.target.value })}
+                    >
+                        <option value="workspace-write">workspace-write (default)</option>
+                        <option value="read-only">read-only</option>
+                        <option value="danger-full-access">danger-full-access</option>
+                    </select>
+                </label>
+            </div>
+        </section>
+
         {(
           <section className="form-section">
             <div className="section-copy">
               <h3>Approval Reviewer</h3>
-              <p>Use a separate configured Pi model to review Pi and Antigravity tool approvals first. Recent conversation text and the exact command or path are sent to that provider. The reviewer may allow once or defer to you; it can never reject a request. Failures always defer to you. Changes here apply on save without restarting the tunnel.</p>
+              <p>Use a separate configured Pi model to review Pi, Antigravity, and Codex tool approvals first. Recent conversation text and the exact command or path are sent to that provider. The reviewer may allow once or defer to you; it can never reject a request. Failures always defer to you. Changes here apply on save without restarting the tunnel.</p>
             </div>
             <div className="field-grid">
               <label className={`toggle-card${reviewerToggleDisabled ? " disabled" : ""}`}>

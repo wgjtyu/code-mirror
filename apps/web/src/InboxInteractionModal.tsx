@@ -7,6 +7,7 @@ import { listPiApprovalHistory, PiApprovalHistoryItem, type PiApprovalDecision, 
 import { InboxHistoryItem, PendingPiApproval, SessionProjectInfo } from "./store";
 import type { ApprovingPiApprovalAction } from "./usePiApprovalResponses";
 import { interactionBusyKeyMatches } from "./interactionIdentity";
+import { sessionBackendLabel } from "./sessionBackend";
 import { formatCalendarTime } from "./timeUtils";
 
 export type InboxInteractionModalProps = {
@@ -18,7 +19,7 @@ export type InboxInteractionModalProps = {
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   sessionTitles?: Record<string, string>;
   pendingQueueCount: number;
-  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision, note?: string) => void;
+  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision, note?: string, answers?: Record<string, string[]>) => void;
   onLater: () => void;
   dismissDisabled?: boolean;
   readOnly?: boolean;
@@ -44,7 +45,9 @@ export function InboxInteractionModal({
   settledNote,
 }: InboxInteractionModalProps) {
   const piApproval = interaction?.item || null;
-  const title = "Pi requests tool approval";
+  const sourceLabel = sessionBackendLabel(piApproval?.backend);
+  const isQuestion = piApproval?.tool === "question";
+  const title = isQuestion ? `${sourceLabel} asks for your input` : `${sourceLabel} requests tool approval`;
   const isManual = mode === "manual";
   const isBusy = Boolean(
     piApproval && approvingPiApprovalAction

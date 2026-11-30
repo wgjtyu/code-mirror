@@ -29,6 +29,7 @@ type BackendRouter struct {
 	logger   *zap.Logger
 	pi       *PiRuntime
 	agy      *AgyRuntime
+	codex    *CodexRuntime
 	direct   *DirectManager
 	piNotify *PiNotifyEmitter
 
@@ -56,6 +57,9 @@ func NewBackendRouterWithDiagnostics(config Config, logger *zap.Logger, diagnost
 	rt.agy = NewAgyRuntime(config, logger, piNotify)
 	// Antigravity 优先复用 Pi 运行时的实时审批审查器与本地审计库（ADR-0171）。
 	rt.agy.SetApprovalReviewer(rt.pi)
+	rt.codex = NewCodexRuntime(config, logger, piNotify)
+	// Codex 同样复用 Pi 运行时的实时审批审查器与本地审计库（ADR-0172）。
+	rt.codex.SetApprovalReviewer(rt.pi)
 	// The direct data plane is device-scoped. NewDirectManager takes the
 	// router as its backend, so the assignment must stay after pi is set.
 	rt.direct = NewDirectManager(config.DeviceID, rt)
@@ -161,6 +165,12 @@ func (rt *BackendRouter) Handle(ctx context.Context, request protocol.Envelope) 
 			}
 			return rt.agy.Handle(ctx, request)
 		}
+		if backend == protocol.BackendCodex {
+			if rt.codex == nil {
+				return rt.unavailable(request.ID, "codex backend is not available"), nil
+			}
+			return rt.codex.Handle(ctx, request)
+		}
 		if backend != "" && backend != protocol.BackendPi {
 			return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "unsupported backend"}, nil
 		}
@@ -208,6 +218,17 @@ func (rt *BackendRouter) HandleDirect(ctx context.Context, request protocol.Enve
 		direct.CloudOrigin = true
 		return agy.Handle(ctx, direct)
 	}
+	if backend == protocol.BackendCodex {
+		rt.mu.Lock()
+		codex := rt.codex
+		rt.mu.Unlock()
+		if codex == nil {
+			return rt.unavailable(request.ID, "codex backend is not available"), nil
+		}
+		direct := request
+		direct.CloudOrigin = true
+		return codex.Handle(ctx, direct)
+	}
 	if backend != "" && backend != protocol.BackendPi {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "unsupported backend"}, nil
 	}
@@ -228,6 +249,7 @@ func (rt *BackendRouter) SubscribeDirectEvents(ctx context.Context, request prot
 	rt.active++
 	pi := rt.pi
 	agy := rt.agy
+	codex := rt.codex
 	rt.mu.Unlock()
 	defer rt.decrementActive()
 
@@ -245,6 +267,15 @@ func (rt *BackendRouter) SubscribeDirectEvents(ctx context.Context, request prot
 	}
 	if agy != nil && agy.Status().State == AgyStateReady {
 		if err := agy.SubscribeEvents(ctx, request, emit); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			started = true
+		}
+	}
+	if codex != nil && codex.Status().State == CodexStateReady {
+		if err := codex.SubscribeEvents(ctx, request, emit); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -362,6 +393,13 @@ func (rt *BackendRouter) aggregateBackendCapabilities(request protocol.Envelope)
 		}
 		resp.Agy = &capabilities
 	}
+	if rt.codex != nil {
+		capabilities := rt.codex.Capabilities()
+		if capabilities.Chat {
+			resp.Backends = append(resp.Backends, protocol.BackendCodex)
+		}
+		resp.Codex = &capabilities
+	}
 	body, err := json.Marshal(resp)
 	if err != nil {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusInternalServerError, OK: false, Error: "marshal capabilities failed"}, nil
@@ -381,6 +419,12 @@ func (rt *BackendRouter) aggregateGlobalHealth(request protocol.Envelope) (proto
 	if rt.agy != nil {
 		resp.Agy = rt.agyHealth()
 		if !resp.Agy.Healthy {
+			resp.Degraded = true
+		}
+	}
+	if rt.codex != nil {
+		resp.Codex = rt.codexHealth()
+		if !resp.Codex.Healthy {
 			resp.Degraded = true
 		}
 	}
@@ -439,12 +483,13 @@ func (rt *BackendRouter) EventHandler() EventHandler {
 		rt.mu.Lock()
 		pi := rt.pi
 		agy := rt.agy
+		codex := rt.codex
 		rt.mu.Unlock()
 		if env.Target != protocol.RouteTargetPi {
 			return fmt.Errorf("unsupported event target")
 		}
 		var wg sync.WaitGroup
-		results := make(chan error, 2)
+		results := make(chan error, 3)
 		subscribe := func(run func() error) {
 			wg.Add(1)
 			go func() {
@@ -457,6 +502,9 @@ func (rt *BackendRouter) EventHandler() EventHandler {
 		}
 		if agy != nil && agy.Status().State == AgyStateReady {
 			subscribe(func() error { return agy.SubscribeEvents(ctx, env, emit) })
+		}
+		if codex != nil && codex.Status().State == CodexStateReady {
+			subscribe(func() error { return codex.SubscribeEvents(ctx, env, emit) })
 		}
 		wg.Wait()
 		close(results)
@@ -552,10 +600,12 @@ func (rt *BackendRouter) Stop() *PiRuntime {
 	direct := rt.direct
 	pi := rt.pi
 	agy := rt.agy
+	codex := rt.codex
 	// Detach the direct manager so a later Handle cannot serve a stopped router.
 	rt.direct = nil
 	rt.pi = nil
 	rt.agy = nil
+	rt.codex = nil
 	rt.mu.Unlock()
 
 	if direct != nil {
@@ -563,6 +613,9 @@ func (rt *BackendRouter) Stop() *PiRuntime {
 	}
 	if agy != nil {
 		agy.Stop()
+	}
+	if codex != nil {
+		codex.Stop()
 	}
 	return pi
 }
@@ -576,6 +629,7 @@ type backendCapabilities struct {
 	Backends []string               `json:"backends"`
 	Pi       *PiRuntimeCapabilities `json:"pi,omitempty"`
 	Agy      *AgyCapabilities       `json:"agy,omitempty"`
+	Codex    *CodexCapabilities     `json:"codex,omitempty"`
 }
 
 // routerHealth is the GET /global/health body.
@@ -583,6 +637,7 @@ type routerHealth struct {
 	Degraded bool           `json:"degraded"`
 	Pi       *backendHealth `json:"pi,omitempty"`
 	Agy      *backendHealth `json:"agy,omitempty"`
+	Codex    *backendHealth `json:"codex,omitempty"`
 }
 
 type backendHealth struct {
@@ -613,36 +668,53 @@ func routerBackendAndOperation(body []byte) (string, string, bool) {
 	return backend, peek.Operation, true
 }
 
-// handleSessionListMerged 在会话目录请求未指定后端时合并两个后端的结果。
-// 单个后端失败不会丢弃另一个后端的结果；两者都失败时返回 Pi 的响应。
+// handleSessionListMerged 在会话目录请求未指定后端时合并全部已就绪后端的结果。
+// 单个后端失败不会丢弃其他后端的结果；全部失败时返回首个失败响应。
 func (rt *BackendRouter) handleSessionListMerged(ctx context.Context, request protocol.Envelope, pi *PiRuntime) (protocol.Envelope, error) {
 	rt.mu.Lock()
 	agy := rt.agy
+	codex := rt.codex
 	rt.mu.Unlock()
 
-	var piResponse protocol.Envelope
-	var piErr error
-	if pi != nil {
-		piResponse, piErr = pi.Handle(ctx, request)
+	var responses []protocol.Envelope
+	var firstFail *protocol.Envelope
+	var firstErr error
+	record := func(resp protocol.Envelope, err error) {
+		if err == nil && resp.OK {
+			responses = append(responses, resp)
+			return
+		}
+		if firstFail == nil {
+			cp := resp
+			firstFail = &cp
+			firstErr = err
+		}
 	}
-	if agy == nil || agy.Status().State != AgyStateReady {
-		if pi != nil {
-			return piResponse, piErr
+
+	if pi != nil {
+		record(pi.Handle(ctx, request))
+	}
+	if agy != nil && agy.Status().State == AgyStateReady {
+		agyRequest := request
+		agyRequest.Body = withBackend(request.Body, protocol.BackendAgy)
+		record(agy.Handle(ctx, agyRequest))
+	}
+	if codex != nil && codex.Status().State == CodexStateReady {
+		codexRequest := request
+		codexRequest.Body = withBackend(request.Body, protocol.BackendCodex)
+		record(codex.Handle(ctx, codexRequest))
+	}
+	if len(responses) == 0 {
+		if firstFail != nil {
+			return *firstFail, firstErr
 		}
 		return rt.unavailable(request.ID, "no coding backend is available"), nil
 	}
-	agyRequest := request
-	agyRequest.Body = withBackend(request.Body, protocol.BackendAgy)
-	agyResponse, agyErr := agy.Handle(ctx, agyRequest)
-	if pi == nil || !piResponse.OK {
-		return agyResponse, agyErr
-	}
-	if agyErr != nil || !agyResponse.OK {
-		return piResponse, piErr
-	}
-	merged, err := mergePiSessionLists(piResponse, agyResponse)
-	if err != nil {
-		return piResponse, piErr
+	merged := responses[0]
+	for i := 1; i < len(responses); i++ {
+		if next, err := mergePiSessionLists(merged, responses[i]); err == nil {
+			merged = next
+		}
 	}
 	return merged, nil
 }
@@ -742,6 +814,61 @@ func (rt *BackendRouter) agyHealth() *backendHealth {
 	case AgyStateUnhealthy:
 		h.Status, h.Error = "unhealthy", status.Error
 	case AgyStateNotConfigured:
+		h.Status = "not_configured"
+	default:
+		h.Status = "stopped"
+	}
+	return h
+}
+
+// StartCodex 启动 Codex App Server 后端，失败状态通过 CodexStatus 汇报，不阻塞隧道。
+func (rt *BackendRouter) StartCodex(ctx context.Context) error {
+	rt.mu.Lock()
+	if rt.stopped || rt.codex == nil {
+		rt.mu.Unlock()
+		return nil
+	}
+	rt.active++
+	codex := rt.codex
+	rt.mu.Unlock()
+	defer rt.decrementActive()
+	return codex.Start(ctx)
+}
+
+// CodexStatus 返回 Codex 后端状态快照。
+func (rt *BackendRouter) CodexStatus() CodexStatus {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.stopped || rt.codex == nil {
+		return CodexStatus{State: CodexStateStopped}
+	}
+	return rt.codex.Status()
+}
+
+// SupportsCodex 报告路由是否持有 Codex 运行时。
+func (rt *BackendRouter) SupportsCodex() bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return !rt.stopped && rt.codex != nil
+}
+
+func (rt *BackendRouter) codexHealth() *backendHealth {
+	h := &backendHealth{Status: "unknown"}
+	rt.mu.Lock()
+	codex := rt.codex
+	rt.mu.Unlock()
+	if codex == nil {
+		return h
+	}
+	status := codex.Status()
+	switch status.State {
+	case CodexStateReady:
+		h.Available, h.Running, h.Healthy, h.Status = true, true, true, "ready"
+	case CodexStateStarting:
+		h.Status = "starting"
+	case CodexStateUnhealthy:
+		h.Status, h.Error = "unhealthy", status.Error
+	case CodexStateNotConfigured:
 		h.Status = "not_configured"
 	default:
 		h.Status = "stopped"

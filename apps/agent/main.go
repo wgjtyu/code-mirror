@@ -136,6 +136,7 @@ func (a *DesktopApp) Status() map[string]any {
 func (a *DesktopApp) statusLocked() map[string]any {
 	piStatus := agent.PiRuntimeStatus{State: agent.PiStateStopped, Configured: true}
 	agyStatus := agent.AgyStatus{State: agent.AgyStateStopped}
+	codexStatus := agent.CodexStatus{State: agent.CodexStateStopped}
 	piReady := false
 	if a.router != nil {
 		// Use the snapshot API instead of the raw pointer getter so we never
@@ -143,8 +144,10 @@ func (a *DesktopApp) statusLocked() map[string]any {
 		piStatus = a.router.PiStatus()
 		piReady = piStatus.State == agent.PiStateReady
 		agyStatus = a.router.AgyStatus()
+		codexStatus = a.router.CodexStatus()
 	}
 	agyReady := agyStatus.State == agent.AgyStateReady
+	codexReady := codexStatus.State == agent.CodexStateReady
 
 	connectionStatus := a.status
 	if a.config.CloudURL == "" || a.config.DeviceID == "" || a.config.DeviceToken == "" {
@@ -162,6 +165,8 @@ func (a *DesktopApp) statusLocked() map[string]any {
 		"piRuntime":        piStatus,
 		"agyAvailable":     agyReady,
 		"agyStatus":        agyStatus,
+		"codexAvailable":   codexReady,
+		"codexStatus":      codexStatus,
 	}
 }
 
@@ -426,6 +431,13 @@ func (a *DesktopApp) restartLocked() *agent.PiRuntime {
 	if router.SupportsAgy() {
 		if err := router.StartAgy(piCtx); err != nil {
 			a.logger.Warn("agent agy runtime failed to launch", zap.Error(err))
+		}
+	}
+
+	// Codex 后端同样独立启动；失败只影响自己的状态（ADR-0172）。
+	if router.SupportsCodex() {
+		if err := router.StartCodex(piCtx); err != nil {
+			a.logger.Warn("agent codex runtime failed to launch", zap.Error(err))
 		}
 	}
 
