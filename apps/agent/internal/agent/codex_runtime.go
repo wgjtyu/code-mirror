@@ -79,6 +79,7 @@ type codexClient interface {
 	ListModels(ctx context.Context) ([]codexrpc.Model, error)
 	ListSkills(ctx context.Context, cwd string) ([]codexrpc.Skill, error)
 	ListThreads(ctx context.Context, cwd string) ([]codexrpc.Thread, error)
+	ConfiguredMCPServers(ctx context.Context, cwd string) ([]string, error)
 	StartThread(ctx context.Context, params codexrpc.ThreadStartParams) (*codexrpc.ThreadStartResult, error)
 	ResumeThread(ctx context.Context, params codexrpc.ThreadResumeParams) (*codexrpc.ThreadResumeResult, error)
 	ReadThread(ctx context.Context, threadID string, includeTurns bool) (*codexrpc.Thread, error)
@@ -112,6 +113,8 @@ type codexSession struct {
 	ID                string
 	Cwd               string
 	Title             string
+	Named             bool
+	naming            bool
 	CreatedAt         string
 	ModifiedAt        string
 	Messages          []protocol.PiChatMessage
@@ -185,6 +188,7 @@ type CodexRuntime struct {
 	subscribers      map[string]*codexSubscriber
 	chatJournal      []codexChatJournalEntry
 	chatJournalBytes int
+	titleThreads     map[string]*codexTitleThread
 	nextSub          uint64
 	indexEpoch       string
 	indexSeq         uint64
@@ -223,6 +227,7 @@ func NewCodexRuntime(config Config, logger *zap.Logger, piNotify *PiNotifyEmitte
 		approvals:     map[string]*codexPendingApproval{},
 		reviewCancels: map[string]map[string]context.CancelFunc{},
 		subscribers:   map[string]*codexSubscriber{},
+		titleThreads:  map[string]*codexTitleThread{},
 		indexEpoch:    newAgyEpoch(),
 		doneCh:        make(chan struct{}),
 	}
@@ -736,6 +741,7 @@ func (r *CodexRuntime) createSession(ctx context.Context, id string, cmd protoco
 	delete(r.deleted, res.Thread.ID)
 	s := r.newSessionLocked(res.Thread.ID, cmd.Cwd)
 	s.Title = sanitizeTitle(cmd.Title)
+	s.Named = s.Title != ""
 	s.Model = res.Model
 	if s.Model == "" {
 		s.Model = res.Thread.Model
@@ -1548,7 +1554,7 @@ func (r *CodexRuntime) mergeListedThreads(listed []codexrpc.Thread) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, t := range listed {
-		if t.ID == "" || r.deleted[t.ID] {
+		if t.ID == "" || t.Ephemeral || r.deleted[t.ID] {
 			continue
 		}
 		cwd := t.Cwd
@@ -1563,7 +1569,9 @@ func (r *CodexRuntime) mergeListedThreads(listed []codexrpc.Thread) bool {
 			changed = true
 		}
 		title := sanitizeTitle(t.Name)
-		if title == "" {
+		if title != "" {
+			s.Named = true
+		} else if !s.Named {
 			title = sanitizeTitle(t.Preview)
 		}
 		if title != "" && title != s.Title {

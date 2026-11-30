@@ -78,6 +78,10 @@ func (f *fakeCodexClient) ListThreads(ctx context.Context, cwd string) ([]codexr
 	return out, nil
 }
 
+func (f *fakeCodexClient) ConfiguredMCPServers(context.Context, string) ([]string, error) {
+	return nil, nil
+}
+
 func (f *fakeCodexClient) StartThread(ctx context.Context, params codexrpc.ThreadStartParams) (*codexrpc.ThreadStartResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -85,6 +89,7 @@ func (f *fakeCodexClient) StartThread(ctx context.Context, params codexrpc.Threa
 	id := "th_new_" + string(rune('0'+f.createdSeq))
 	t := codexrpc.Thread{
 		ID:              id,
+		Ephemeral:       params.Ephemeral,
 		Cwd:             params.Cwd,
 		Model:           "gpt-6.2-sol",
 		ReasoningEffort: "high",

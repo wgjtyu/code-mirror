@@ -53,7 +53,13 @@ func (r *CodexRuntime) handleNotification(method string, params json.RawMessage)
 		}
 		var cleanupPaths []string
 		var indexChanged bool
+		var titleJob func()
 		r.mu.Lock()
+		if titleThread := r.titleThreads[n.ThreadID]; titleThread != nil {
+			titleThread.complete(n.Turn)
+			r.mu.Unlock()
+			return
+		}
 		if !r.deleted[n.ThreadID] {
 			if s := r.sessions[n.ThreadID]; s != nil {
 				before := cloneCodexMessages(s.Messages)
@@ -78,6 +84,9 @@ func (r *CodexRuntime) handleNotification(method string, params json.RawMessage)
 				}
 				if s.Loaded {
 					r.publishChatLocked(s, before, true)
+					if n.Turn.Status == "completed" {
+						titleJob = r.prepareCodexTitleLocked(s)
+					}
 				}
 				indexChanged = true
 			}
@@ -86,6 +95,9 @@ func (r *CodexRuntime) handleNotification(method string, params json.RawMessage)
 		removeCodexTempFiles(cleanupPaths)
 		if indexChanged {
 			r.emitSessionIndex()
+		}
+		if titleJob != nil {
+			go titleJob()
 		}
 
 	case "item/started":
@@ -110,6 +122,11 @@ func (r *CodexRuntime) handleNotification(method string, params json.RawMessage)
 			return
 		}
 		r.mu.Lock()
+		if titleThread := r.titleThreads[n.ThreadID]; titleThread != nil {
+			titleThread.record(n.Item)
+			r.mu.Unlock()
+			return
+		}
 		if !r.deleted[n.ThreadID] {
 			if s := r.sessions[n.ThreadID]; s != nil && s.Loaded {
 				before := cloneCodexMessages(s.Messages)
@@ -213,11 +230,7 @@ func (r *CodexRuntime) handleNotification(method string, params json.RawMessage)
 		changed := false
 		r.mu.Lock()
 		if s := r.sessions[n.ThreadID]; s != nil && !r.deleted[n.ThreadID] {
-			title := truncateText(sanitizeTitle(n.ThreadName), protocol.MaxPiTitleBytes)
-			if title != "" && title != s.Title {
-				s.Title = title
-				changed = true
-			}
+			changed = setCodexNameLocked(s, n.ThreadName)
 		}
 		r.mu.Unlock()
 		if changed {
@@ -243,7 +256,7 @@ func (r *CodexRuntime) hydrateThreadLocked(s *codexSession, thread *codexrpc.Thr
 		return
 	}
 	if thread.Name != "" {
-		s.Title = truncateText(sanitizeTitle(thread.Name), protocol.MaxPiTitleBytes)
+		setCodexNameLocked(s, thread.Name)
 	} else if s.Title == "" && thread.Preview != "" {
 		s.Title = truncateText(sanitizeTitle(thread.Preview), protocol.MaxPiTitleBytes)
 	}

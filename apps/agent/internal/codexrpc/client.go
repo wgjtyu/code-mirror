@@ -441,6 +441,26 @@ func (c *Client) ListThreads(ctx context.Context, cwd string) ([]Thread, error) 
 	return threads, nil
 }
 
+// ConfiguredMCPServers 只返回有效配置中的 MCP 服务名，不传递配置值或凭据。
+func (c *Client) ConfiguredMCPServers(ctx context.Context, cwd string) ([]string, error) {
+	var result struct {
+		Config struct {
+			MCPServers map[string]json.RawMessage `json:"mcp_servers"`
+		} `json:"config"`
+	}
+	params := struct {
+		Cwd string `json:"cwd"`
+	}{Cwd: cwd}
+	if err := c.Call(ctx, "config/read", params, &result); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(result.Config.MCPServers))
+	for name := range result.Config.MCPServers {
+		names = append(names, name)
+	}
+	return names, nil
+}
+
 func (c *Client) StartThread(ctx context.Context, params ThreadStartParams) (*ThreadStartResult, error) {
 	var result ThreadStartResult
 	if err := c.Call(ctx, "thread/start", params, &result); err != nil {

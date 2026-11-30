@@ -82,6 +82,9 @@ It checks UTF-8 byte counts at turn boundaries before publishing the snapshot.
 Opening a session does not cancel a native turn. Idle restored sessions revalidate
 on access after a native timestamp change or one minute. Active turns keep streaming.
 See [ADR-0170](ADR/0170.verify-antigravity-history-on-load.md).
+After a successful Codex turn, the Agent generates a short title for an unnamed
+thread and syncs it through the session index. The title appears after the
+reply. See [ADR-0173](ADR/0173.generate-codex-session-titles.md).
 Recent views use metadata-only account hints and authorized history revalidation.
 
 ## Web

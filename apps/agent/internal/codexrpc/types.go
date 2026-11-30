@@ -96,6 +96,7 @@ type Thread struct {
 	Cwd             string       `json:"cwd,omitempty"`
 	Name            string       `json:"name,omitempty"`
 	Preview         string       `json:"preview,omitempty"`
+	Ephemeral       bool         `json:"ephemeral,omitempty"`
 	Model           string       `json:"model,omitempty"`
 	ModelProvider   string       `json:"modelProvider,omitempty"`
 	ReasoningEffort string       `json:"reasoningEffort,omitempty"`
@@ -118,11 +119,15 @@ type ThreadListResult struct {
 }
 
 type ThreadStartParams struct {
-	Cwd               string `json:"cwd,omitempty"`
-	Model             string `json:"model,omitempty"`
-	ApprovalPolicy    string `json:"approvalPolicy,omitempty"`
-	ApprovalsReviewer string `json:"approvalsReviewer,omitempty"`
-	Sandbox           string `json:"sandbox,omitempty"`
+	ModelProvider     string         `json:"modelProvider,omitempty"`
+	BaseInstructions  string         `json:"baseInstructions,omitempty"`
+	Ephemeral         bool           `json:"ephemeral,omitempty"`
+	Config            map[string]any `json:"config,omitempty"`
+	Cwd               string         `json:"cwd,omitempty"`
+	Model             string         `json:"model,omitempty"`
+	ApprovalPolicy    string         `json:"approvalPolicy,omitempty"`
+	ApprovalsReviewer string         `json:"approvalsReviewer,omitempty"`
+	Sandbox           string         `json:"sandbox,omitempty"`
 }
 
 type ThreadStartResult struct {
