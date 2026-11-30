@@ -29,6 +29,10 @@ and empty states separately. Failed loads offer a retry; failed refreshes keep
 the last loaded list. See
 [ADR-0162](docs/ADR/0162.pi-model-catalog-record-isolation.md).
 
+The Web loads the active project session list and archive count from the Cloud
+project catalog. It loads archived pages when the user expands the archive. See
+[ADR-0174](docs/ADR/0174.use-cloud-project-session-catalog.md).
+
 ## Workspace
 
 - `apps/cloud`: Go Cloud server for auth, devices, WebSocket tunnels, and API routing.

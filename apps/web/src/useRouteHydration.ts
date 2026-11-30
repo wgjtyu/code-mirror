@@ -554,9 +554,11 @@ export function useRouteHydration({
           setSelectedDeviceId(route.deviceId);
         }
 
+        let enteredProject = false;
         if ("projectId" in route && route.projectId) {
           const projectRouteKey = `${route.deviceId}:${route.projectId}`;
-          if (lastProjectRouteRef.current !== projectRouteKey) {
+          enteredProject = lastProjectRouteRef.current !== projectRouteKey;
+          if (enteredProject) {
             lastProjectRouteRef.current = projectRouteKey;
             useWebStore.getState().bindProjectContext(route.deviceId, "");
           }
@@ -629,7 +631,6 @@ export function useRouteHydration({
           await loadSessions(project.directory, {
             activateSession: isMobileConsole,
             deviceId: route.deviceId,
-            piProjectId: route.projectId,
             signal,
           });
           if (!isCurrentHydration()) return;
@@ -740,9 +741,13 @@ export function useRouteHydration({
             projectID: session.projectId,
             ...(lastActivityTime !== undefined ? { lastActivityTime } : {}),
           };
-          const nextSessions = existingIndex >= 0
-            ? currentSessions.map((candidate, index) => index === existingIndex ? routedSession : candidate)
-            : sortSessionsByActivity([...currentSessions, routedSession]);
+          // 旧版设备列表缓存没有归档状态，进入项目时只恢复已确认的活跃会话。
+          const activeSessions = enteredProject
+              ? currentSessions.filter((candidate) => candidate.preferenceState === "normal" || candidate.preferenceState === "starred")
+              : currentSessions;
+          const nextSessions = activeSessions.some((candidate) => candidate.id === session.id)
+              ? activeSessions.map((candidate) => candidate.id === session.id ? routedSession : candidate)
+              : sortSessionsByActivity([...activeSessions, routedSession]);
           store.rememberSessionProjects([routedSession], project.directory, route.deviceId);
           store.setProjectSessionCache(
             projectKey,
@@ -758,7 +763,7 @@ export function useRouteHydration({
           bindSelectedSession(route.deviceId, route.sessionId);
         }
 
-        if (!isValidPiSessionId(route.sessionId)) {
+        if (enteredProject || !isValidPiSessionId(route.sessionId)) {
           void revalidateSessions(project.directory, {
             deviceId: route.deviceId,
             preserveSessionId: route.sessionId,

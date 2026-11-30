@@ -454,13 +454,9 @@ export function App() {
   const hasPendingInteractionForSession = (sessionID: string) => pendingPiApprovals.some(
     (approval) => approval.deviceId === selectedDeviceId && approval.sessionId === sessionID,
   );
+  // 路由已提供项目 ID。Cloud 负责核对权限并返回带归档状态的会话目录。
   const routeProjectId = projectIdForDeviceRoute(currentRoute, selectedDeviceId);
-  const routeProjectResourceId = projectResourcesRef.current.find(
-    (project) =>
-      project.deviceId === selectedDeviceId &&
-      project.id === routeProjectId,
-  )?.id || "";
-  preferenceAwareProjectRef.current = Boolean(routeProjectResourceId);
+  preferenceAwareProjectRef.current = Boolean(routeProjectId);
   preferenceAwareProjectPathsRef.current = new Set(
     projectResourcesRef.current
       .filter((project) => project.deviceId === selectedDeviceId && project.id)
@@ -501,7 +497,7 @@ export function App() {
     scrollMessagesToEnd,
     selectedDeviceId,
     selectedSessionId,
-    projectResourceId: routeProjectResourceId,
+    projectResourceId: routeProjectId,
     setBusyAction,
     setError,
     setMessagesLoading,
@@ -514,7 +510,7 @@ export function App() {
   usePiProjectSessionActivity({
     userId: currentUser?.id || "",
     deviceId: selectedDeviceId,
-    projectId: routeProjectResourceId,
+    projectId: routeProjectId,
     directory: activeDirectory,
     deviceOnline: devices.some((device) => device.id === selectedDeviceId && device.online && !device.revoked),
     selectedSessionId,
@@ -1587,15 +1583,15 @@ export function App() {
           : "";
       loadSessionMessages(session, project?.id || routedProjectId);
     },
-    onPreferenceChange: routeProjectResourceId
+    onPreferenceChange: routeProjectId
       ? setSessionPreference
       : undefined,
-    preferencePendingSessionIds: routeProjectResourceId
+    preferencePendingSessionIds: routeProjectId
       ? preferencePendingSessionIds
       : undefined,
-    toggleArchived: routeProjectResourceId ? toggleArchived : undefined,
+    toggleArchived: routeProjectId ? toggleArchived : undefined,
     onDeleteSession:
-      routeProjectResourceId &&
+      routeProjectId &&
       projectsAuthoritativelyFetched &&
       sessionsAuthoritativelyFetched
         ? (session) => {

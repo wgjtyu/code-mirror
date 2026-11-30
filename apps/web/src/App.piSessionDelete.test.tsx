@@ -67,6 +67,70 @@ afterEach(() => {
   resetStore();
 });
 
+it.each([
+    ["project list", ""],
+    ["chat link", `/${piSessionId}`],
+])("loads the active catalog once from a %s while project resources are pending", async (_entry, suffix) => {
+    let releaseProjectResources!: () => void;
+    const pendingProjectResources = new Promise<void>((resolve) => {
+        releaseProjectResources = resolve;
+    });
+    const catalogPath = `/api/resources/projects/${piProjectId}/sessions`;
+    const fetchMock = mockFetch([
+        { path: "/api/me", body: user("alice", "member") },
+        { path: "/api/devices", body: { devices: [device] } },
+        { path: "/api/resources/projects", delay: pendingProjectResources, body: { projects: [piProjectResource] } },
+        { path: "/api/resources/sessions", body: { sessions: [piSessionResource] } },
+        { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+        { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "project.list", body: { projects: [piProject] } },
+        { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "session.get", body: { session: piSession } },
+        { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "chat.history", body: { messages: [] } },
+        {
+            path: "/api/devices/dev_1/coding-agent",
+            codingAgentOperation: "session.list",
+            body: { sessions: [piSession, { ...piSession, id: "native_archived", title: "Archived Pi session" }] },
+        },
+        {
+            path: catalogPath,
+            section: "active",
+            body: {
+                items: [
+                    { ...piSession, directory: piProjectResource.directory, preferenceState: "normal" },
+                    {
+                        ...piSession,
+                        id: "native_second",
+                        title: "Second active Pi session",
+                        directory: piProjectResource.directory,
+                        preferenceState: "normal",
+                    },
+                ],
+                archivedCount: 1,
+                preferenceRevision: "1",
+                catalogRevision: "rev",
+                truncated: false,
+            },
+        },
+    ], { matchByPath: true });
+
+    try {
+        renderApp(`/devices/dev_1/projects/${piProjectId}/sessions${suffix}`);
+
+        expect(await screen.findByText("Second active Pi session")).toBeInTheDocument();
+        expect(screen.queryByText("Archived Pi session")).not.toBeInTheDocument();
+        expect(await screen.findByRole("button", { name: "Archived sessions (1)" })).toBeInTheDocument();
+        const activeCatalogCalls = fetchMock.mock.calls.filter(([input]) => {
+            const url = new URL(String(input), "http://localhost");
+            return url.pathname === catalogPath && url.searchParams.get("section") === "active";
+        });
+        expect(activeCatalogCalls).toHaveLength(1);
+        expect(fetchMock.mock.calls.some(([, init]) =>
+            String(init?.body ?? "").includes('"operation":"session.list"'),
+        )).toBe(false);
+    } finally {
+        releaseProjectResources();
+    }
+});
+
 describe("Pi session deletion", () => {
   it("opens the shared delete menu and issues the resource DELETE", async () => {
     const fetchMock = mockFetch(
