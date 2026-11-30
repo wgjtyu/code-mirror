@@ -427,6 +427,128 @@ test('approvalReview uses the configured independent model and accepts only allo
   }
 })
 
+test('approval.review with transcript runs without an active Pi session and disposes standalone runtime', async () => {
+    const catalog = new SidecarSessionCatalog()
+    let capturedContent = ''
+    let transformedHeaders: Record<string, string | null> | undefined
+    let standaloneDisposed = 0
+    let reviewerResponse = '{"decision":"allow","reason":"Safe workspace test command."}'
+    const reviewModel = { provider: 'review-provider', id: 'review-model' }
+    const reloadedModelRuntime = {
+        getAvailableSnapshot: () => [reviewModel],
+        completeSimple: async (_model: unknown, context: { messages: Array<{ content: string }> }, options?: { transformHeaders?: (headers: Record<string, string | null>) => Promise<Record<string, string | null>> }) => {
+            capturedContent = context.messages[0]?.content ?? ''
+            if (options?.transformHeaders) {
+                transformedHeaders = await options.transformHeaders({ authorization: 'Bearer test' })
+            }
+            return { content: [{ type: 'text', text: reviewerResponse }] }
+        },
+    }
+    catalog.setModelRuntimeReload(async () => reloadedModelRuntime)
+    catalog.setSessionManager({
+        ...makeSessionManager([]),
+        inMemory: (cwd = '/work/proj') => ({
+            list: async () => [],
+            getSessionId: () => 'in-memory',
+            getCwd: () => cwd,
+            appendSessionInfo: () => 'info',
+        }),
+    } as unknown as never)
+    catalog.setModelRuntimeFactory(async () => ({
+        session: {
+            extensionRunner: {
+                getModel: () => undefined,
+                emitBeforeProviderHeaders: async (headers: Record<string, string | null>) => ({ ...headers, 'x-reviewer': 'standalone' }),
+            },
+            abort: async () => undefined,
+        },
+        dispose: async () => { standaloneDisposed += 1 },
+    }) as unknown as never)
+
+    const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
+    try {
+        const allowResult = await bridge.handle('approval.review', {
+            cwd: '/work/proj',
+            sessionId: 'agy-session-1',
+            providerId: 'review-provider',
+            modelId: 'review-model',
+            tool: 'bash',
+            command: 'go test ./...',
+            policy: 'balanced-v2',
+            transcript: 'user: run the Go test suite',
+        })
+        assert.deepEqual(allowResult, {
+            status: 200,
+            ok: true,
+            body: {
+                decision: 'allow',
+                reason: 'Safe workspace test command.',
+                providerId: 'review-provider',
+                modelId: 'review-model',
+                policy: 'balanced-v2',
+            },
+        })
+        assert.equal(transformedHeaders?.['x-reviewer'], 'standalone')
+        assert.deepEqual(JSON.parse(capturedContent), {
+            policy: 'balanced-v2',
+            conversation: 'user: run the Go test suite',
+            toolRequest: { tool: 'bash', command: 'go test ./...', cwd: '/work/proj' },
+        })
+
+        reviewerResponse = '{"decision":"escalate","reason":"Destructive command requires user confirmation."}'
+        const escalateResult = await bridge.handle('approval.review', {
+            cwd: '/work/proj',
+            sessionId: 'agy-session-1',
+            providerId: 'review-provider',
+            modelId: 'review-model',
+            tool: 'edit',
+            path: '/outside/secret.txt',
+            policy: 'balanced-v2',
+            transcript: '',
+        })
+        assert.deepEqual(escalateResult, {
+            status: 200,
+            ok: true,
+            body: {
+                decision: 'escalate',
+                reason: 'Destructive command requires user confirmation.',
+                providerId: 'review-provider',
+                modelId: 'review-model',
+                policy: 'balanced-v2',
+            },
+        })
+
+        const nulTranscript = await bridge.handle('approval.review', {
+            cwd: '/work/proj',
+            sessionId: 'agy-session-1',
+            providerId: 'review-provider',
+            modelId: 'review-model',
+            tool: 'bash',
+            command: 'pwd',
+            policy: 'balanced-v2',
+            transcript: 'bad\x00text',
+        })
+        assert.equal(nulTranscript.status, 400)
+        assert.equal(nulTranscript.ok, false)
+
+        const oversizedTranscript = await bridge.handle('approval.review', {
+            cwd: '/work/proj',
+            sessionId: 'agy-session-1',
+            providerId: 'review-provider',
+            modelId: 'review-model',
+            tool: 'bash',
+            command: 'pwd',
+            policy: 'balanced-v2',
+            transcript: 'a'.repeat((24 << 10) + 1),
+        })
+        assert.equal(oversizedTranscript.status, 400)
+        assert.equal(oversizedTranscript.ok, false)
+    } finally {
+        await catalog.disposeAll()
+    }
+    assert.equal(standaloneDisposed, 1)
+})
+
 test('persisted cwd fallback does not replace an explicit active title', async () => {
   const catalog = new SidecarSessionCatalog()
   const persisted = [{ id: 'nat_shared', cwd: '/secret/customer-repository' }]

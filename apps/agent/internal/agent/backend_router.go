@@ -54,6 +54,8 @@ func NewBackendRouterWithDiagnostics(config Config, logger *zap.Logger, diagnost
 	rt.piNotify = piNotify
 	rt.pi = NewPiRuntimeWithObservability(config, logger, diagnostics, piNotify)
 	rt.agy = NewAgyRuntime(config, logger, piNotify)
+	// Antigravity 优先复用 Pi 运行时的实时审批审查器与本地审计库（ADR-0171）。
+	rt.agy.SetApprovalReviewer(rt.pi)
 	// The direct data plane is device-scoped. NewDirectManager takes the
 	// router as its backend, so the assignment must stay after pi is set.
 	rt.direct = NewDirectManager(config.DeviceID, rt)

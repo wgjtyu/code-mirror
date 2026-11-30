@@ -4,8 +4,8 @@ import { sepAlt } from './constants.js'
 import { outputTokensOf, forkEntryIDForMessage, userMessageText } from './chat-messages.js'
 import { METADATA_DISCOVERY_TIMEOUT, SESSION_INFOS_TTL_MS, needsGeneratedSessionTitle, normalizeDisplayTitle, sessionDisplayTitle, sessionFileSize, sessionFileSnapshot } from './session-metadata.js'
 import { activeKey, asRecord, latestIso, nowIso } from './util.js'
-import { runApprovalReview } from './reviewer.js'
-import { SessionBranchError } from './errors.js'
+import { runApprovalReview, runStandaloneApprovalReview } from './reviewer.js'
+import { ApprovalReviewInvocationError, SessionBranchError } from './errors.js'
 import { ChatOperations } from './chat-operations.js'
 import { ModelOperations } from './model-operations.js'
 import type { ApprovalReviewParams, ApprovalReviewResult } from './reviewer.js'
@@ -229,6 +229,10 @@ export class SidecarSessionCatalog {
   private chatRuntimeFactory: ((manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>) | null = null
   private modelRuntimeFactory: ((manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>) | null = null
   private modelRuntimeReload: (() => Promise<unknown>) | null = null
+  // 供外部后端（如 Antigravity）复用的无会话审查运行时，提供用户扩展头钩子并在 disposeAll 时释放。
+  private standaloneReviewerRuntime: AgentSessionRuntimeLike | null = null
+  private standaloneReviewerPromise: Promise<AgentSessionRuntimeLike | null> | null = null
+  private disposingAll = false
 
   setSessionManager(manager: SessionManagerStatic): void {
     this.sessionManager = manager
@@ -898,6 +902,12 @@ export class SidecarSessionCatalog {
   // joins their in-flight promises instead of disposing again. If any cleanup
   // fails it throws an aggregate describing all rejected entries.
   async disposeAll(): Promise<void> {
+    this.disposingAll = true
+    if (this.standaloneReviewerPromise) {
+        await Promise.allSettled([this.standaloneReviewerPromise])
+    }
+    const standaloneReviewer = this.standaloneReviewerRuntime
+    this.standaloneReviewerRuntime = null
     const entries = [...this.active.entries()]
     for (const [, entry] of entries) {
         entry.closing = true
@@ -917,6 +927,7 @@ export class SidecarSessionCatalog {
       ...entries.map(([, entry]) => this.disposeEntry(entry)),
       ...cleanupEntries.map(([, entry]) => this.disposeEntry(entry)),
       ...closing,
+      ...(standaloneReviewer ? [this.disposeRuntime(standaloneReviewer)] : []),
     ])
     const attempted = [...entries, ...cleanupEntries]
     for (const [index, [key, entry]] of attempted.entries()) {
@@ -1018,7 +1029,48 @@ export class SidecarSessionCatalog {
   }
 
   async approvalReview(params: ApprovalReviewParams): Promise<ApprovalReviewResult> {
-    return runApprovalReview(this.activeEntry(params.cwd, params.sessionId), params)
+    if (params.transcript === undefined) {
+        return runApprovalReview(this.activeEntry(params.cwd, params.sessionId), params)
+    }
+    if (this.disposingAll || params.signal?.aborted) {
+        throw new ApprovalReviewInvocationError('reviewer_runtime_unavailable')
+    }
+    let modelRuntime: AgentSessionRuntimeLike['session']['modelRuntime'] | undefined
+    if (this.modelRuntimeReload) {
+        try {
+            modelRuntime = (await this.modelRuntimeReload()) as AgentSessionRuntimeLike['session']['modelRuntime'] | undefined
+        } catch {
+            // 刷新 models.json 失败时由后续兜底或 fail-closed 处理。
+        }
+    }
+    const standalone = await this.ensureStandaloneReviewerRuntime(params.cwd)
+    return runStandaloneApprovalReview({
+        modelRuntime: modelRuntime ?? standalone?.session.modelRuntime,
+        extensionRunner: standalone?.session.extensionRunner,
+    }, params)
+  }
+
+  private async ensureStandaloneReviewerRuntime(cwd: string): Promise<AgentSessionRuntimeLike | null> {
+    if (this.disposingAll) return null
+    if (this.standaloneReviewerRuntime) return this.standaloneReviewerRuntime
+    if (this.standaloneReviewerPromise) return this.standaloneReviewerPromise
+    if (!this.modelRuntimeFactory || !this.sessionManager?.inMemory) return null
+    const factory = this.modelRuntimeFactory
+    const manager = this.sessionManager.inMemory(cwd)
+    const creation = factory(manager, cwd).then(async (runtime) => {
+        if (this.disposingAll) {
+            await this.disposeRuntime(runtime).catch(() => undefined)
+            return null
+        }
+        this.standaloneReviewerRuntime = runtime
+        return runtime
+    }).catch(() => null)
+    this.standaloneReviewerPromise = creation
+    try {
+        return await creation
+    } finally {
+        if (this.standaloneReviewerPromise === creation) this.standaloneReviewerPromise = null
+    }
   }
 
   private async chatEntry(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<ActiveEntry> {

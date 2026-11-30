@@ -415,9 +415,14 @@ func (r *AgyRuntime) unregisterSubscriber(id string, token uint64) {
 	delete(r.subscribers, id)
 }
 
-// handlePermissionRequest turns an ACP permission request into a pending
-// approval and blocks this request handler until the user answers. It runs on
-// its own goroutine, so the ACP reader keeps processing updates (ADR-0165).
+const (
+	agyReviewerMaxMessages        = 10
+	agyReviewerMaxTranscriptBytes = 24 << 10
+)
+
+// handlePermissionRequest turns an ACP permission request into an auto-review
+// or pending approval and blocks this request handler until decided. It runs on
+// its own goroutine, so the ACP reader keeps processing updates (ADR-0165, ADR-0171).
 func (r *AgyRuntime) handlePermissionRequest(method string, params json.RawMessage) (any, error) {
 	if method != "session/request_permission" {
 		return nil, &acp.RPCError{Code: -32601, Message: "unsupported request " + method}
@@ -426,18 +431,112 @@ func (r *AgyRuntime) handlePermissionRequest(method string, params json.RawMessa
 	if err := json.Unmarshal(params, &request); err != nil {
 		return nil, &acp.RPCError{Code: -32602, Message: "invalid permission request"}
 	}
+	cancelledResponse := acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}
 	sessionCwd := ""
+	transcript := ""
 	r.mu.Lock()
+	if r.stopped || r.deleted[request.SessionID] {
+		r.mu.Unlock()
+		return cancelledResponse, nil
+	}
 	if session := r.sessions[request.SessionID]; session != nil {
 		sessionCwd = session.Cwd
+		transcript = agyRecentTranscriptLocked(session)
 	}
+	reviewer := r.reviewer
 	r.mu.Unlock()
 	approval, err := agyApproval(request, sessionCwd)
 	if err != nil {
 		return nil, &acp.RPCError{Code: -32602, Message: err.Error()}
 	}
-	pending := &agyPendingApproval{approval: approval, options: request.Options, outcome: make(chan acp.PermissionResponse, 1), session: request.SessionID}
+
+	auditCwd := ""
+	if sessionCwd != "" {
+		if canonical, ok := r.canonicalCwd(sessionCwd); ok {
+			auditCwd = canonical
+		}
+	}
+	var auditStore *PiApprovalStore
+	auditID := ""
+	if reviewer != nil && r.config.DeviceID != "" && auditCwd != "" {
+		if store, storeErr := reviewer.ApprovalStore(); storeErr == nil && store != nil {
+			candidateID := newAgyAuditID()
+			audit := protocol.PiApprovalHistoryItem{
+				ID:          candidateID,
+				SessionID:   request.SessionID,
+				Tool:        approval.Tool,
+				Path:        approval.Path,
+				Command:     approval.Command,
+				Status:      protocol.PiApprovalStatusPending,
+				RequestedAt: time.Now().UTC().Format(time.RFC3339Nano),
+			}
+			if recordErr := store.RecordHistory(r.config.DeviceID, request.SessionID, auditCwd, audit); recordErr != nil {
+				r.logger.Debug("agy approval history start failed", zap.String("session", request.SessionID), zap.Error(recordErr))
+			} else {
+				auditStore = store
+				auditID = candidateID
+			}
+		}
+	}
+
+	// 与 Pi 保持一致：启用审查器时优先交给独立模型审查，低风险请求直接单次放行（ADR-0171）。
+	if reviewer != nil {
+		reviewKey := approval.ID
+		reviewCtx, reviewCancel, ok := r.registerReview(request.SessionID, reviewKey)
+		if !ok {
+			r.completeAgyAudit(auditStore, auditID, protocol.PiApprovalStatusCanceled, "tool_canceled")
+			return cancelledResponse, nil
+		}
+		reviewCwd := auditCwd
+		if reviewCwd == "" {
+			reviewCwd = sessionCwd
+		}
+		if reviewCwd == "" {
+			reviewCwd = agyWorkDir(r.workspace)
+		}
+		review := reviewer.ReviewExternalApproval(reviewCtx, agyApprovalReviewRequest{
+			SessionID:  request.SessionID,
+			CWD:        reviewCwd,
+			Tool:       approval.Tool,
+			Path:       approval.Path,
+			Command:    approval.Command,
+			Transcript: transcript,
+		})
+		r.unregisterReview(request.SessionID, reviewKey)
+		reviewCanceled := reviewCtx.Err() != nil
+		reviewCancel()
+		if reviewCanceled {
+			r.completeAgyAudit(auditStore, auditID, protocol.PiApprovalStatusCanceled, "tool_canceled")
+			return cancelledResponse, nil
+		}
+		if review.Enabled {
+			now := time.Now().UTC()
+			if auditStore != nil && auditID != "" {
+				if reviewErr := auditStore.RecordReview(r.config.DeviceID, auditID, review.Outcome, review.ProviderID, review.ModelID, review.Policy, review.Reason, review.DurationMs, now); reviewErr != nil {
+					r.logger.Debug("agy approval review history failed", zap.String("session", request.SessionID), zap.Error(reviewErr))
+				}
+			}
+			switch review.Outcome {
+			case protocol.PiApprovalReviewAllow:
+				if optionID := agyPermissionOptionID(request.Options, "allow_once"); optionID != "" {
+					// ACP 不回传单次授权对应工具的完成回执，放行返回后即记为完成。
+					r.completeAgyAudit(auditStore, auditID, protocol.PiApprovalStatusSucceeded, "")
+					return acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "selected", OptionID: optionID}}, nil
+				}
+			case protocol.PiApprovalReviewEscalate:
+				// 只在模型明确升级给人工时展示模型理由；内部错误码保留在审计历史中（ADR-0072）。
+				approval.ReviewerFeedback = truncateText(strings.ReplaceAll(review.Reason, "\x00", ""), protocol.MaxPiApprovalFeedbackBytes)
+			}
+		}
+	}
+
+	pending := &agyPendingApproval{approval: approval, options: request.Options, outcome: make(chan agyApprovalResolution, 1), session: request.SessionID}
 	r.mu.Lock()
+	if r.stopped || r.deleted[request.SessionID] {
+		r.mu.Unlock()
+		r.completeAgyAudit(auditStore, auditID, protocol.PiApprovalStatusCanceled, "tool_canceled")
+		return cancelledResponse, nil
+	}
 	r.approvals[approval.ID] = pending
 	session := r.sessions[request.SessionID]
 	if session != nil {
@@ -450,19 +549,129 @@ func (r *AgyRuntime) handlePermissionRequest(method string, params json.RawMessa
 	}
 
 	select {
-	case response := <-pending.outcome:
+	case resolution := <-pending.outcome:
+		if auditStore != nil && auditID != "" {
+			now := time.Now().UTC()
+			switch {
+			case resolution.canceled:
+				r.completeAgyAudit(auditStore, auditID, protocol.PiApprovalStatusCanceled, "tool_canceled")
+			case resolution.decision == protocol.PiApprovalDecisionReject:
+				if err := auditStore.DecideHistory(r.config.DeviceID, auditID, protocol.PiApprovalDecisionReject, protocol.PiApprovalSourceUser, now); err != nil {
+					r.logger.Debug("agy approval reject history failed", zap.String("session", request.SessionID), zap.Error(err))
+				}
+			default:
+				if err := auditStore.DecideHistory(r.config.DeviceID, auditID, protocol.PiApprovalDecisionOnce, protocol.PiApprovalSourceUser, now); err != nil {
+					r.logger.Debug("agy approval allow history failed", zap.String("session", request.SessionID), zap.Error(err))
+				}
+				r.completeAgyAudit(auditStore, auditID, protocol.PiApprovalStatusSucceeded, "")
+			}
+		}
 		r.emitApprovals(request.SessionID)
-		return response, nil
+		return resolution.response, nil
 	case <-time.After(agyApprovalLimit):
 		r.mu.Lock()
 		delete(r.approvals, approval.ID)
 		r.mu.Unlock()
+		r.completeAgyAudit(auditStore, auditID, protocol.PiApprovalStatusExpired, "approval_expired")
 		r.emitApprovals(request.SessionID)
-		return acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}, nil
+		return cancelledResponse, nil
 	}
 }
 
-// cancelApprovals 结束某个会话的所有待审批请求，并广播空快照。
+func (r *AgyRuntime) registerReview(sessionID, key string) (context.Context, context.CancelFunc, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped || r.deleted[sessionID] {
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if r.reviewCancels[sessionID] == nil {
+		r.reviewCancels[sessionID] = map[string]context.CancelFunc{}
+	}
+	r.reviewCancels[sessionID][key] = cancel
+	return ctx, cancel, true
+}
+
+func (r *AgyRuntime) unregisterReview(sessionID, key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if byKey := r.reviewCancels[sessionID]; byKey != nil {
+		delete(byKey, key)
+		if len(byKey) == 0 {
+			delete(r.reviewCancels, sessionID)
+		}
+	}
+}
+
+func (r *AgyRuntime) cancelSessionReviewsLocked(sessionID string) {
+	byKey := r.reviewCancels[sessionID]
+	if len(byKey) == 0 {
+		return
+	}
+	for _, cancel := range byKey {
+		cancel()
+	}
+	delete(r.reviewCancels, sessionID)
+}
+
+func (r *AgyRuntime) cancelAllReviewsLocked() {
+	for sessionID, byKey := range r.reviewCancels {
+		for _, cancel := range byKey {
+			cancel()
+		}
+		delete(r.reviewCancels, sessionID)
+	}
+}
+
+func (r *AgyRuntime) completeAgyAudit(store *PiApprovalStore, auditID, status, errorCode string) {
+	if store == nil || auditID == "" || r.config.DeviceID == "" {
+		return
+	}
+	if err := store.CompleteHistory(r.config.DeviceID, auditID, status, errorCode, time.Now().UTC()); err != nil {
+		r.logger.Debug("agy approval history completion failed", zap.String("auditID", auditID), zap.Error(err))
+	}
+}
+
+func agyPermissionOptionID(options []acp.PermissionOption, wantKind string) string {
+	for _, option := range options {
+		if option.Kind == wantKind {
+			return option.OptionID
+		}
+	}
+	return ""
+}
+
+// agyRecentTranscriptLocked 提取最近 10 条带文本的对话消息供独立审查器参考，
+// 与 Pi sidecar 的 24 KiB UTF-8 截断上限对齐。
+func agyRecentTranscriptLocked(session *agySession) string {
+	if session == nil || len(session.Messages) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, agyReviewerMaxMessages)
+	for i := len(session.Messages) - 1; i >= 0 && len(parts) < agyReviewerMaxMessages; i-- {
+		msg := session.Messages[i]
+		text := strings.TrimSpace(msg.Text)
+		if text == "" {
+			continue
+		}
+		parts = append(parts, msg.Role+": "+text)
+	}
+	for left, right := 0, len(parts)-1; left < right; left, right = left+1, right-1 {
+		parts[left], parts[right] = parts[right], parts[left]
+	}
+	joined := strings.ReplaceAll(strings.Join(parts, "\n\n"), "\x00", "")
+	return truncateText(joined, agyReviewerMaxTranscriptBytes)
+}
+
+func newAgyAuditID() string {
+	buffer := make([]byte, 8)
+	if _, err := rand.Read(buffer); err != nil {
+		return "pitr_agy00000000"
+	}
+	return "pitr_agy_" + hex.EncodeToString(buffer)
+}
+
+// cancelApprovals 结束某个会话的所有待审批请求与在途自动审查，并广播空快照。
 // 取消、关闭、删除与清空审批都必须走这里，避免 Web 一直显示旧卡片。
 func (r *AgyRuntime) cancelApprovals(sessionID string) {
 	if sessionID == "" {
@@ -470,13 +679,14 @@ func (r *AgyRuntime) cancelApprovals(sessionID string) {
 	}
 	changed := false
 	r.mu.Lock()
+	r.cancelSessionReviewsLocked(sessionID)
 	for approvalID, pending := range r.approvals {
 		if pending.session != sessionID {
 			continue
 		}
 		delete(r.approvals, approvalID)
 		select {
-		case pending.outcome <- acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}:
+		case pending.outcome <- agyApprovalResolution{response: acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}, canceled: true}:
 		default:
 		}
 		changed = true

@@ -1138,3 +1138,349 @@ func TestAgyRuntimeWatchdogSkipsPendingApproval(t *testing.T) {
 	}
 	waitForAgyIdle(t, runtime, project, "sess-approval")
 }
+
+type stubAgyReviewer struct {
+	mu       sync.Mutex
+	requests []agyApprovalReviewRequest
+	store    *PiApprovalStore
+	reviewFn func(ctx context.Context, req agyApprovalReviewRequest) agyApprovalReviewResult
+}
+
+func (s *stubAgyReviewer) ReviewExternalApproval(ctx context.Context, req agyApprovalReviewRequest) agyApprovalReviewResult {
+	s.mu.Lock()
+	s.requests = append(s.requests, req)
+	fn := s.reviewFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return agyApprovalReviewResult{Enabled: false}
+}
+
+func (s *stubAgyReviewer) ApprovalStore() (*PiApprovalStore, error) {
+	return s.store, nil
+}
+
+func TestAgyRuntimeAutoApprovesWithLLMReviewerAndAuditsHistory(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openPiApprovalStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("open approval store: %v", err)
+	}
+	defer store.Close()
+
+	var permissionReply acp.PermissionResponse
+	stub := &stubAgyClient{nextID: "sess-auto"}
+	stub.promptFn = func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error) {
+		stub.mu.Lock()
+		onRequest := stub.onRequest
+		stub.mu.Unlock()
+		answer, reqErr := onRequest("session/request_permission", json.RawMessage(`{"sessionId":"sess-auto","toolCall":{"toolCallId":"call-auto","title":"Run tests","kind":"execute","status":"pending","rawInput":{"CommandLine":"go test ./..."}},"options":[{"optionId":"allow-1","name":"Allow once","kind":"allow_once"},{"optionId":"deny-1","name":"Reject once","kind":"reject_once"}]}`))
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		permissionReply = answer.(acp.PermissionResponse)
+		return &acp.PromptResult{StopReason: "end_turn"}, nil
+	}
+
+	notify := NewPiNotifyEmitter(zap.NewNop())
+	reviewer := &stubAgyReviewer{
+		store: store,
+		reviewFn: func(ctx context.Context, req agyApprovalReviewRequest) agyApprovalReviewResult {
+			return agyApprovalReviewResult{
+				Enabled:    true,
+				Outcome:    protocol.PiApprovalReviewAllow,
+				Reason:     "Safe workspace test execution.",
+				ProviderID: "review-provider",
+				ModelID:    "review-model",
+				Policy:     piApprovalReviewPolicy,
+				DurationMs: 42,
+			}
+		},
+	}
+	runtime := NewAgyRuntime(Config{DeviceID: "device-test", WorkspaceRoots: []string{root}}, zap.NewNop(), notify)
+	runtime.SetApprovalReviewer(reviewer)
+	runtime.newClient = func(context.Context) (agyClient, error) { return stub, nil }
+	if err := runtime.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer runtime.Stop()
+
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.create","cwd":"`+project+`","backend":"agy"}`)); !response.OK {
+		t.Fatalf("create: %+v", response)
+	}
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.prompt","cwd":"`+project+`","nativeId":"sess-auto","prompt":"please run go tests","backend":"agy"}`)); !response.OK {
+		t.Fatalf("prompt: %+v", response)
+	}
+	waitForAgyIdle(t, runtime, project, "sess-auto")
+
+	if permissionReply.Outcome.Outcome != "selected" || permissionReply.Outcome.OptionID != "allow-1" {
+		t.Fatalf("permission reply = %+v, want selected allow-1", permissionReply)
+	}
+	reviewer.mu.Lock()
+	if len(reviewer.requests) != 1 {
+		reviewer.mu.Unlock()
+		t.Fatalf("review requests = %d, want 1", len(reviewer.requests))
+	}
+	req := reviewer.requests[0]
+	reviewer.mu.Unlock()
+	if req.Tool != protocol.PiApprovalToolBash || req.Command != "go test ./..." || !strings.Contains(req.Transcript, "user: please run go tests") {
+		t.Fatalf("review request = %+v", req)
+	}
+	notifyCtx, notifyCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer notifyCancel()
+	for {
+		ev, ok := notify.next(notifyCtx)
+		if !ok {
+			break
+		}
+		notify.processed()
+		if ev.Kind == protocol.PiNotifyApprovalPending {
+			t.Fatalf("auto-approved request should not emit pending notification: %+v", ev)
+		}
+	}
+
+	historyResp, err := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"approval.history","cwd":"`+project+`","nativeId":"sess-auto","offset":0,"limit":10,"backend":"agy"}`))
+	if err != nil || !historyResp.OK {
+		t.Fatalf("approval.history: err=%v resp=%+v", err, historyResp)
+	}
+	var history protocol.PiApprovalHistoryResult
+	if err := json.Unmarshal(historyResp.Body, &history); err != nil {
+		t.Fatalf("decode history: %v", err)
+	}
+	if len(history.Items) != 1 {
+		t.Fatalf("history items = %+v, want 1", history.Items)
+	}
+	item := history.Items[0]
+	if item.Decision != protocol.PiApprovalDecisionOnce || item.DecisionSource != protocol.PiApprovalSourceLLM || item.ReviewerOutcome != protocol.PiApprovalReviewAllow || item.Status != protocol.PiApprovalStatusSucceeded || item.ProviderID != "review-provider" || item.ModelID != "review-model" {
+		t.Fatalf("history item = %+v", item)
+	}
+
+	// 删除会话必须同步清理本地审批历史。
+	if delResp, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.delete","cwd":"`+project+`","nativeId":"sess-auto","backend":"agy"}`)); !delResp.OK {
+		t.Fatalf("delete: %+v", delResp)
+	}
+	canonicalProject, _ := filepath.EvalSymlinks(project)
+	afterDelete, err := store.ListHistory("device-test", "sess-auto", canonicalProject, 0, 10)
+	if err != nil {
+		t.Fatalf("list after delete: %v", err)
+	}
+	if len(afterDelete.Items) != 0 {
+		t.Fatalf("history not deleted: %+v", afterDelete.Items)
+	}
+}
+
+func TestAgyRuntimeEscalatesAndFailsClosedToHumanApproval(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openPiApprovalStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("open approval store: %v", err)
+	}
+	defer store.Close()
+
+	var results []acp.PermissionResponse
+	stub := &stubAgyClient{nextID: "sess-escalate"}
+	stub.promptFn = func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error) {
+		stub.mu.Lock()
+		onRequest := stub.onRequest
+		stub.mu.Unlock()
+		first, err := onRequest("session/request_permission", json.RawMessage(`{"sessionId":"sess-escalate","toolCall":{"toolCallId":"call-1","title":"Delete","kind":"execute","status":"pending","rawInput":{"CommandLine":"rm -rf build"}},"options":[{"optionId":"allow-1","name":"Allow once","kind":"allow_once"},{"optionId":"deny-1","name":"Reject once","kind":"reject_once"}]}`))
+		if err != nil {
+			return nil, err
+		}
+		second, err := onRequest("session/request_permission", json.RawMessage(`{"sessionId":"sess-escalate","toolCall":{"toolCallId":"call-2","title":"Network","kind":"execute","status":"pending","rawInput":{"CommandLine":"curl https://example.com"}},"options":[{"optionId":"allow-2","name":"Allow once","kind":"allow_once"},{"optionId":"deny-2","name":"Reject once","kind":"reject_once"}]}`))
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, first.(acp.PermissionResponse), second.(acp.PermissionResponse))
+		return &acp.PromptResult{StopReason: "end_turn"}, nil
+	}
+
+	callNum := 0
+	reviewer := &stubAgyReviewer{
+		store: store,
+		reviewFn: func(ctx context.Context, req agyApprovalReviewRequest) agyApprovalReviewResult {
+			callNum++
+			if callNum == 1 {
+				return agyApprovalReviewResult{
+					Enabled:    true,
+					Outcome:    protocol.PiApprovalReviewEscalate,
+					Reason:     "Deleting files requires human confirmation.",
+					ProviderID: "review-provider",
+					ModelID:    "review-model",
+					Policy:     piApprovalReviewPolicy,
+					DurationMs: 18,
+				}
+			}
+			return agyApprovalReviewResult{
+				Enabled:    true,
+				Outcome:    protocol.PiApprovalReviewError,
+				Reason:     "reviewer_provider_unavailable",
+				ProviderID: "review-provider",
+				ModelID:    "review-model",
+				Policy:     piApprovalReviewPolicy,
+				DurationMs: 9,
+			}
+		},
+	}
+
+	runtime := NewAgyRuntime(Config{DeviceID: "device-test", WorkspaceRoots: []string{root}}, zap.NewNop(), nil)
+	runtime.SetApprovalReviewer(reviewer)
+	runtime.newClient = func(context.Context) (agyClient, error) { return stub, nil }
+	if err := runtime.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer runtime.Stop()
+
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.create","cwd":"`+project+`","backend":"agy"}`)); !response.OK {
+		t.Fatalf("create: %+v", response)
+	}
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.prompt","cwd":"`+project+`","nativeId":"sess-escalate","prompt":"clean up","backend":"agy"}`)); !response.OK {
+		t.Fatalf("prompt: %+v", response)
+	}
+
+	waitPending := func() protocol.PiApproval {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			runtime.mu.Lock()
+			for _, pending := range runtime.approvals {
+				approval := pending.approval
+				runtime.mu.Unlock()
+				return approval
+			}
+			runtime.mu.Unlock()
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatal("pending approval did not arrive")
+		return protocol.PiApproval{}
+	}
+
+	firstApproval := waitPending()
+	if firstApproval.ReviewerFeedback != "Deleting files requires human confirmation." || firstApproval.Backend != protocol.BackendAgy {
+		t.Fatalf("first approval = %+v", firstApproval)
+	}
+	if resp, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"approval.respond","cwd":"`+project+`","nativeId":"sess-escalate","approvalId":"`+firstApproval.ID+`","decision":"reject","backend":"agy"}`)); !resp.OK {
+		t.Fatalf("reject first: %+v", resp)
+	}
+
+	secondApproval := waitPending()
+	if secondApproval.ReviewerFeedback != "" {
+		t.Fatalf("reviewer error must not populate reviewerFeedback: %q", secondApproval.ReviewerFeedback)
+	}
+	if resp, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"approval.respond","cwd":"`+project+`","nativeId":"sess-escalate","approvalId":"`+secondApproval.ID+`","decision":"once","backend":"agy"}`)); !resp.OK {
+		t.Fatalf("allow second: %+v", resp)
+	}
+	waitForAgyIdle(t, runtime, project, "sess-escalate")
+
+	if len(results) != 2 || results[0].Outcome.OptionID != "deny-1" || results[1].Outcome.OptionID != "allow-2" {
+		t.Fatalf("permission replies = %+v", results)
+	}
+
+	historyResp, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"approval.history","cwd":"`+project+`","nativeId":"sess-escalate","offset":0,"limit":10,"backend":"agy"}`))
+	var history protocol.PiApprovalHistoryResult
+	if err := json.Unmarshal(historyResp.Body, &history); err != nil {
+		t.Fatalf("decode history: %v", err)
+	}
+	if len(history.Items) != 2 {
+		t.Fatalf("history = %+v", history.Items)
+	}
+	byCmd := map[string]protocol.PiApprovalHistoryItem{}
+	for _, item := range history.Items {
+		byCmd[item.Command] = item
+	}
+	if item := byCmd["rm -rf build"]; item.Decision != protocol.PiApprovalDecisionReject || item.DecisionSource != protocol.PiApprovalSourceUser || item.ReviewerOutcome != protocol.PiApprovalReviewEscalate || item.Status != protocol.PiApprovalStatusRejected {
+		t.Fatalf("escalated history item = %+v", item)
+	}
+	if item := byCmd["curl https://example.com"]; item.Decision != protocol.PiApprovalDecisionOnce || item.DecisionSource != protocol.PiApprovalSourceUser || item.ReviewerOutcome != protocol.PiApprovalReviewError || item.Reason != "reviewer_provider_unavailable" || item.Status != protocol.PiApprovalStatusSucceeded {
+		t.Fatalf("error history item = %+v", item)
+	}
+}
+
+func TestAgyRuntimeWatchdogAndCancelDuringLLMReview(t *testing.T) {
+	previous := agyTurnStall
+	agyTurnStall = 150 * time.Millisecond
+	defer func() { agyTurnStall = previous }()
+
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	reviewStarted := make(chan struct{})
+	reviewCanceled := make(chan struct{})
+	var reply acp.PermissionResponse
+	stub := &stubAgyClient{nextID: "sess-review-cancel"}
+	stub.promptFn = func(ctx context.Context, sessionID string, content []acp.ContentBlock) (*acp.PromptResult, error) {
+		stub.mu.Lock()
+		onRequest := stub.onRequest
+		stub.mu.Unlock()
+		ans, err := onRequest("session/request_permission", json.RawMessage(`{"sessionId":"sess-review-cancel","toolCall":{"toolCallId":"call-1","title":"Run","kind":"execute","status":"pending","rawInput":{"CommandLine":"echo slow"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}`))
+		if err != nil {
+			return nil, err
+		}
+		reply = ans.(acp.PermissionResponse)
+		return &acp.PromptResult{StopReason: "cancelled"}, nil
+	}
+	reviewer := &stubAgyReviewer{
+		reviewFn: func(ctx context.Context, req agyApprovalReviewRequest) agyApprovalReviewResult {
+			close(reviewStarted)
+			<-ctx.Done()
+			close(reviewCanceled)
+			return agyApprovalReviewResult{Enabled: true, Outcome: protocol.PiApprovalReviewError, Reason: "reviewer_canceled"}
+		},
+	}
+
+	runtime := NewAgyRuntime(Config{WorkspaceRoots: []string{root}}, zap.NewNop(), nil)
+	runtime.SetApprovalReviewer(reviewer)
+	runtime.newClient = func(context.Context) (agyClient, error) { return stub, nil }
+	if err := runtime.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer runtime.Stop()
+
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"session.create","cwd":"`+project+`","backend":"agy"}`)); !response.OK {
+		t.Fatalf("create: %+v", response)
+	}
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.prompt","cwd":"`+project+`","nativeId":"sess-review-cancel","prompt":"go","backend":"agy"}`)); !response.OK {
+		t.Fatalf("prompt: %+v", response)
+	}
+
+	<-reviewStarted
+	// 等待超过停摆阈值，确认看门狗不会在自动审查进行中误杀轮次。
+	time.Sleep(350 * time.Millisecond)
+	stub.mu.Lock()
+	cancelsBefore := stub.cancelCount
+	stub.mu.Unlock()
+	if cancelsBefore != 0 {
+		t.Fatalf("watchdog canceled a turn while LLM review was running (%d)", cancelsBefore)
+	}
+
+	// 用户取消轮次必须立即中断在途审查，不得再生成人工审批卡片。
+	if response, _ := runtime.Handle(context.Background(), agyEnvelope(t, `{"operation":"chat.cancel","cwd":"`+project+`","nativeId":"sess-review-cancel","backend":"agy"}`)); !response.OK {
+		t.Fatalf("cancel: %+v", response)
+	}
+	select {
+	case <-reviewCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight review was not canceled by chat.cancel")
+	}
+	waitForAgyIdle(t, runtime, project, "sess-review-cancel")
+	if reply.Outcome.Outcome != "cancelled" {
+		t.Fatalf("permission reply after cancel = %+v, want cancelled", reply)
+	}
+	runtime.mu.Lock()
+	pending := len(runtime.approvals)
+	runtime.mu.Unlock()
+	if pending != 0 {
+		t.Fatalf("canceled review leaked %d pending approvals", pending)
+	}
+}

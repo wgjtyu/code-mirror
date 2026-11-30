@@ -136,10 +136,40 @@ type agySession struct {
 	LastEmit    time.Time
 }
 
+type agyApprovalReviewRequest struct {
+	SessionID  string
+	CWD        string
+	Tool       string
+	Path       string
+	Command    string
+	Transcript string
+}
+
+type agyApprovalReviewResult struct {
+	Enabled    bool
+	Outcome    string
+	Reason     string
+	ProviderID string
+	ModelID    string
+	Policy     string
+	DurationMs int64
+}
+
+type agyApprovalReviewer interface {
+	ReviewExternalApproval(ctx context.Context, req agyApprovalReviewRequest) agyApprovalReviewResult
+	ApprovalStore() (*PiApprovalStore, error)
+}
+
+type agyApprovalResolution struct {
+	response acp.PermissionResponse
+	decision string
+	canceled bool
+}
+
 type agyPendingApproval struct {
 	approval protocol.PiApproval
 	options  []acp.PermissionOption
-	outcome  chan acp.PermissionResponse
+	outcome  chan agyApprovalResolution
 	session  string
 }
 
@@ -162,6 +192,7 @@ type AgyRuntime struct {
 	workspaceOK bool
 
 	mu               sync.Mutex
+	reviewer         agyApprovalReviewer
 	state            AgyState
 	lastErr          error
 	client           agyClient
@@ -170,6 +201,7 @@ type AgyRuntime struct {
 	sessions         map[string]*agySession
 	deleted          map[string]bool
 	approvals        map[string]*agyPendingApproval
+	reviewCancels    map[string]map[string]context.CancelFunc
 	loadLocks        map[string]*sync.Mutex
 	cancelTurns      map[string]context.CancelFunc
 	subscribers      map[string]*agySubscriber
@@ -205,21 +237,29 @@ func NewAgyRuntime(config Config, logger *zap.Logger, piNotify *PiNotifyEmitter)
 		roots = append(roots, resolved)
 	}
 	return &AgyRuntime{
-		config:      config,
-		logger:      logger,
-		piNotify:    piNotify,
-		workspace:   roots,
-		workspaceOK: ok,
-		state:       AgyStateStopped,
-		readerSlots: make(chan struct{}, 2),
-		doneCh:      make(chan struct{}),
-		sessions:    map[string]*agySession{},
-		deleted:     map[string]bool{},
-		approvals:   map[string]*agyPendingApproval{},
-		loadLocks:   map[string]*sync.Mutex{},
-		cancelTurns: map[string]context.CancelFunc{},
-		subscribers: map[string]*agySubscriber{},
+		config:        config,
+		logger:        logger,
+		piNotify:      piNotify,
+		workspace:     roots,
+		workspaceOK:   ok,
+		state:         AgyStateStopped,
+		readerSlots:   make(chan struct{}, 2),
+		doneCh:        make(chan struct{}),
+		sessions:      map[string]*agySession{},
+		deleted:       map[string]bool{},
+		approvals:     map[string]*agyPendingApproval{},
+		reviewCancels: map[string]map[string]context.CancelFunc{},
+		loadLocks:     map[string]*sync.Mutex{},
+		cancelTurns:   map[string]context.CancelFunc{},
+		subscribers:   map[string]*agySubscriber{},
 	}
+}
+
+// SetApprovalReviewer 绑定独立审批审查器与本地审计库。
+func (r *AgyRuntime) SetApprovalReviewer(reviewer agyApprovalReviewer) {
+	r.mu.Lock()
+	r.reviewer = reviewer
+	r.mu.Unlock()
 }
 
 func (r *AgyRuntime) binaryPath() string {
@@ -350,15 +390,16 @@ func (r *AgyRuntime) handleExit(err error) {
 	if client != nil {
 		_ = client.Close()
 	}
-	// 待审批请求与进行中的轮次随进程结束一起取消，避免 Web 永远等待。
+	// 待审批请求、在途自动审查与进行中的轮次随进程结束一起取消，避免 Web 永远等待。
 	r.mu.Lock()
 	for _, cancel := range r.cancelTurns {
 		cancel()
 	}
 	r.cancelTurns = map[string]context.CancelFunc{}
+	r.cancelAllReviewsLocked()
 	for id, pending := range r.approvals {
 		select {
-		case pending.outcome <- acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}:
+		case pending.outcome <- agyApprovalResolution{response: acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}, canceled: true}:
 		default:
 		}
 		delete(r.approvals, id)
@@ -383,9 +424,10 @@ func (r *AgyRuntime) Stop() {
 		cancel()
 	}
 	r.cancelTurns = map[string]context.CancelFunc{}
+	r.cancelAllReviewsLocked()
 	for approvalID, pending := range r.approvals {
 		select {
-		case pending.outcome <- acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}:
+		case pending.outcome <- agyApprovalResolution{response: acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}, canceled: true}:
 		default:
 		}
 		delete(r.approvals, approvalID)
@@ -516,10 +558,7 @@ func (r *AgyRuntime) Handle(ctx context.Context, request protocol.Envelope) (pro
 		// Antigravity 自动生成标题；接口保留为返回当前快照，避免旧客户端报错。
 		return r.getSession(ctx, request.ID, cmd)
 	case protocol.PiOpApprovalHistory:
-		// Antigravity 不提供历史审计；返回空页而不是错误，收件箱继续可用（ADR-0165）。
-		history := protocol.PiApprovalHistoryResult{Items: []protocol.PiApprovalHistoryItem{}, Offset: cmd.Offset, Total: cmd.Offset}
-		body, _ := json.Marshal(history)
-		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+		return r.approvalHistory(request.ID, cmd)
 	case protocol.PiOpSessionFork, protocol.PiOpSessionClone:
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "agy backend does not support this operation"}, nil
 	default:
@@ -747,10 +786,24 @@ func (r *AgyRuntime) deleteSession(ctx context.Context, id string, cmd protocol.
 	}
 	r.cancelApprovals(cmd.NativeID)
 	r.mu.Lock()
+	sessionCwd := cmd.Cwd
+	if session := r.sessions[cmd.NativeID]; session != nil && sessionCwd == "" {
+		sessionCwd = session.Cwd
+	}
+	reviewer := r.reviewer
 	delete(r.sessions, cmd.NativeID)
 	delete(r.loadLocks, cmd.NativeID)
 	r.deleted[cmd.NativeID] = true
 	r.mu.Unlock()
+	if reviewer != nil && r.config.DeviceID != "" && sessionCwd != "" {
+		if canonical, ok := r.canonicalCwd(sessionCwd); ok {
+			if store, err := reviewer.ApprovalStore(); err == nil && store != nil {
+				if _, err := store.DeleteSession(r.config.DeviceID, cmd.NativeID, canonical); err != nil {
+					r.logger.Debug("agy approval history cleanup failed", zap.String("session", cmd.NativeID), zap.Error(err))
+				}
+			}
+		}
+	}
 	r.emitSessionIndex()
 	body, _ := json.Marshal(protocol.PiSessionCloseResult{Ok: true, SessionID: cmd.NativeID})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
@@ -824,12 +877,12 @@ func (r *AgyRuntime) chatPrompt(ctx context.Context, id string, cmd protocol.PiA
 		_ = client.Cancel(ctx, cmd.NativeID)
 		done()
 	}
-	go r.runTurn(client, cmd.NativeID, cmd.Prompt, turnCtx, cancel)
+	go r.runTurn(client, cmd.NativeID, cmd.Prompt, agyTurnStall, turnCtx, cancel)
 	body, _ := json.Marshal(protocol.PiChatPromptResult{Accepted: true})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
 
-func (r *AgyRuntime) runTurn(client agyClient, sessionID, prompt string, turnCtx context.Context, cancel context.CancelFunc) {
+func (r *AgyRuntime) runTurn(client agyClient, sessionID, prompt string, stall time.Duration, turnCtx context.Context, cancel context.CancelFunc) {
 	defer cancel()
 	finished := make(chan struct{})
 	defer close(finished)
@@ -837,7 +890,7 @@ func (r *AgyRuntime) runTurn(client agyClient, sessionID, prompt string, turnCtx
 	// 停摆看门狗：会话仍然 busy 且 LastEmit 超过阈值没有推进时取消。
 	// LastEmit 在每次 ACP 更新时刷新，因此有输出的长轮次不会被误杀。
 	go func() {
-		interval := agyTurnStall / 2
+		interval := stall / 2
 		if interval > 30*time.Second {
 			interval = 30 * time.Second
 		}
@@ -859,12 +912,14 @@ func (r *AgyRuntime) runTurn(client agyClient, sessionID, prompt string, turnCtx
 			if session != nil {
 				last = session.LastEmit
 			}
-			// 等待用户审批时没有 ACP 更新，但这不是停摆。
-			waitingApproval := false
-			for _, approval := range r.approvals {
-				if approval.session == sessionID {
-					waitingApproval = true
-					break
+			// 等待自动审查或用户审批时没有 ACP 更新，但这不是停摆。
+			waitingApproval := len(r.reviewCancels[sessionID]) > 0
+			if !waitingApproval {
+				for _, approval := range r.approvals {
+					if approval.session == sessionID {
+						waitingApproval = true
+						break
+					}
 				}
 			}
 			r.mu.Unlock()
@@ -874,7 +929,7 @@ func (r *AgyRuntime) runTurn(client agyClient, sessionID, prompt string, turnCtx
 			if waitingApproval {
 				continue
 			}
-			if !last.IsZero() && time.Since(last) >= agyTurnStall {
+			if !last.IsZero() && time.Since(last) >= stall {
 				timedOut.Store(true)
 				cancelCtx, cancelNow := context.WithTimeout(context.Background(), 10*time.Second)
 				_ = client.Cancel(cancelCtx, sessionID)
@@ -965,7 +1020,7 @@ func (r *AgyRuntime) chatCompact(ctx context.Context, id string, cmd protocol.Pi
 		cancel()
 		return r.unavailable(id), nil
 	}
-	go r.runTurn(client, cmd.NativeID, "/compact", turnCtx, cancel)
+	go r.runTurn(client, cmd.NativeID, "/compact", agyTurnStall, turnCtx, cancel)
 	body, _ := json.Marshal(protocol.PiChatCompactResult{Compacted: true})
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
@@ -1164,27 +1219,40 @@ func (r *AgyRuntime) approvalRespond(id string, cmd protocol.PiAgentCommand) (pr
 	delete(r.approvals, cmd.ApprovalID)
 	r.mu.Unlock()
 
-	optionID := ""
 	wantKind := "allow_once"
 	if cmd.Decision == protocol.PiApprovalDecisionReject {
 		wantKind = "reject_once"
 	}
-	for _, option := range pending.options {
-		if option.Kind == wantKind {
-			optionID = option.OptionID
-			break
-		}
-	}
+	optionID := agyPermissionOptionID(pending.options, wantKind)
 	response := acp.PermissionResponse{Outcome: acp.PermissionOutcome{Outcome: "cancelled"}}
 	if optionID != "" {
 		response.Outcome = acp.PermissionOutcome{Outcome: "selected", OptionID: optionID}
 	}
 	select {
-	case pending.outcome <- response:
+	case pending.outcome <- agyApprovalResolution{response: response, decision: cmd.Decision}:
 	default:
 	}
 	result := protocol.PiApprovalRespondResult{Ok: true, ApprovalID: cmd.ApprovalID}
 	body, _ := json.Marshal(result)
+	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (r *AgyRuntime) approvalHistory(id string, cmd protocol.PiAgentCommand) (protocol.Envelope, error) {
+	r.mu.Lock()
+	reviewer := r.reviewer
+	r.mu.Unlock()
+	if reviewer != nil && r.config.DeviceID != "" && cmd.Cwd != "" {
+		if store, err := reviewer.ApprovalStore(); err == nil && store != nil {
+			history, err := store.ListHistory(r.config.DeviceID, cmd.NativeID, cmd.Cwd, cmd.Offset, cmd.Limit)
+			if err != nil {
+				return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, Status: http.StatusInternalServerError, OK: false, Error: "approval history failed"}, nil
+			}
+			body, _ := json.Marshal(history)
+			return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
+		}
+	}
+	history := protocol.PiApprovalHistoryResult{Items: []protocol.PiApprovalHistoryItem{}, Offset: cmd.Offset, Total: cmd.Offset}
+	body, _ := json.Marshal(history)
 	return protocol.Envelope{ID: id, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}, nil
 }
 

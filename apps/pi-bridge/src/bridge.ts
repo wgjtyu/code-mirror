@@ -330,7 +330,12 @@ export class PiBridge {
         }
         case 'approval.review': {
           if (!this.caps.modelInvocation) return notAvailable('model invocation unavailable')
-          if (!hasExactKeys(params, ['cwd', 'sessionId', 'providerId', 'modelId', 'tool', 'policy', ...(params.tool === 'bash' ? ['command'] : ['path'])])) return badRequest('invalid approval.review params')
+          const scopeKey = params.tool === 'bash' ? 'command' : 'path'
+          const hasTranscript = Object.prototype.hasOwnProperty.call(params, 'transcript')
+          const expectedKeys = hasTranscript
+              ? ['cwd', 'sessionId', 'providerId', 'modelId', 'tool', 'policy', 'transcript', scopeKey]
+              : ['cwd', 'sessionId', 'providerId', 'modelId', 'tool', 'policy', scopeKey]
+          if (!hasExactKeys(params, expectedKeys)) return badRequest('invalid approval.review params')
           const sessionId = stringParam(params, 'sessionId')
           const cwd = stringParam(params, 'cwd')
           const providerId = stringParam(params, 'providerId')
@@ -339,9 +344,16 @@ export class PiBridge {
           const policy = stringParam(params, 'policy')
           const path = optionalStringParam(params, 'path')
           const command = optionalStringParam(params, 'command')
+          let transcript: string | undefined
+          if (hasTranscript) {
+              if (typeof params.transcript !== 'string' || params.transcript.includes('\x00') || Buffer.byteLength(params.transcript, 'utf8') > (24 << 10)) {
+                  return badRequest('invalid approval.review transcript')
+              }
+              transcript = params.transcript
+          }
           if (!sessionId || !cwd || !validProviderId(providerId) || !validModelId(modelId) || !BROKER_TOOL_NAMES.includes(tool as BrokerToolName) || policy !== 'balanced-v2') return badRequest('invalid approval.review params')
           if (tool === 'bash' ? !command || command.includes('\x00') || Buffer.byteLength(command, 'utf8') > 8192 : !path || path.includes('\x00') || !isAbsolute(path) || Buffer.byteLength(path, 'utf8') > 4096) return badRequest('invalid approval.review scope')
-          return { status: 200, ok: true, body: await this.catalog.approvalReview({ sessionId, cwd, providerId, modelId, tool: tool as BrokerToolName, path, command, policy, signal }) }
+          return { status: 200, ok: true, body: await this.catalog.approvalReview({ sessionId, cwd, providerId, modelId, tool: tool as BrokerToolName, path, command, policy, ...(hasTranscript ? { transcript } : {}), signal }) }
         }
         case 'limits.set': {
           if (!hasExactKeys(params, ['maxConcurrent', 'maxQueued'])) return badRequest('invalid limits.set params')

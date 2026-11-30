@@ -1312,3 +1312,62 @@ func TestPiToolBrokerLLMReviewerAppliesLiveWithoutRestart(t *testing.T) {
 		t.Fatalf("live reviewer created %d user approvals", pending)
 	}
 }
+
+func TestPiRuntimeReviewExternalApprovalSendsTranscriptAndAppliesLiveSettings(t *testing.T) {
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+
+	// 审查器未启用时直接返回 Enabled=false，不向 sidecar 发请求。
+	if disabled := rt.ReviewExternalApproval(context.Background(), agyApprovalReviewRequest{
+		SessionID: "agy-1", CWD: root, Tool: protocol.PiApprovalToolBash, Command: "go test ./...", Transcript: "user: run tests",
+	}); disabled.Enabled {
+		t.Fatalf("disabled review = %+v, want Enabled=false", disabled)
+	}
+
+	// 动态开启审查器，无需重启 sidecar 即可对外部后端生效。
+	enablePiTestReviewer(t, rt)
+	rt.mu.Lock()
+	rt.caps.ModelInvocation = true
+	rt.mu.Unlock()
+
+	done := make(chan agyApprovalReviewResult, 1)
+	go func() {
+		done <- rt.ReviewExternalApproval(context.Background(), agyApprovalReviewRequest{
+			SessionID: "agy-1", CWD: root, Tool: protocol.PiApprovalToolBash, Command: "go test ./...", Transcript: "user: run tests",
+		})
+	}()
+	line := nextPiToolLine(t, sink)
+	var reviewReq struct {
+		ID        string `json:"id"`
+		Operation string `json:"operation"`
+		Params    struct {
+			SessionID  string `json:"sessionId"`
+			CWD        string `json:"cwd"`
+			ProviderID string `json:"providerId"`
+			ModelID    string `json:"modelId"`
+			Tool       string `json:"tool"`
+			Command    string `json:"command"`
+			Policy     string `json:"policy"`
+			Transcript string `json:"transcript"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(line, &reviewReq); err != nil {
+		t.Fatalf("decode external review request: %v (%s)", err, line)
+	}
+	if reviewReq.Operation != "approval.review" || reviewReq.Params.SessionID != "agy-1" || reviewReq.Params.Command != "go test ./..." || reviewReq.Params.Transcript != "user: run tests" || reviewReq.Params.Policy != piApprovalReviewPolicy {
+		t.Fatalf("external review request = %+v", reviewReq)
+	}
+	body, _ := json.Marshal(piApprovalReviewResult{
+		Decision:   protocol.PiApprovalReviewAllow,
+		Reason:     "Safe workspace test command.",
+		ProviderID: "review-provider",
+		ModelID:    "review-model",
+		Policy:     piApprovalReviewPolicy,
+	})
+	rt.deliverPending(reviewReq.ID, piFrame{Kind: "result", ID: reviewReq.ID, Ok: true, Status: http.StatusOK, Body: body}, 1)
+
+	got := <-done
+	if !got.Enabled || got.Outcome != protocol.PiApprovalReviewAllow || got.Reason != "Safe workspace test command." || got.ProviderID != "review-provider" || got.ModelID != "review-model" {
+		t.Fatalf("external review result = %+v", got)
+	}
+}

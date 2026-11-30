@@ -713,12 +713,6 @@ func (r *PiRuntime) applySideOperationLimits(ctx context.Context) error {
 }
 
 func (r *PiRuntime) reviewToolApproval(ctx context.Context, req piToolRequest, target string, reviewer piApprovalReviewerSettings) (string, string, error) {
-	r.mu.Lock()
-	available := r.state == PiStateReady && r.caps != nil && r.caps.ModelInvocation
-	r.mu.Unlock()
-	if !available {
-		return "", "", errors.New("reviewer_unavailable")
-	}
 	params := map[string]any{
 		"cwd": req.CWD, "sessionId": req.SessionID, "providerId": reviewer.ProviderID,
 		"modelId": reviewer.ModelID, "tool": req.Tool, "policy": piApprovalReviewPolicy,
@@ -727,6 +721,55 @@ func (r *PiRuntime) reviewToolApproval(ctx context.Context, req piToolRequest, t
 		params["command"] = req.Input.Command
 	} else {
 		params["path"] = target
+	}
+	return r.invokeApprovalReview(ctx, params, reviewer)
+}
+
+// ReviewExternalApproval 为外部后端（如 Antigravity）复用 Pi 审批审查器。
+// 每次调用读取最新实时配置，不创建会话规则，失败一律 fail-closed 交给人工。
+func (r *PiRuntime) ReviewExternalApproval(ctx context.Context, req agyApprovalReviewRequest) agyApprovalReviewResult {
+	reviewer := r.approvalReviewer()
+	if !reviewer.Enabled {
+		return agyApprovalReviewResult{Enabled: false}
+	}
+	params := map[string]any{
+		"cwd": req.CWD, "sessionId": req.SessionID, "providerId": reviewer.ProviderID,
+		"modelId": reviewer.ModelID, "tool": req.Tool, "policy": piApprovalReviewPolicy,
+		"transcript": req.Transcript,
+	}
+	if req.Tool == protocol.PiApprovalToolBash {
+		params["command"] = req.Command
+	} else {
+		params["path"] = req.Path
+	}
+	started := time.Now()
+	outcome, reason, err := r.invokeApprovalReview(ctx, params, reviewer)
+	durationMs := time.Since(started).Milliseconds()
+	if err != nil {
+		outcome, reason = protocol.PiApprovalReviewError, piApprovalReviewErrorCode(err)
+	}
+	return agyApprovalReviewResult{
+		Enabled:    true,
+		Outcome:    outcome,
+		Reason:     reason,
+		ProviderID: reviewer.ProviderID,
+		ModelID:    reviewer.ModelID,
+		Policy:     piApprovalReviewPolicy,
+		DurationMs: durationMs,
+	}
+}
+
+// ApprovalStore 暴露 Pi 运行时持有的本地审批审计库，供 Antigravity 共享单连接写入。
+func (r *PiRuntime) ApprovalStore() (*PiApprovalStore, error) {
+	return r.ensurePiApprovalStore()
+}
+
+func (r *PiRuntime) invokeApprovalReview(ctx context.Context, params map[string]any, reviewer piApprovalReviewerSettings) (string, string, error) {
+	r.mu.Lock()
+	available := r.state == PiStateReady && r.caps != nil && r.caps.ModelInvocation
+	r.mu.Unlock()
+	if !available {
+		return "", "", errors.New("reviewer_unavailable")
 	}
 	body, err := json.Marshal(params)
 	if err != nil {

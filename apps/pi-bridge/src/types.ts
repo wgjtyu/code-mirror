@@ -245,6 +245,7 @@ export interface SessionManagerInstance {
 export interface SessionManagerStatic {
   create(cwd: string, sessionDir?: string): SessionManagerInstance
   open(path: string, sessionDir?: string, cwdOverride?: string): SessionManagerInstance
+  inMemory?(cwd?: string): SessionManagerInstance
   list(cwd: string): Promise<SessionInfo[]>
   listAll(onProgress?: (loaded: number, total: number) => void): Promise<SessionInfo[]>
 }
