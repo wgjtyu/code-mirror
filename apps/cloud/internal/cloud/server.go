@@ -130,8 +130,9 @@ type Server struct {
 	deviceLocks          *deviceLockRegistry
 	// piCatalogMu 保护 piCatalog。快照让项目目录直接从设备推送结果组装，
 	// 不再逐次经隧道读取设备（ADR-0113）。
-	piCatalogMu sync.RWMutex
-	piCatalog   map[string]piCatalogSnapshot
+	piCatalogMu       sync.RWMutex
+	piCatalog         map[string]piCatalogSnapshot
+	completePiCatalog map[string]map[string]completePiCatalogProject
 	// piOperationLocks serializes authoritative Pi session operations and
 	// catalog snapshots without blocking tunnel lifecycle changes.
 	piOperationLocks *deviceLockRegistry

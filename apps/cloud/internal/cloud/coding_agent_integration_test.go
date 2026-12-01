@@ -26,6 +26,7 @@ type fakePiAgent struct {
 	replies             map[string]protocol.Envelope
 	created             map[string]string // native -> cwd
 	listCallCount       int
+	missingListBackends []string
 	strictEnvelope      bool
 	envelopeErrors      []string
 	seededSessions      []seededSession
@@ -112,7 +113,11 @@ func (a *fakePiAgent) handle(ws *websocket.Conn) {
 		case protocol.PiOpSessionList:
 			a.mu.Lock()
 			a.listCallCount++
-			b, _ := json.Marshal(map[string]any{"sessions": a.fakeSessions()})
+			list := map[string]any{"sessions": a.fakeSessions()}
+			if len(a.missingListBackends) > 0 {
+				list["missingBackends"] = a.missingListBackends
+			}
+			b, _ := json.Marshal(list)
 			a.mu.Unlock()
 			resp.Body = b
 		case protocol.PiOpSessionCreate:

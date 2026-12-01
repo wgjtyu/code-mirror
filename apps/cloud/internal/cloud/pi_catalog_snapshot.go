@@ -27,6 +27,107 @@ type piCatalogSnapshot struct {
 	EmptyProjects map[string]time.Time
 }
 
+type completePiCatalogProject struct {
+	cards      []protocol.SessionCatalogCard
+	freshUntil time.Time
+	retryAfter time.Time
+	refreshing bool
+}
+
+func (s *Server) storeCompletePiCatalogLocked(deviceID, directory string, cards []protocol.SessionCatalogCard) {
+	if s.completePiCatalog == nil {
+		s.completePiCatalog = make(map[string]map[string]completePiCatalogProject)
+	}
+	projects := s.completePiCatalog[deviceID]
+	if projects == nil {
+		projects = make(map[string]completePiCatalogProject)
+		s.completePiCatalog[deviceID] = projects
+	}
+	directory = cleanDirectory(directory)
+	cached := projects[directory]
+	cached.cards = cards
+	cached.freshUntil = time.Now().Add(piCatalogMaxAge)
+	projects[directory] = cached
+}
+
+func (s *Server) resetPushedPiCatalog(deviceID string) {
+	s.piCatalogMu.Lock()
+	defer s.piCatalogMu.Unlock()
+	delete(s.piCatalog, deviceID)
+	for directory, cached := range s.completePiCatalog[deviceID] {
+		cached.freshUntil = time.Time{}
+		s.completePiCatalog[deviceID][directory] = cached
+	}
+}
+
+func (s *Server) completeProjectCatalog(deviceID string, project projectResource) (protocol.SessionCatalog, bool, bool) {
+	s.piCatalogMu.RLock()
+	cached, ok := s.completePiCatalog[deviceID][cleanDirectory(project.Directory)]
+	snapshot := s.piCatalog[deviceID]
+	s.piCatalogMu.RUnlock()
+	if !ok {
+		return protocol.SessionCatalog{}, false, false
+	}
+
+	// 推送可更新元数据或增加新会话，不能通过缺项移除设备列表中的会话。
+	cards := make([]protocol.SessionCatalogCard, 0, len(cached.cards))
+	deleted := s.tombstonedSessions(deviceID)
+	index := make(map[string]int, len(cached.cards))
+	for _, card := range cached.cards {
+		if !deleted[card.ID] {
+			index[card.ID] = len(cards)
+			cards = append(cards, card)
+		}
+	}
+	var pushed []protocol.SessionCatalogCard
+	if time.Since(snapshot.AppliedAt) <= piCatalogMaxAge {
+		pushed, _, _ = s.piCatalogCardsFromSnapshot(deviceID, project, snapshot)
+	}
+	for _, card := range pushed {
+		if i, exists := index[card.ID]; exists {
+			if cards[i].Backend == card.Backend && cards[i].LastActivityTime <= card.LastActivityTime {
+				cards[i] = card
+			}
+		} else if !deleted[card.ID] {
+			index[card.ID] = len(cards)
+			cards = append(cards, card)
+		}
+	}
+	return protocol.SessionCatalog{Sessions: cards, Revision: sessionCatalogPublicRevision(cards)}, time.Now().Before(cached.freshUntil), true
+}
+
+func (s *Server) refreshCompleteProjectCatalog(user User, deviceID string, project projectResource) {
+	if s.tunnels.get(deviceID) == nil {
+		return
+	}
+	directory := cleanDirectory(project.Directory)
+	s.piCatalogMu.Lock()
+	projects := s.completePiCatalog[deviceID]
+	cached, ok := projects[directory]
+	now := time.Now()
+	if !ok || cached.refreshing || now.Before(cached.freshUntil) || now.Before(cached.retryAfter) {
+		s.piCatalogMu.Unlock()
+		return
+	}
+	cached.refreshing = true
+	projects[directory] = cached
+	s.piCatalogMu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		defer cancel()
+		_, _, _, _ = s.requestSessionCatalog(ctx, user, deviceID, project)
+
+		s.piCatalogMu.Lock()
+		defer s.piCatalogMu.Unlock()
+		if latest, exists := s.completePiCatalog[deviceID][directory]; exists {
+			latest.refreshing = false
+			latest.retryAfter = time.Now().Add(5 * time.Second)
+			s.completePiCatalog[deviceID][directory] = latest
+		}
+	}()
+}
+
 type piCatalogRowFallback struct {
 	title      string
 	createdAt  string
@@ -114,6 +215,7 @@ func (s *Server) clearPiCatalogSnapshot(deviceID string) {
 	s.piCatalogMu.Lock()
 	defer s.piCatalogMu.Unlock()
 	delete(s.piCatalog, deviceID)
+	delete(s.completePiCatalog, deviceID)
 }
 
 // mergePiCatalogProjectSnapshot 用一次权威 session.list 结果替换某个项目的 refs。
@@ -145,6 +247,7 @@ func (s *Server) mergePiCatalogProjectSnapshot(deviceID, directory string, metas
 	}
 	s.piCatalogMu.Lock()
 	defer s.piCatalogMu.Unlock()
+	s.storeCompletePiCatalogLocked(deviceID, directory, piCatalogSessionCards(metas))
 	if s.piCatalog == nil {
 		s.piCatalog = map[string]piCatalogSnapshot{}
 	}
@@ -164,11 +267,12 @@ func (s *Server) mergePiCatalogProjectSnapshot(deviceID, directory string, metas
 		delete(emptyProjects, target)
 	}
 	s.piCatalog[deviceID] = piCatalogSnapshot{
-		Epoch:         derivedPiCatalogEpoch,
-		Sequence:      previous.Sequence + 1,
-		AppliedAt:     now,
-		Refs:          merged,
-		EmptyProjects: emptyProjects,
+		Epoch:           derivedPiCatalogEpoch,
+		Sequence:        previous.Sequence + 1,
+		BackendVersions: previous.BackendVersions,
+		AppliedAt:       now,
+		Refs:            merged,
+		EmptyProjects:   emptyProjects,
 	}
 }
 
@@ -181,6 +285,10 @@ func (s *Server) invalidatePiCatalogProject(deviceID, directory string) {
 	target := cleanDirectory(directory)
 	s.piCatalogMu.Lock()
 	defer s.piCatalogMu.Unlock()
+	if cached, ok := s.completePiCatalog[deviceID][target]; ok {
+		cached.freshUntil = time.Time{}
+		s.completePiCatalog[deviceID][target] = cached
+	}
 	snapshot, ok := s.piCatalog[deviceID]
 	if !ok {
 		return
@@ -350,6 +458,10 @@ func (s *Server) piCatalogCards(deviceID string, project projectResource) ([]pro
 	if !ok {
 		return nil, "", false
 	}
+	return s.piCatalogCardsFromSnapshot(deviceID, project, snapshot)
+}
+
+func (s *Server) piCatalogCardsFromSnapshot(deviceID string, project projectResource, snapshot piCatalogSnapshot) ([]protocol.SessionCatalogCard, string, bool) {
 	tombstoned := s.tombstonedSessions(deviceID)
 	directory := cleanDirectory(project.Directory)
 	// 最近一次权威 session.list 已经证明该项目为空：不必查询回落数据。
@@ -439,4 +551,17 @@ FROM coding_sessions WHERE device_id = ? AND project_id = ?`, deviceID, project.
 		return cards[i].ID < cards[j].ID
 	})
 	return cards, sessionCatalogPublicRevision(cards), true
+}
+
+func piCatalogSessionCards(metas []*piSessionRow) []protocol.SessionCatalogCard {
+	cards := make([]protocol.SessionCatalogCard, 0, len(metas))
+	for _, meta := range metas {
+		card := protocol.SessionCatalogCard{
+			ID: meta.ID, Backend: protocol.NormalizeBackend(meta.Backend), Title: meta.Title, Directory: "pi-project:" + meta.ProjectID, ProjectID: meta.ProjectID,
+			UpdatedAt: meta.ModifiedAt.Format(time.RFC3339Nano), CreatedAt: meta.CreatedAt.Format(time.RFC3339Nano),
+			LastActivityAt: meta.ModifiedAt.Format(time.RFC3339Nano), LastActivityTime: meta.ModifiedAt.UnixMilli(),
+		}
+		cards = append(cards, card)
+	}
+	return cards
 }

@@ -78,24 +78,17 @@ func (s *Server) handleListProjectSessions(w http.ResponseWriter, r *http.Reques
 		)
 	}
 
-	// Pi 目录优先使用设备推送的快照：它已经包含完整会话集合、标题和时间戳，
-	// 不需要每次请求都经隧道读取设备（ADR-0113）。快照缺失或过期时回退。
-	var catalog protocol.SessionCatalog
-	var fullCatalogRevision string
-	cacheHit := false
-	if piCatalog {
-		if cards, revision, ok := s.piCatalogCards(deviceID, project); ok {
-			catalog = protocol.SessionCatalog{Sessions: cards, Revision: revision}
-			fullCatalogRevision = revision
-			cacheHit = true
-			zap.L().Info("pi_recent_catalog_served_from_snapshot",
-				zap.String("deviceID", deviceID),
-				zap.String("projectID", project.ID),
-				zap.Int("cardCount", len(cards)),
-			)
+	// 单个后端的状态推送不能证明整个项目的目录完整。
+	catalog, fresh, hasBaseline := s.completeProjectCatalog(deviceID, project)
+	fullCatalogRevision := catalog.Revision
+	if hasBaseline {
+		if !fresh {
+			s.refreshCompleteProjectCatalog(user, deviceID, project)
 		}
-	}
-	if !cacheHit {
+		zap.L().Info("pi_recent_catalog_served_from_snapshot",
+			zap.String("deviceID", deviceID), zap.String("projectID", project.ID),
+			zap.Int("cardCount", len(catalog.Sessions)), zap.Bool("stale", !fresh))
+	} else {
 		catalog, fullCatalogRevision, _, err = s.requestSessionCatalog(r.Context(), user, deviceID, project)
 	}
 	if err != nil {
@@ -456,6 +449,20 @@ func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceI
 		)
 		return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
 	}
+	if len(results.MissingBackends) > 0 {
+		for _, backend := range results.MissingBackends {
+			if !protocol.IsKnownBackend(backend) {
+				return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
+			}
+		}
+		// 部分设备结果不进入目录或资源索引，等后端下次一起返回。
+		zap.L().Warn("pi_recent_catalog_missing_backends", zap.String("projectID", project.ID), zap.Strings("backends", results.MissingBackends))
+		return protocol.SessionCatalog{}, "", tunnel, &sessionCatalogAgentError{
+			status:  http.StatusServiceUnavailable,
+			code:    "session_catalog_incomplete",
+			message: "the device could not load the complete session list",
+		}
+	}
 	if len(results.Sessions) > maxPiListItems {
 		zap.L().Warn("pi_recent_catalog_failed",
 			zap.String("deviceID", deviceID),
@@ -486,6 +493,7 @@ func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceI
 		seen[meta.ID] = struct{}{}
 		metas = append(metas, meta)
 	}
+	metas = s.filterDeletedSessions(deviceID, metas)
 	if err := ctx.Err(); err != nil {
 		return protocol.SessionCatalog{}, "", tunnel, err
 	}
@@ -522,16 +530,9 @@ func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceI
 	// 权威 session.list 结果同时刷新设备目录快照。后续目录请求直接从 Cloud
 	// 组装，不再重复回退到设备读取（ADR-0124）。
 	s.mergePiCatalogProjectSnapshot(deviceID, project.Directory, metas)
-	cards := make([]protocol.SessionCatalogCard, 0, len(metas))
-	for _, meta := range metas {
-		card := protocol.SessionCatalogCard{
-			ID: meta.ID, Backend: protocol.NormalizeBackend(meta.Backend), Title: meta.Title, Directory: "pi-project:" + meta.ProjectID, ProjectID: meta.ProjectID,
-			UpdatedAt: meta.ModifiedAt.Format(time.RFC3339Nano), CreatedAt: meta.CreatedAt.Format(time.RFC3339Nano),
-			LastActivityAt: meta.ModifiedAt.Format(time.RFC3339Nano), LastActivityTime: meta.ModifiedAt.UnixMilli(),
-		}
-		cards = append(cards, card)
-	}
+	cards := piCatalogSessionCards(metas)
 	revision := sessionCatalogPublicRevision(cards)
+
 	return protocol.SessionCatalog{Sessions: cards, Revision: revision}, revision, tunnel, nil
 }
 

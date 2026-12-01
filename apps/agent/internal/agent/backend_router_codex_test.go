@@ -53,6 +53,18 @@ func TestBackendRouterRoutesCodexRelayDirectAndCapabilities(t *testing.T) {
 	var created protocol.PiSessionResult
 	_ = json.Unmarshal(createResp.Body, &created)
 
+	// Codex 能完成列表时，仍需报告启动失败的 Antigravity。
+	router.agy.mu.Lock()
+	router.agy.state = AgyStateUnhealthy
+	router.agy.mu.Unlock()
+	listReq := codexTestEnvelope(protocol.PiAgentCommand{Operation: protocol.PiOpSessionList, Cwd: root})
+	listResp, err := router.handleSessionListMerged(context.Background(), listReq, nil)
+	var list protocol.PiSessionListResults
+	if err != nil || !listResp.OK || json.Unmarshal(listResp.Body, &list) != nil ||
+		!slices.Equal(list.MissingBackends, []string{protocol.BackendAgy}) {
+		t.Fatalf("partial catalog: err=%v response=%+v result=%+v", err, listResp, list)
+	}
+
 	// 3) 直连请求读取 Codex 模型目录（CloudOrigin 未设，HandleDirect 必须补设）。
 	modelBody, _ := json.Marshal(protocol.PiAgentCommand{
 		Operation: protocol.PiOpModelList, Backend: protocol.BackendCodex, Cwd: root, NativeID: created.Session.NativeID,

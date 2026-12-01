@@ -564,7 +564,7 @@ func (s *Server) writeAccountInteractionEnvelope(w http.ResponseWriter, user Use
 		return true
 	case "pi.reset":
 		// 运行时重置后旧快照不再可信，下一次索引推送会重新建立。
-		s.clearPiCatalogSnapshot(source.DeviceID)
+		s.resetPushedPiCatalog(source.DeviceID)
 		writeAccountInteractionSSE(w, "source_resync", accountInteractionSourceStatus(source, "pi_runtime_reset"))
 		return true
 	}

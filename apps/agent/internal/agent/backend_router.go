@@ -676,46 +676,80 @@ func (rt *BackendRouter) handleSessionListMerged(ctx context.Context, request pr
 	codex := rt.codex
 	rt.mu.Unlock()
 
-	var responses []protocol.Envelope
+	var missing []string
+	var merged protocol.Envelope
 	var firstFail *protocol.Envelope
 	var firstErr error
-	record := func(resp protocol.Envelope, err error) {
+	record := func(backend string, resp protocol.Envelope, err error) {
 		if err == nil && resp.OK {
-			responses = append(responses, resp)
-			return
+			var result protocol.PiSessionListResults
+			err = json.Unmarshal(resp.Body, &result)
+			if err == nil && result.Sessions != nil {
+				if !merged.OK {
+					merged = resp
+					return
+				}
+				candidate, mergeErr := mergePiSessionLists(merged, resp)
+				if mergeErr == nil {
+					merged = candidate
+					return
+				}
+				err = mergeErr
+			}
+			resp = protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadGateway, Error: "invalid session list"}
 		}
 		if firstFail == nil {
-			cp := resp
-			firstFail = &cp
+			firstFail = &resp
 			firstErr = err
 		}
+		missing = append(missing, backend)
 	}
 
-	if pi != nil {
-		record(pi.Handle(ctx, request))
+	if pi != nil && pi.Status().State != PiStateNotConfigured {
+		resp, err := pi.Handle(ctx, request)
+		record(protocol.BackendPi, resp, err)
 	}
-	if agy != nil && agy.Status().State == AgyStateReady {
-		agyRequest := request
-		agyRequest.Body = withBackend(request.Body, protocol.BackendAgy)
-		record(agy.Handle(ctx, agyRequest))
+	if agy != nil {
+		switch agy.Status().State {
+		case AgyStateReady:
+			agyRequest := request
+			agyRequest.Body = withBackend(request.Body, protocol.BackendAgy)
+			resp, err := agy.Handle(ctx, agyRequest)
+			record(protocol.BackendAgy, resp, err)
+		case AgyStateNotConfigured:
+		default:
+			missing = append(missing, protocol.BackendAgy)
+		}
 	}
-	if codex != nil && codex.Status().State == CodexStateReady {
-		codexRequest := request
-		codexRequest.Body = withBackend(request.Body, protocol.BackendCodex)
-		record(codex.Handle(ctx, codexRequest))
+	if codex != nil {
+		switch codex.Status().State {
+		case CodexStateReady:
+			codexRequest := request
+			codexRequest.Body = withBackend(request.Body, protocol.BackendCodex)
+			resp, err := codex.Handle(ctx, codexRequest)
+			record(protocol.BackendCodex, resp, err)
+		case CodexStateNotConfigured:
+		default:
+			missing = append(missing, protocol.BackendCodex)
+		}
 	}
-	if len(responses) == 0 {
+	if !merged.OK {
 		if firstFail != nil {
 			return *firstFail, firstErr
 		}
 		return rt.unavailable(request.ID, "no coding backend is available"), nil
 	}
-	merged := responses[0]
-	for i := 1; i < len(responses); i++ {
-		if next, err := mergePiSessionLists(merged, responses[i]); err == nil {
-			merged = next
-		}
+	// 空列表代表该后端已完成扫描。只有未成功扫描的后端进入缺失列表。
+	var result protocol.PiSessionListResults
+	if err := json.Unmarshal(merged.Body, &result); err != nil {
+		return protocol.Envelope{}, err
 	}
+	result.MissingBackends = missing
+	body, err := json.Marshal(result)
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	merged.Body = body
 	return merged, nil
 }
 

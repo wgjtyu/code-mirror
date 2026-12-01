@@ -305,7 +305,8 @@ type PiProjectListResults struct {
 }
 
 type PiSessionListResults struct {
-	Sessions []PiSession `json:"sessions"`
+	Sessions        []PiSession `json:"sessions"`
+	MissingBackends []string    `json:"missingBackends,omitempty"`
 }
 
 type PiSessionResult struct {

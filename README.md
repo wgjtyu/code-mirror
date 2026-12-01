@@ -36,6 +36,9 @@ project catalog. It loads archived pages when the user expands the archive. See
 Session status snapshots update one coding backend at a time. See
 [ADR-0175](docs/ADR/0175.scope-runtime-status-by-backend.md).
 
+The Cloud retains the last complete project catalog while refreshing it. See
+[ADR-0176](docs/ADR/0176.require-complete-project-session-catalog.md).
+
 ## Workspace
 
 - `apps/cloud`: Go Cloud server for auth, devices, WebSocket tunnels, and API routing.

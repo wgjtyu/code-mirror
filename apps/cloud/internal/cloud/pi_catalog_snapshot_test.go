@@ -46,7 +46,7 @@ func listProjectSessionsRequest(t *testing.T, server *Server, cookie *http.Cooki
 	return recorder
 }
 
-func TestPiCatalogSnapshotServesProjectWithoutTunnel(t *testing.T) {
+func TestPushedPiCatalogRequiresCompleteProjectBaseline(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	owner := currentUser(t, server, cookie)
@@ -54,15 +54,9 @@ func TestPiCatalogSnapshotServesProjectWithoutTunnel(t *testing.T) {
 	meta := insertPiEventSession(t, server, device, owner.ID, "/work/proj", "catalog_native")
 
 	pushPiCatalogIndex(t, server, device, owner, meta.NativeID, meta.Cwd, "Pushed title", 1)
-
-	// 没有隧道：只有快照命中才能返回 200。
 	recorder := listProjectSessionsRequest(t, server, cookie, meta.ProjectID, device.ID)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d body = %s", recorder.Code, recorder.Body.String())
-	}
-	body := recorder.Body.String()
-	if !strings.Contains(body, "Pushed title") || !strings.Contains(body, meta.ID) {
-		t.Fatalf("catalog did not use the pushed snapshot: %s", body)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("single backend snapshot served without a complete baseline: %d %s", recorder.Code, recorder.Body)
 	}
 }
 
@@ -193,42 +187,22 @@ func TestPiCatalogEmptyProjectClearsWhenSessionAppears(t *testing.T) {
 	}
 }
 
-// TestPiCatalogEmptyProjectExpires 证明空目录缓存过期后仍回退到设备，保证索引
-// 未推送的新会话最终能被发现。
-func TestPiCatalogEmptyProjectExpires(t *testing.T) {
+func TestInvalidatedEmptyCatalogRetainsBaseline(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	owner := currentUser(t, server, cookie)
 	device := createDeviceForTest(t, server, cookie, "pi").Device
-	emptyProjectID := insertEmptyPiProject(t, server, device, owner, "/work/empty")
-	server.mergePiCatalogProjectSnapshot(device.ID, "/work/empty", nil)
-
-	server.piCatalogMu.Lock()
-	snapshot := server.piCatalog[device.ID]
-	snapshot.EmptyProjects["/work/empty"] = time.Now().Add(-piEmptyCatalogMaxAge - time.Second)
-	server.piCatalog[device.ID] = snapshot
-	server.piCatalogMu.Unlock()
-
-	recorder := listProjectSessionsRequest(t, server, cookie, emptyProjectID, device.ID)
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expired empty catalog served without tunnel: status = %d body = %s", recorder.Code, recorder.Body.String())
+	const directory = "/work/empty"
+	projectID := insertEmptyPiProject(t, server, device, owner, directory)
+	server.mergePiCatalogProjectSnapshot(device.ID, directory, nil)
+	server.invalidatePiCatalogProject(device.ID, directory)
+	_, fresh, exists := server.completeProjectCatalog(device.ID, projectResource{ID: projectID, Directory: directory})
+	if fresh || !exists {
+		t.Fatalf("invalidated empty catalog: fresh=%t exists=%t", fresh, exists)
 	}
-}
-
-// TestInvalidatePiCatalogProjectClearsEmptyCache 证明写入操作会让空目录重新读取。
-func TestInvalidatePiCatalogProjectClearsEmptyCache(t *testing.T) {
-	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
-	cookie := login(t, server)
-	owner := currentUser(t, server, cookie)
-	device := createDeviceForTest(t, server, cookie, "pi").Device
-	emptyProjectID := insertEmptyPiProject(t, server, device, owner, "/work/empty")
-	server.mergePiCatalogProjectSnapshot(device.ID, "/work/empty", nil)
-
-	server.invalidatePiCatalogProject(device.ID, "/work/empty")
-
-	recorder := listProjectSessionsRequest(t, server, cookie, emptyProjectID, device.ID)
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("invalidated empty catalog served without tunnel: status = %d body = %s", recorder.Code, recorder.Body.String())
+	recorder := listProjectSessionsRequest(t, server, cookie, projectID, device.ID)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("last complete empty directory: %d %s", recorder.Code, recorder.Body)
 	}
 }
 
@@ -267,6 +241,7 @@ func TestDerivedPiCatalogSnapshotKeepsOtherProjects(t *testing.T) {
 	owner := currentUser(t, server, cookie)
 	device := createDeviceForTest(t, server, cookie, "pi").Device
 	first := insertPiEventSession(t, server, device, owner.ID, "/work/one", "derived_one")
+	server.mergePiCatalogProjectSnapshot(device.ID, first.Cwd, nil)
 	pushPiCatalogIndex(t, server, device, owner, first.NativeID, first.Cwd, "First title", 1)
 	second := insertPiEventSession(t, server, device, owner.ID, "/work/two", "derived_two")
 	secondRow, err := server.piSessionByID(second.ID)
@@ -333,6 +308,18 @@ func TestProjectCatalogServesFromDerivedSnapshot(t *testing.T) {
 	}
 	projectID := projects.Projects[0].ID
 
+	fakeAgent.mu.Lock()
+	fakeAgent.missingListBackends = []string{protocol.BackendCodex}
+	fakeAgent.mu.Unlock()
+	partial := listProjectSessionsRequest(t, server, cookie, projectID, device.ID)
+	if partial.Code != http.StatusServiceUnavailable || !strings.Contains(partial.Body.String(), "session_catalog_incomplete") ||
+		strings.Contains(partial.Body.String(), "derived_native") {
+		t.Fatalf("partial list must not be published: %d %s", partial.Code, partial.Body)
+	}
+	fakeAgent.mu.Lock()
+	fakeAgent.missingListBackends = nil
+	fakeAgent.mu.Unlock()
+
 	first := listProjectSessionsRequest(t, server, cookie, projectID, device.ID)
 	if first.Code != http.StatusOK {
 		t.Fatalf("first catalog status = %d body = %s", first.Code, first.Body.String())
@@ -340,8 +327,8 @@ func TestProjectCatalogServesFromDerivedSnapshot(t *testing.T) {
 	fakeAgent.mu.Lock()
 	firstLists := fakeAgent.listCallCount
 	fakeAgent.mu.Unlock()
-	if firstLists != 1 {
-		t.Fatalf("first catalog should read the device once, listCallCount = %d", firstLists)
+	if firstLists != 2 {
+		t.Fatalf("partial result must not become a reusable baseline, listCallCount = %d", firstLists)
 	}
 
 	second := listProjectSessionsRequest(t, server, cookie, projectID, device.ID)
@@ -354,6 +341,26 @@ func TestProjectCatalogServesFromDerivedSnapshot(t *testing.T) {
 	if secondLists != firstLists {
 		t.Fatalf("second catalog must use the derived snapshot, listCallCount = %d", secondLists)
 	}
+
+	const directory = "/opt/cm-root/proj1"
+	fakeAgent.setSeededSessions([]seededSession{{nativeId: "refreshed_native", cwd: directory}})
+	server.invalidatePiCatalogProject(device.ID, directory)
+	stale := listProjectSessionsRequest(t, server, cookie, projectID, device.ID)
+	if stale.Code != http.StatusOK || !strings.Contains(stale.Body.String(), "derived_native") {
+		t.Fatalf("stale complete catalog disappeared: %d %s", stale.Code, stale.Body)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		next := listProjectSessionsRequest(t, server, cookie, projectID, device.ID)
+		if strings.Contains(next.Body.String(), "refreshed_native") {
+			if strings.Contains(next.Body.String(), "derived_native") {
+				t.Fatalf("refreshed catalog included removed session: %s", next.Body)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("background refresh did not replace the complete catalog")
 }
 
 // TestInvalidatePiCatalogProjectDropsOnlyThatProject 证明写入失效只影响目标项目。
@@ -449,5 +456,42 @@ func TestPiCatalogSnapshotMergesBackends(t *testing.T) {
 		if card.ID == "sess-agy" {
 			t.Fatalf("deleted session still in catalog: %+v", card)
 		}
+	}
+}
+
+func TestProjectCatalogKeepsAllBackendsWhenOnlyCodexPushes(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	device := createDeviceForTest(t, server, cookie, "pi").Device
+	const directory = "/work/printHub"
+	meta := insertPiEventSession(t, server, device, owner.ID, directory, "pi-session")
+	stamp := time.Now().UTC()
+	server.piCatalogMu.Lock()
+	server.storeCompletePiCatalogLocked(device.ID, directory, []protocol.SessionCatalogCard{
+		{ID: meta.ID, Backend: protocol.BackendPi, LastActivityTime: stamp.UnixMilli()},
+		{ID: "agy-session", Backend: protocol.BackendAgy, LastActivityTime: stamp.UnixMilli()},
+		{ID: "codex-session", Backend: protocol.BackendCodex, LastActivityTime: stamp.UnixMilli()},
+	})
+	server.piCatalogMu.Unlock()
+	server.invalidatePiCatalogProject(device.ID, directory)
+	server.storePiCatalogSnapshot(device.ID, protocol.PiSessionStatusIndexEvent{
+		Type: protocol.PiSessionStatusIndexEventReplaced, Backend: protocol.BackendCodex,
+		Epoch: "codexabcdefghijk", Sequence: 1,
+		Refs: []protocol.PiSessionStatusIndexRef{{
+			SessionID: "codex-session", Backend: protocol.BackendCodex, Cwd: directory, Status: "busy",
+		}},
+	})
+	recorder := listProjectSessionsRequest(t, server, cookie, meta.ProjectID, device.ID)
+	var result projectSessionsResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil || recorder.Code != http.StatusOK {
+		t.Fatalf("catalog response: %d %s err=%v", recorder.Code, recorder.Body, err)
+	}
+	backends := make(map[string]bool)
+	for _, item := range result.Items {
+		backends[item.Backend] = true
+	}
+	if len(result.Items) != 3 || !backends[protocol.BackendPi] || !backends[protocol.BackendAgy] || !backends[protocol.BackendCodex] {
+		t.Fatalf("partial push replaced complete directory: %s", recorder.Body)
 	}
 }
