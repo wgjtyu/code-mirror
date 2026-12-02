@@ -212,6 +212,7 @@ export type SessionResource = {
   id: string;
   deviceId: string;
   projectId?: string;
+    backend?: string;
   ownerUserId: string;
   directory?: string;
   title?: string;

@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RecentDeviceSessionsPanel } from "./RecentDeviceSessionsPanel";
+import type { SessionResource } from "./api";
 import { useWebStore } from "./store";
 
 const now = Date.now();
@@ -53,7 +54,7 @@ function LocationProbe({
   return null;
 }
 
-function renderPanel(allDevices: boolean) {
+function renderPanel(allDevices: boolean, resources: SessionResource[] = sessionResources) {
   let pathname = "/";
   render(
     <MantineProvider>
@@ -68,7 +69,7 @@ function renderPanel(allDevices: boolean) {
           deviceId="dev_1"
           eventState="live"
           projectResources={projectResources}
-          sessionResources={sessionResources}
+          sessionResources={resources}
           showHeader={false}
         />
       </MemoryRouter>
@@ -104,7 +105,29 @@ afterEach(() => {
   });
 });
 
-describe("RecentDeviceSessionsPanel title links", () => {
+describe("RecentDeviceSessionsPanel", () => {
+    it("shows the backend from resources or the project catalog, with Pi for legacy sessions", async () => {
+        const pi = sessionResources[0];
+        const agy = { ...pi, id: "ses_agy" };
+        const codex = { ...pi, id: "ses_codex", backend: "codex" };
+        useWebStore.setState({
+            sessionsByProjectKey: {
+                [`dev_1:${agy.directory}`]: [{ id: agy.id, backend: "agy" }],
+            },
+        });
+
+        renderPanel(false, [pi, agy, codex]);
+
+        await waitFor(() => {
+            expect(screen.getByText("Pi").closest(".recent-session-card"))
+                .toHaveAttribute("data-session-key", "dev_1:ses_1");
+            expect(screen.getByText("Agy").closest(".recent-session-card"))
+                .toHaveAttribute("data-session-key", "dev_1:ses_agy");
+            expect(screen.getByText("Codex").closest(".recent-session-card"))
+                .toHaveAttribute("data-session-key", "dev_1:ses_codex");
+        });
+    });
+
   it("opens the device project list from the device name", async () => {
     const view = renderPanel(true);
     const link = await screen.findByRole("link", {

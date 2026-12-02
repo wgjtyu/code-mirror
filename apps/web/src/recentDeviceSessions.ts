@@ -108,6 +108,8 @@ function mergedSessionResources(
     );
     byKey.set(`${deviceId}:${session.id}`, {
       ...existing,
+        // 旧资源可能没有后端字段，此时用项目目录补齐。
+        backend: existing.backend || session.backend,
       title:
         sessionTime >= existingTime
           ? session.title || existing.title

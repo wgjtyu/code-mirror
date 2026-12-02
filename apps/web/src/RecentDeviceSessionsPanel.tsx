@@ -24,6 +24,7 @@ import {
   recentSessionCandidates,
 } from "./recentDeviceSessions";
 import { pendingCountForDeviceSession } from "./pending";
+import { normalizeSessionBackend, sessionBackendColor, sessionBackendLabel } from "./sessionBackend";
 import { getSessionCardStatus } from "./sessionCardStatus";
 import { SessionStatusBadge } from "./SessionStatusBadge";
 import { useWebStore } from "./store";
@@ -234,6 +235,7 @@ export function RecentDeviceSessionsPanel({
                 session.directory,
               );
               const sessionTitle = session.title?.trim() || session.id.slice(0, 8);
+                const backend = normalizeSessionBackend(session.backend);
               const recentReturnTo =
                 trustedReturnToForRecent(
                   sessionDeviceId,
@@ -300,13 +302,20 @@ export function RecentDeviceSessionsPanel({
                       </Text>
                       {status && <SessionStatusBadge status={status} />}
                     </Group>
-                    <Text size="xs" c="dimmed">
-                      <time
-                        dateTime={new Date(session.activityTime).toISOString()}
-                      >
-                        {formatLocalDateTime(session.activityTime)}
-                      </time>
-                    </Text>
+                    <Group gap={6}>
+                        <Badge
+                            color={sessionBackendColor(backend)}
+                            size="xs"
+                            variant="light"
+                        >
+                            {backend === "agy" ? "Agy" : sessionBackendLabel(backend)}
+                        </Badge>
+                        <Text size="xs" c="dimmed">
+                            <time dateTime={new Date(session.activityTime).toISOString()}>
+                                {formatLocalDateTime(session.activityTime)}
+                            </time>
+                        </Text>
+                    </Group>
                     <Box className="recent-session-preview">
                       <Badge size="xs">{preview.role}</Badge>
                       <Text size="xs">{preview.text}</Text>
